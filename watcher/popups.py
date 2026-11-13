@@ -13,9 +13,14 @@ its notification group:
             once the PR has no color left (triage/priority.py), or you dismissed its
             menu row. A stale wait (🟡, a cue to nudge) is a color, so its popup stays
             until the review arrives.
-  review    a review you owe (review/auto_draft.py, review/review_pr.py --notify).
-            Resolved once you review it after `since`, the moment the request was
-            first seen, or are removed as a reviewer (`review_outcome`).
+  review    a review you owe (review/auto_draft.py), and the finished draft of one
+            (review/review_pr.py --notify), which goes out under the same group and
+            so replaces the "asked you to review" popup. Resolved once you review it
+            after `since`, the moment the request was first seen, or are removed as
+            a reviewer (`review_outcome`).
+  self      the finished draft of a self-review (review/review_pr.py --notify on
+            your own PR). Resolved once the PR's head moves past the reviewed `head`
+            or the PR merges or closes (`self_resolution`); a newer run replaces it.
   autofix   a fix that escalated (watcher/autofix.py). Resolved once the job is no
             longer escalated: the thread was answered or resolved, or the job dismissed.
   fyi       something to know, nothing to do (watcher/fyi.py). Withdrawn by the menu
@@ -51,7 +56,7 @@ import notify  # noqa: E402
 import settings  # noqa: E402
 
 PATH = settings.STATE_DIR / "watcher" / "popups.json"
-PR, REVIEW, AUTOFIX, FYI = "pr", "review", "autofix", "fyi"
+PR, REVIEW, AUTOFIX, FYI, SELF = "pr", "review", "autofix", "fyi", "self"
 
 
 def _now() -> str:
@@ -91,6 +96,8 @@ def group_for(kind: str, repo: str = "", number: int | str = "", job: str = "") 
         return f"autofix-{job}"
     if kind == FYI:
         return f"fyi-{job}"
+    if kind == SELF:
+        return f"self-{repo}-{number}"
     return f"{'pr' if kind == PR else 'review'}-{repo}-{number}"
 
 
@@ -116,17 +123,20 @@ def forget(groups, path: Path | None = None) -> None:
 
 def send(kind: str, pr: dict, color: str | None, title: str, subtitle: str, body: str,
          cfg: dict, href: str | None = None, since: str | None = None, job: str | None = None,
-         team: bool = False, run=subprocess.run, path: Path | None = None) -> dict:
+         team: bool = False, head: str | None = None, run=subprocess.run,
+         path: Path | None = None) -> dict:
     """Send a PR popup in its color's style (notify.popup) and record it. `pr` needs
     url, repo and number, and id for a PR row. `team` marks a review popup for a
-    teammate's PR that doesn't request you (`review_outcome`). Returns the record,
-    with `style`."""
+    teammate's PR that doesn't request you (`review_outcome`); `head` is the commit a
+    self-review's draft covers (`self_resolution`). Returns the record, with `style`."""
     group = group_for(kind, pr.get("repo", ""), pr.get("number", ""), job or "")
     style = notify.popup(color, title, subtitle, body, cfg, href=href, group=group, run=run)
     entry = {"kind": kind, "color": color, "since": since, "job": job, "title": title,
              "pr": {k: pr.get(k) for k in ("id", "url", "repo", "number")}}
     if team:
         entry["team"] = True
+    if head:
+        entry["head"] = head
     record(group, entry, path)
     return {**entry, "group": group, "style": style}
 
@@ -155,7 +165,8 @@ def watched_ids(entries: dict[str, dict]) -> set[str]:
 
 
 def review_entries(entries: dict[str, dict]) -> dict[str, dict]:
-    return {g: e for g, e in entries.items() if e.get("kind") == REVIEW}
+    """Review-owed and self-review popups: the ones settled from `review_states`."""
+    return {g: e for g, e in entries.items() if e.get("kind") in (REVIEW, SELF)}
 
 
 def resolved_rows(entries: dict[str, dict], checked: set[str], still_colored: set[str]) -> dict[str, str]:
@@ -233,3 +244,24 @@ def autofix_resolution(entry: dict, job: dict | None) -> str | None:
     if job.get("status") != "escalated":
         return f"the auto-fix is {job.get('status')}"
     return None
+
+
+def self_resolution(entry: dict, live: dict | None) -> str | None:
+    """Why a self-review draft's popup is resolved, from `live` (watcher/gh.py
+    review_states), or None: the PR merged or closed, or its head is no longer the
+    commit the draft reviewed. A PR that couldn't be read, or a record or read with
+    no head, settles nothing."""
+    if not live:
+        return None
+    if live.get("state") in ("MERGED", "CLOSED"):
+        return f"the PR {live['state'].lower()}"
+    reviewed, now = entry.get("head") or "", live.get("head") or ""
+    if reviewed and now and not (now.startswith(reviewed) or reviewed.startswith(now)):
+        return "you pushed since the review"
+    return None
+
+
+def existing_review(repo: str, number: int | str, path: Path | None = None) -> dict | None:
+    """The review-owed popup on record for a PR, if any, so a finished draft sent
+    under the same group keeps its `since` and `team`."""
+    return load(path).get(group_for(REVIEW, repo, number))

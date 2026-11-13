@@ -100,6 +100,12 @@ class SplitTests(unittest.TestCase):
         self.assertEqual((block["key"], block["repo"], block["number"]), ("ABC-1555", "processservice", 828))
         self.assertEqual(block["head"], "0123456789abcdef0123456789abcdef01234567")
         self.assertNotIn("SEVERITY:", block["body"])
+        self.assertEqual(block["author"], "m0n01d")
+
+    def test_a_header_without_an_author_still_parses(self):
+        [block] = review_pr.split_pr_blocks(
+            "## ABC-1 (x) · avetta/ui#7 · head abcdef1\nbody\n")
+        self.assertEqual((block["number"], block["author"], block["head"]), (7, "", "abcdef1"))
 
     def test_story_blocks_strip_verification(self):
         blocks = review_pr.split_pr_blocks(STORY)
@@ -112,6 +118,40 @@ class SplitTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             with self.assertRaises(review_pr.ReviewError):
                 review_pr.write_drafts("no header here", {"target_key": None}, Path(d))
+
+
+class AnnounceTests(unittest.TestCase):
+    CFG = {"me": "josh", "org": "avetta"}
+
+    def rec(self, author, severity="substantive"):
+        return {"key": "ABC-1", "repo": "ui", "number": 7, "head": "abc1234", "author": author,
+                "severity": severity, "counts": {"blocking": 1}, "draft": "/tmp/d.md",
+                "story": None}
+
+    def announce(self, rec, prior=None):
+        send = mock.Mock()
+        with mock.patch.object(review_pr, "_page_uri", return_value="file:///d.html"), \
+                mock.patch("watcher.popups.existing_review", return_value=prior):
+            review_pr.announce([rec], self.CFG, send=send)
+        return send.call_args
+
+    def test_a_coworkers_review_replaces_the_review_owed_popup_as_a_banner(self):
+        call = self.announce(self.rec("m0n01d"), {"since": "2026-11-10T09:00:00Z"})
+        kind, pr, color, title = call.args[:4]
+        self.assertEqual((kind, color, title), ("review", "yellow", "🔎 Review needs a look: ABC-1"))
+        self.assertEqual(pr["url"], "https://github.com/avetta/ui/pull/7")
+        self.assertEqual((call.kwargs["since"], call.kwargs["team"]), ("2026-11-10T09:00:00Z", False))
+
+    def test_with_no_review_popup_on_record_it_counts_from_now_as_a_teammates(self):
+        call = self.announce(self.rec("m0n01d", "clean"))
+        self.assertEqual((call.args[0], call.args[2]), ("review", "green"))
+        self.assertTrue(call.kwargs["team"])
+        self.assertTrue(call.kwargs["since"])
+
+    def test_a_self_review_is_its_own_kind_and_records_the_head(self):
+        call = self.announce(self.rec("josh", "nits-only"))
+        self.assertEqual((call.args[0], call.args[2], call.kwargs["head"]), ("self", "green", "abc1234"))
+        self.assertEqual(call.args[3], "🔎 Review done: ABC-1 (only nits)")
 
 
 class WriteDraftTests(unittest.TestCase):

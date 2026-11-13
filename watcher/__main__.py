@@ -620,8 +620,8 @@ def settle_popups(entries: dict[str, dict], checked: set[str], still_colored: se
     """group -> why, for each popup whose item is done (watcher/popups.py): its PR
     merged or closed; a PR row classified this tick (`checked`) has no color left
     (`still_colored`, the PR ids in `notified`); an escalated auto-fix isn't escalated
-    any more; or you reviewed a PR whose review-owed popup is out, which one GraphQL
-    call reads for all of them, or (a teammate's PR) it left `owed`, the reviews you
+    any more; or you reviewed a PR whose review-owed popup is out, or pushed past the
+    head a self-review popup covers, which one GraphQL call reads for all of them, or (a teammate's PR) it left `owed`, the reviews you
     owe as of the last menu fetch (`st["owed"]`, kept by `owed_fyis`)."""
     out = popups.resolved_closed(entries, closed)
     out.update({g: w for g, w in popups.resolved_rows(entries, checked, still_colored).items()
@@ -643,8 +643,9 @@ def settle_popups(entries: dict[str, dict], checked: set[str], still_colored: se
             print(f"popups: couldn't read review states: {str(exc)[:200]}", flush=True)
             live = {}
         for g, e in reviews.items():
-            why = popups.review_resolution(e, live.get((e["pr"]["url"] or "").rstrip("/")), me,
-                                           owed)
+            pr_live = live.get((e["pr"]["url"] or "").rstrip("/"))
+            why = (popups.self_resolution(e, pr_live) if e.get("kind") == popups.SELF
+                   else popups.review_resolution(e, pr_live, me, owed))
             if why:
                 out[g] = why
     return out

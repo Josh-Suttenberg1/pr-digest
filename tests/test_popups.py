@@ -131,6 +131,17 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(popups.group_for(popups.PR, "ui", 7), "pr-ui-7")
         self.assertEqual(popups.group_for(popups.REVIEW, "ui", 7), "review-ui-7")
         self.assertEqual(popups.group_for(popups.AUTOFIX, job="ui-7-x"), "autofix-ui-7-x")
+        self.assertEqual(popups.group_for(popups.SELF, "ui", 7), "self-ui-7")
+
+    def test_a_self_review_records_its_head_and_existing_review_reads_the_group(self):
+        popups.send(popups.SELF, PR, "green", "🔎 Review done", "s", "b", CFG, head="abc1234",
+                    run=Rec(), path=self.path)
+        self.assertEqual(popups.load(self.path)["self-ui-7"]["head"], "abc1234")
+        self.assertIsNone(popups.existing_review("ui", 7, self.path))
+        popups.send(popups.REVIEW, PR, "red", "🔴 asked", "s", "b", CFG, since="2026-11-10T09:00:00Z",
+                    team=True, run=Rec(), path=self.path)
+        prior = popups.existing_review("ui", 7, self.path)
+        self.assertEqual((prior["since"], prior["team"]), ("2026-11-10T09:00:00Z", True))
 
 
 def entry(kind, pr=PR, **kw):
@@ -231,6 +242,31 @@ class SettleTest(unittest.TestCase):
             out = W.settle_popups(entries, set(), set(), {"PR_3": "MERGED"}, "me", "t", {})
         self.assertEqual(out, {"review-api-3": "the PR merged"})
         rs.assert_not_called()
+
+
+class SelfResolutionTest(unittest.TestCase):
+    E = {"kind": "self", "head": "abc1234", "pr": {"url": "https://github.com/avetta/ui/pull/7"}}
+
+    def test_pushing_past_the_reviewed_head_or_closing_resolves_it(self):
+        self.assertEqual(popups.self_resolution(self.E, {"state": "OPEN", "head": "def5678"}),
+                         "you pushed since the review")
+        self.assertEqual(popups.self_resolution(self.E, {"state": "MERGED", "head": "abc1234"}),
+                         "the PR merged")
+
+    def test_the_same_head_or_an_unread_pr_settles_nothing(self):
+        self.assertIsNone(popups.self_resolution(self.E, {"state": "OPEN", "head": "abc1234ffff"}))
+        self.assertIsNone(popups.self_resolution(self.E, None))
+        self.assertIsNone(popups.self_resolution({**self.E, "head": ""},
+                                                 {"state": "OPEN", "head": "def5678"}))
+
+    def test_settle_reads_self_reviews_with_the_review_popups(self):
+        url = "https://github.com/avetta/ui/pull/7"
+        entries = {"self-ui-7": {**entry("self", {"id": None, "url": url, "repo": "ui",
+                                                  "number": 7}), "head": "abc1234"}}
+        live = {url: {"state": "OPEN", "head": "def5678", "reviews": [], "requested": False}}
+        with mock.patch.object(gh, "review_states", return_value=live):
+            out = W.settle_popups(entries, set(), set(), {}, "me", "t", {})
+        self.assertEqual(out, {"self-ui-7": "you pushed since the review"})
 
 
 class NotificationsAgreeWithSettleTest(unittest.TestCase):

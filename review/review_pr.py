@@ -46,7 +46,7 @@ RUNS_DIR = Path("~/.cache/pr-digest/reviews").expanduser()
 # "## <KEY> (title) · avetta/<repo>#<n> · @author · head <sha>"
 PR_HEADER_RE = re.compile(
     r"^## (?P<key>[A-Z][A-Z0-9]+-\d+|PR\d+)\b.*?avetta/(?P<repo>[\w.-]+)#(?P<number>\d+)"
-    r".*?\bhead `?(?P<head>[0-9a-f]{7,40})`?",
+    r"(?:\s*·\s*@(?P<author>[\w\[\]-]+))?.*?\bhead `?(?P<head>[0-9a-f]{7,40})`?",
     re.M,
 )
 SEVERITY_RE = re.compile(r"^SEVERITY: (substantive|nits-only|clean)\s*$", re.M)
@@ -97,6 +97,7 @@ def split_pr_blocks(text: str) -> list[dict]:
                 "key": m["key"],
                 "repo": m["repo"],
                 "number": int(m["number"]),
+                "author": m["author"] or "",
                 "head": m["head"],
                 "body": body,
             }
@@ -232,6 +233,7 @@ def write_drafts(final: str, meta: dict, drafts_dir: Path) -> list[dict]:
             "key": block["key"],
             "repo": block["repo"],
             "number": block["number"],
+            "author": block["author"],
             "head": block["head"],
             "severity": severity_of(text) if not story_path else severity_of(block["body"]),
             "counts": counts,
@@ -339,19 +341,43 @@ def _page_uri(md: Path) -> str:
         return md.as_uri()
 
 
-def announce(records: list[dict], cfg: dict) -> None:
+def announce(records: list[dict], cfg: dict, send=None) -> None:
+    """One banner per reviewed PR, opening its draft, recorded by watcher/popups.py so
+    the watcher withdraws it once the draft has served its purpose.
+
+    Someone else's PR: sent as the PR's review-owed popup (same group), so it replaces
+    the "asked you to review" popup rather than adding a second, and is withdrawn the
+    same way, once you review the PR. It keeps that popup's `since` and `team`; with
+    none on record it counts from now, as a teammate's PR (`team`), so a missing review
+    request doesn't withdraw it, but leaving the reviews you owe does.
+
+    Your own PR (a self-review): there's nothing to give, so it's withdrawn once you
+    push past the reviewed head or the PR closes.
+
+    Yellow when the review needs a look, green otherwise; both are banners."""
+    from watcher import popups
+    send = send or popups.send
+    me = cfg.get("me") or ""
+    org = cfg.get("org") or "avetta"
     for r in records:
         title_key = f"{r['key']} · {r['repo']}"
         href = _page_uri(Path(r["story"] or r["draft"]))
         body = summary_line(r["counts"])
         if r["severity"] == "substantive":
-            notify.alert(
-                f"🔎 Review needs a look: {r['key']}", title_key, body, href=href,
-                plugin=cfg["notify"]["swiftbar_plugin"], **notify.sound_options(cfg),
-            )
+            title, color = f"🔎 Review needs a look: {r['key']}", "yellow"
         else:
             word = "only nits" if r["severity"] == "nits-only" else "clean"
-            notify.banner(f"🔎 Review done: {r['key']} ({word})", title_key, body, href=href)
+            title, color = f"🔎 Review done: {r['key']} ({word})", "green"
+        pr = {"url": f"https://github.com/{org}/{r['repo']}/pull/{r['number']}",
+              "repo": r["repo"], "number": r["number"]}
+        if me and r.get("author") == me:
+            send(popups.SELF, pr, color, title, title_key, body, cfg, href=href,
+                 head=r.get("head"))
+            continue
+        prior = popups.existing_review(r["repo"], r["number"]) or {}
+        since = prior.get("since") or prior.get("sent_at") or popups._now()
+        send(popups.REVIEW, pr, color, title, title_key, body, cfg, href=href, since=since,
+             team=bool(prior.get("team")) if prior else True)
 
 
 def main(argv: list[str] | None = None) -> int:
