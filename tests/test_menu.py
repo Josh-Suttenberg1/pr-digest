@@ -207,6 +207,43 @@ class RowTextTest(unittest.TestCase):
         self.assertTrue(menu.NO_DOT[0].strip())     # leads with a non-whitespace blank
 
 
+class OpenedTest(unittest.TestCase):
+    NOW = menu.datetime(2026, 11, 13, 20, 0, tzinfo=menu.timezone.utc)
+    URL = "https://github.com/acme/api/pull/860"
+
+    def test_a_review_names_when_it_was_opened_and_by_whom(self):
+        e = {"url": self.URL, "st": st(860, author="kyler", opened_at="2026-11-07T17:00:00Z",
+                                       created_at="2026-11-02T17:00:00Z")}
+        self.assertEqual(menu.opened(e, {"kyler": "Kyler"}, self.NOW),
+                         "opened Nov 7 (6d) by Kyler")
+
+    def test_falls_back_to_created_then_the_follow_up_snapshot(self):
+        e = {"url": self.URL, "st": st(860, author="dev", created_at="2026-11-12T17:00:00Z")}
+        self.assertEqual(menu.opened(e, {}, self.NOW), "opened Nov 12 (1d) by dev")
+        job = {"pr": {"author": "woods", "created_at": "2026-11-13T15:00:00Z"}}
+        self.assertEqual(menu.opened({"url": self.URL, "st": None, "jobs": [job]}, {}, self.NOW),
+                         "opened today by woods")
+
+    def test_your_own_pr_has_no_by(self):
+        e = {"url": self.URL, "row": {**mine_row(860, False), "created_at": "2026-11-03T17:00:00Z"}}
+        self.assertEqual(menu.opened(e, {}, self.NOW), "opened Nov 3 (10d)")
+
+    def test_unknown_date_still_names_the_author_and_nothing_known_is_empty(self):
+        self.assertEqual(menu.opened({"url": self.URL, "st": {"author": "dev"}}, {}, self.NOW),
+                         "by dev")
+        self.assertEqual(menu.opened({"url": self.URL, "fixes": []}, {}, self.NOW), "")
+
+    def test_the_header_puts_it_between_the_key_and_the_title(self):
+        e = {"url": self.URL, "title": "ABC-860: thing",
+             "st": st(860, author="dev", opened_at="2026-11-07T17:00:00Z")}
+        lines = []
+        with unittest.mock.patch.object(menu, "emit", lambda t="", **k: lines.append(t)), \
+                unittest.mock.patch.object(menu, "datetime", wraps=menu.datetime) as dt:
+            dt.now.return_value = self.NOW
+            menu._pr_header(e, {})
+        self.assertRegex(lines[0], r"^--api#860 · opened Nov 7 \(\d+d\) by dev · ")
+
+
 class MineAnalyzeTest(unittest.TestCase):
     def test_bot_only_thread_is_not_waiting_on_me(self):
         pr = gql_pr(threads=[[gql_comment("copilot-pull-request-reviewer", "2026-01-01T00:00:00Z",

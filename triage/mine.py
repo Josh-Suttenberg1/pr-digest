@@ -49,6 +49,7 @@ query($owner:String!,$name:String!,$num:Int!){
   repository(owner:$owner,name:$name){
     pullRequest(number:$num){
       isDraft
+      createdAt
       reviewDecision
       baseRefName
       headRefOid
@@ -261,6 +262,7 @@ def build_row(p: dict, d: dict, me: str, bots: set[str] | frozenset = frozenset(
         "url": p["url"],
         "isDraft": d["isDraft"],
         "updated_at": p.get("updatedAt") or "",
+        "created_at": d.get("createdAt") or "",
         "last_push_required": last_push,
         "waiting": bool(a["threads_waiting"] or a["blockers"]
                         or a["unanswered_comments"]),

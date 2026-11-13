@@ -291,7 +291,8 @@ def answer_job(pr: dict, ask: dict, root_id: int | None, now: str) -> dict:
                                        "path", "thread")},
             "root_id": root_id if ask["where"] == "inline" else None,
             "head": pr.get("head"), "my_comment": "", "blocking": ask["kind"] == "blocking",
-            "pr": {k: pr.get(k) for k in ("id", "repo", "number", "title", "url", "author", "head")}}
+            "pr": {k: pr.get(k) for k in ("id", "repo", "number", "title", "url", "author", "head",
+                                         "created_at")}}
 
 
 def enqueue_answer(job: dict) -> str | None:

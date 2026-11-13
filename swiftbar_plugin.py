@@ -593,10 +593,38 @@ def row_text(e: dict, limit: int = ROW_MAX) -> str:
     return f"{head} · {truncate(title, max(limit - len(head) - 3, 16))}"
 
 
-def _pr_header(e: dict, sub: str = "--") -> None:
-    """The submenu's first lines: repo#number with the full title, then why. `sub` is
-    the submenu's prefix ("----" for a row nested one level down)."""
-    emit(f"{sub}{_key(e['url'])} · {truncate(sanitize(_title(e)), 80)}", href=e["url"])
+def opened(e: dict, nick: dict[str, str], now: datetime | None = None) -> str:
+    """'opened Nov 6 (6d) by Kyler' for a menu entry; no 'by' on your own PR. The
+    date is the triage's `opened_at` (created, or last marked ready for review, the
+    same stamp an owed row's age counts from), else when the PR was created: from the
+    review triage, your PR's row, or a follow-up job's PR snapshot. '' when neither
+    the date nor the author is known."""
+    st = e.get("st") or {}
+    row = e.get("row") or {}
+    pr = ((e.get("jobs") or [{}])[0].get("pr") or {}) if e.get("jobs") else {}
+    stamp = (st.get("opened_at") or st.get("created_at") or row.get("created_at")
+             or pr.get("created_at") or "")
+    author = "" if row else (st.get("author") or pr.get("author") or "")
+    parts = []
+    if stamp:
+        now = now or datetime.now().astimezone()
+        dt = priority._parse(stamp)
+        day = f"{dt.astimezone():%b} {dt.astimezone().day}" if dt else ""
+        a = priority.age(stamp, now)
+        if day:
+            parts.append("opened today" if a == "today" else f"opened {day} ({a})")
+    if author:
+        parts.append(f"by {_who(author, nick)}")
+    return " ".join(parts)
+
+
+def _pr_header(e: dict, nick: dict[str, str], sub: str = "--") -> None:
+    """The submenu's first lines: repo#number, when it was opened and by whom
+    (`opened`), and the full title; then why. `sub` is the submenu's prefix ("----"
+    for a row nested one level down)."""
+    o = opened(e, nick)
+    mid = f" · {sanitize(o)}" if o else ""
+    emit(f"{sub}{_key(e['url'])}{mid} · {truncate(sanitize(_title(e)), 80)}", href=e["url"])
     if e.get("why"):
         emit(f"{sub}{sanitize(e['why'])}", color="#888888")
 
@@ -663,8 +691,9 @@ def owed_block(e: dict, nick: dict[str, str]) -> None:
     url = e["url"]
     key = _key(url)
     emit(row_text(e), href=url, tooltip=sanitize(e.get("tooltip") or ""))
-    _pr_header(e)
-    emit(f"--{st.get('size', '')} · by {_who(st.get('author', '?'), nick)}", color="#888888")
+    _pr_header(e, nick)
+    if st.get("size"):
+        emit(f"--{st['size']}", color="#888888")
     if _reviews_on():
         emit(f"--{_draft_line(key, st.get('head_sha') or '')}", color="#888888")
     emit("-----")
@@ -773,7 +802,7 @@ def mine_block(e: dict, nick: dict[str, str], required: int) -> None:
     row = e["row"]
     url = row["url"]
     emit(row_text(e), href=url)
-    _pr_header(e)
+    _pr_header(e, nick)
     for text, link in review_lines(row, nick, required):
         emit(f"--{sanitize(text)}", href=link, color="" if link else "#888888")
     asks = to_answer(row)
@@ -884,7 +913,7 @@ def done_block(e: dict, nick: dict[str, str], org: str = "avetta") -> None:
     url = e["url"]
     emit(row_text({**e, "reason": f"{e.get('reason') or ''} · {when(e.get('done_at'))}"}),
          href=url)
-    _pr_header(e)
+    _pr_header(e, nick)
     repo = url.rstrip("/").split("/")[-3]
     for j in e.get("fixes") or []:
         where = Path(j.get("path") or "").name
@@ -1154,7 +1183,7 @@ def followup_block(e: dict, nick: dict[str, str]) -> None:
     jobs = e.get("jobs") or []
     ok = e.get("approval") or {}
     emit(row_text(e), href=url)
-    _pr_header(e)
+    _pr_header(e, nick)
     if ok.get("why"):
         emit(f"--Not ready to approve: {truncate(sanitize(ok['why']), 100)}",
              color="#888888", tooltip=sanitize(ok["why"]))
@@ -1210,10 +1239,7 @@ def other_block(e: dict, nick: dict[str, str], depth: int = 0) -> None:
     top, sub = "--" * depth, "--" * (depth + 1)
     st = e.get("st") or {}
     emit(top + row_text(e), href=url)
-    _pr_header(e, sub)
-    author = st.get("author")
-    if author:
-        emit(f"{sub}by {_who(author, nick)}", color="#888888")
+    _pr_header(e, nick, sub)
     emit(sub + "---")
     if st.get("pr_url") and st.get("head_sha"):
         _draft_actions(_key(url), st["head_sha"], url, sub)

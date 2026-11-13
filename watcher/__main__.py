@@ -288,7 +288,7 @@ def hold_for_drafts(notes: list[tuple[dict, str, str, list[dict]]], pending: dic
         if any(j.get("status") in UNFINISHED for j in js):
             pending[pr["id"]] = {
                 "pr": {k: pr.get(k) for k in ("id", "kind", "repo", "number", "title", "url",
-                                              "author", "head")},
+                                              "author", "head", "created_at")},
                 "events": [{k: e.get(k) for k in _EVENT_KEYS} for e in evs],
                 "rerequested_at": (ev.pending_rerequest(pr, me)
                                    if "reviews" in pr and pr["kind"] == "others" else ""),

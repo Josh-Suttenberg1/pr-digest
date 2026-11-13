@@ -474,7 +474,8 @@ def _diff_change_request(pr: dict, prev: dict | None, ctx: Ctx
 
 
 def _pr_ref(pr: dict) -> dict:
-    return {k: pr[k] for k in ("id", "repo", "number", "title", "url", "author", "head")}
+    return {**{k: pr[k] for k in ("id", "repo", "number", "title", "url", "author", "head")},
+            "created_at": pr.get("created_at") or ""}
 
 
 def diff_pr(pr: dict, prev: dict | None, ctx: Ctx) -> tuple[list[dict], dict]:
