@@ -388,19 +388,38 @@ def enqueue_change_request(event: dict) -> str | None:
 CLEARABLE = ("queued", "ready", "failed")
 
 
-def _cr_cleared(job: dict, pr: dict, jobs: list[dict], me: str, reviewed: bool) -> str:
+def responded(pr: dict, me: str, since: str) -> str:
+    """Why you count as having responded on the PR after `since`, '' if you haven't:
+    any review of yours (an approval, a change request, or a comment, including a
+    review that is only inline comments or a thread reply), or a top-level comment.
+    Sending out a comment or an approval answers whatever the PR asked of you."""
+    for r in pr["reviews"]:
+        if r["author"] == me and (r.get("submitted_at") or "") > since:
+            if r["state"] == "APPROVED":
+                return "you approved"
+            if r["state"] == "CHANGES_REQUESTED":
+                return "you requested changes"
+            if r["state"] == "COMMENTED":
+                return "you commented"
+    if any(c["author"] == me and (c.get("created_at") or "") > since
+           for c in pr["issue_comments"]):
+        return "you commented on the PR"
+    if any(c["author"] == me and (c.get("created_at") or "") > since
+           for t in pr["threads"] for c in t["comments"]):
+        return "you commented"
+    return ""
+
+
+def _cr_cleared(job: dict, pr: dict, jobs: list[dict], me: str, reviewed: str) -> str:
     """Why a change-request job no longer stands, '' while it does."""
     since = job.get("created_at") or ""
     if reviewed:
-        return "you submitted a new review"
+        return reviewed
     decisions = [r for r in sorted(pr["reviews"], key=lambda r: r.get("submitted_at") or "")
                  if r["author"] == me and r["state"] in ("APPROVED", "CHANGES_REQUESTED",
                                                          "DISMISSED")]
     if not decisions or decisions[-1]["state"] != "CHANGES_REQUESTED":
         return "your change request was dismissed"
-    if any(c["author"] == me and (c.get("created_at") or "") > since
-           for c in pr["issue_comments"]):
-        return "you commented on the PR"
     if any(j is not job and j.get("trigger") == "change_request"
            and (j.get("pr") or {}).get("id") == pr["id"]
            and j.get("review_id") == job.get("review_id")
@@ -411,9 +430,9 @@ def _cr_cleared(job: dict, pr: dict, jobs: list[dict], me: str, reviewed: bool) 
 
 def cleared_jobs(pr: dict, jobs: list[dict], me: str) -> list[tuple[str, str]]:
     """(job id, why) for each of the PR's open jobs that you have answered yourself since
-    the response: you replied in the thread or resolved it, or submitted a review that
-    approves, requests changes, or has a body after the job was queued. Pure; `pr` is a
-    watcher snapshot (watcher/gh.py normalize_pr). A running job is left for the next
+    the job was queued: you responded anywhere on the PR (`responded`: a review, a
+    thread reply or a top-level comment), or resolved the job's thread. Pure; `pr` is
+    a watcher snapshot (watcher/gh.py normalize_pr). A running job is left for the next
     tick, so its run doesn't overwrite the status."""
     threads = {t["id"]: t for t in pr["threads"]}
     out = []
@@ -421,10 +440,7 @@ def cleared_jobs(pr: dict, jobs: list[dict], me: str) -> list[tuple[str, str]]:
         if job.get("status") not in CLEARABLE or (job.get("pr") or {}).get("id") != pr["id"]:
             continue
         since = job.get("created_at") or ""
-        reviewed = any(r["author"] == me and (r.get("submitted_at") or "") > since
-                       and (r["state"] in ("APPROVED", "CHANGES_REQUESTED")
-                            or (r["state"] == "COMMENTED" and (r.get("body") or "").strip()))
-                       for r in pr["reviews"])
+        reviewed = responded(pr, me, since)
         if job.get("trigger") == "change_request":
             why = _cr_cleared(job, pr, jobs, me, reviewed)
             if why:
@@ -432,18 +448,15 @@ def cleared_jobs(pr: dict, jobs: list[dict], me: str) -> list[tuple[str, str]]:
             continue
         t = threads.get(job.get("thread_id"))
         if job.get("trigger") == "mention":
-            after = job.get("mentioned_at") or since
-            answered = (any(c["author"] == me and c["id"] > job.get("comment_id", 0)
-                            for c in (t or {}).get("comments", [])) if t else
-                        any(c["author"] == me and (c.get("created_at") or "") > after
-                            for c in pr["issue_comments"])
-                        or any(r["author"] == me and (r.get("submitted_at") or "") > after
-                               and (r.get("body") or "").strip() for r in pr["reviews"]))
-            if answered or reviewed:
+            after = min(job.get("mentioned_at") or since, since)
+            answered = (responded(pr, me, after)
+                        or (t and any(c["author"] == me and c["id"] > job.get("comment_id", 0)
+                                      for c in t["comments"])))
+            if answered:
                 out.append((job["id"], "you answered the mention"))
             continue
         if reviewed:
-            out.append((job["id"], "you submitted a new review"))
+            out.append((job["id"], reviewed))
         elif t and t["resolved"]:
             out.append((job["id"], "the thread is resolved"))
         elif t and any(c["author"] == me and c["id"] > job.get("arm_id", 0)

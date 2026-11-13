@@ -196,11 +196,9 @@ def review_outcome(live: dict | None, since: str, team: bool = False) -> tuple[s
     ("closed", "the PR merged"), ("reviewed", "you reviewed it"), ("removed", "you
     were removed as a reviewer"), or None while it's still owed or couldn't be read.
 
-    A review after `since` counts when it approves, requests changes, or comments with
-    a body, as in followup.cleared_jobs: a bare reply in someone's thread is recorded
-    as an empty COMMENTED review and doesn't count, and a dismissed review is owed
-    again. A review of inline comments alone also counts once GitHub has dropped your
-    review request, which it does on a real review and never on a thread reply.
+    Any response of yours after `since` counts, as in followup.responded: a review
+    that approves, requests changes or comments (inline comments or a thread reply
+    alone included), or a top-level comment. A dismissed review is owed again.
 
     `team`: the review is owed because a teammate opened the PR (triage/priority.py
     team_pr), not because GitHub requests you, so an absent request means nothing and
@@ -210,12 +208,11 @@ def review_outcome(live: dict | None, since: str, team: bool = False) -> tuple[s
     if live.get("state") in ("MERGED", "CLOSED"):
         return "closed", f"the PR {live['state'].lower()}"
     mine = [r for r in live.get("reviews") or [] if (r.get("submitted_at") or "") >= since]
-    if any(r.get("state") in ("APPROVED", "CHANGES_REQUESTED")
-           or (r.get("state") == "COMMENTED" and (r.get("body") or "").strip()) for r in mine):
+    if any(r.get("state") in ("APPROVED", "CHANGES_REQUESTED", "COMMENTED") for r in mine):
         return "reviewed", "you reviewed it"
+    if any(at >= since for at in live.get("comments") or []):
+        return "reviewed", "you commented on it"
     if live.get("requested") is False and not team:
-        if any(r.get("state") == "COMMENTED" for r in mine):
-            return "reviewed", "you reviewed it"
         return "removed", "you were removed as a reviewer"
     return None
 

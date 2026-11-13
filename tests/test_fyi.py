@@ -210,12 +210,17 @@ class OwedFyiTest(unittest.TestCase):
 
 
 class ReviewOutcomeTest(unittest.TestCase):
-    def test_inline_only_review_counts_once_the_request_is_gone(self):
-        live = {"state": "OPEN", "requested": False,
+    def test_any_comment_of_yours_counts_as_reviewing(self):
+        live = {"state": "OPEN", "requested": True,
                 "reviews": [{"state": "COMMENTED", "body": "", "submitted_at": "2026-11-10T11:00:00Z"}]}
         self.assertEqual(popups.review_outcome(live, "2026-11-10T09:00:00Z"),
                          ("reviewed", "you reviewed it"))
-        self.assertIsNone(popups.review_outcome({**live, "requested": True}, "2026-11-10T09:00:00Z"))
+        top = {"state": "OPEN", "requested": True, "reviews": [],
+               "comments": ["2026-11-10T11:00:00Z"]}
+        self.assertEqual(popups.review_outcome(top, "2026-11-10T09:00:00Z"),
+                         ("reviewed", "you commented on it"))
+        self.assertIsNone(popups.review_outcome({**top, "comments": ["2026-11-10T08:00:00Z"]},
+                                                "2026-11-10T09:00:00Z"))
 
     def test_removed_resolves_a_review_popup(self):
         entry = {"kind": "review", "since": "2026-11-10T09:00:00Z"}

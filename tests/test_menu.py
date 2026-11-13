@@ -207,6 +207,12 @@ class RowTextTest(unittest.TestCase):
         self.assertTrue(menu.NO_DOT[0].strip())     # leads with a non-whitespace blank
 
 
+class StateDirTest(unittest.TestCase):
+    def test_the_menu_and_the_watcher_share_one_state_folder(self):
+        with unittest.mock.patch.dict(menu.os.environ, {"SWIFTBAR_PLUGIN_DATA_PATH": "/tmp/elsewhere"}):
+            self.assertEqual(menu.state_dir(), menu.REPO_DIR / "state")
+
+
 class OpenedTest(unittest.TestCase):
     NOW = menu.datetime(2026, 11, 13, 20, 0, tzinfo=menu.timezone.utc)
     URL = "https://github.com/acme/api/pull/860"

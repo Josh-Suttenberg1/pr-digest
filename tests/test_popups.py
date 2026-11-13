@@ -179,7 +179,7 @@ class ResolutionTest(unittest.TestCase):
                                                     "submitted_at": "2026-11-10T11:00:00Z"}]}
         dismissed = {"state": "OPEN", "reviews": [{"state": "DISMISSED", "body": "",
                                                    "submitted_at": "2026-11-10T11:00:00Z"}]}
-        self.assertIsNone(popups.review_resolution(e, bare_reply, "me"))
+        self.assertEqual(popups.review_resolution(e, bare_reply, "me"), "you reviewed it")
         self.assertIsNone(popups.review_resolution(e, dismissed, "me"))
         self.assertIsNone(popups.review_resolution(e, before, "me"))
         self.assertIsNone(popups.review_resolution(e, pending, "me"))
@@ -298,6 +298,18 @@ class QueryTest(unittest.TestCase):
         self.assertEqual(variables, {"me": "Josh", "o0": "avetta", "r0": "ui", "n0": 7})
         self.assertNotIn("avetta", q)
         self.assertIn("reviews(last: 30, author: $me)", q)
+        self.assertIn("comments(last: 50)", q)
+
+    def test_review_states_keeps_only_your_top_level_comments(self):
+        data = {"p0": {"pullRequest": {
+            "state": "OPEN", "headRefOid": "abc", "reviews": {"nodes": []},
+            "comments": {"nodes": [{"author": {"login": "Josh"}, "createdAt": "2026-11-13T22:15:00Z"},
+                                   {"author": {"login": "mykal"}, "createdAt": "2026-11-13T22:16:00Z"}]},
+            "reviewRequests": {"nodes": []}}}}
+        with mock.patch.object(gh, "graphql", return_value=(data, {})):
+            out = gh.review_states(["https://github.com/avetta/ui/pull/7"], "Josh", "t")
+        self.assertEqual(out["https://github.com/avetta/ui/pull/7"]["comments"],
+                         ["2026-11-13T22:15:00Z"])
 
 
 if __name__ == "__main__":

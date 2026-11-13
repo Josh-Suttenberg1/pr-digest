@@ -501,7 +501,16 @@ class ClearedJobsTest(unittest.TestCase):
         out = followup.cleared_jobs(wpr(reviews=rv), self.fix(self.jobs()), ME)
         self.assertEqual([jid for jid, _ in out], ["a", "b"])
         bare = [wreview(ME, "COMMENTED", "2026-11-04T12:00:00Z")]   # a lone thread reply
-        self.assertEqual(followup.cleared_jobs(wpr(reviews=bare), self.fix(self.jobs()), ME), [])
+        out = followup.cleared_jobs(wpr(reviews=bare), self.fix(self.jobs()), ME)
+        self.assertEqual(out, [("a", "you commented"), ("b", "you commented")])
+        early = [wreview(ME, "COMMENTED", "2026-11-01T12:00:00Z")]  # before the responses
+        self.assertEqual(followup.cleared_jobs(wpr(reviews=early), self.fix(self.jobs()), ME), [])
+
+    def test_a_top_level_comment_clears_every_open_job(self):
+        top = [{"id": 9, "author": ME, "is_bot": False, "created_at": "2026-11-04T12:00:00Z",
+                "url": "u", "body": "Thanks, looks good"}]
+        out = followup.cleared_jobs(wpr(issue=top), self.fix(self.jobs()), ME)
+        self.assertEqual(out, [("a", "you commented on the PR"), ("b", "you commented on the PR")])
 
 
 class SoundTest(unittest.TestCase):

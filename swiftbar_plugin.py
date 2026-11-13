@@ -87,8 +87,12 @@ MARKER_TTL = 600
 # State: a per-plugin dir holding cache.json and the in-flight marker.
 # --------------------------------------------------------------------------- #
 def state_dir() -> Path:
-    base = os.environ.get("SWIFTBAR_PLUGIN_DATA_PATH", "").strip()
-    directory = Path(base) if base else REPO_DIR / "state"
+    """The repo's state/ folder, however the plugin was started. SwiftBar passes its own
+    per-plugin folder (SWIFTBAR_PLUGIN_DATA_PATH), which the watcher, run by launchd,
+    never sees; following it would give the menu one cache.json and the watcher's
+    refetches another, so a row resolved elsewhere would stay until the menu's own
+    copy went stale."""
+    directory = REPO_DIR / "state"
     directory.mkdir(parents=True, exist_ok=True)
     return directory
 

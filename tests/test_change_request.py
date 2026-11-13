@@ -188,10 +188,14 @@ class ChangeRequestClearingTest(unittest.TestCase):
     def test_a_new_review_clears_it(self):
         again = [MY_CR, rv(2, ME, "COMMENTED", "2026-11-12T10:00:00Z", "Better, one thing left.")]
         self.assertEqual(followup.cleared_jobs(snap(reviews=again), [cr_job()], ME),
-                         [("j1", "you submitted a new review")])
+                         [("j1", "you commented")])
         approved = [MY_CR, rv(2, ME, "APPROVED", "2026-11-12T10:00:00Z")]
         self.assertEqual(followup.cleared_jobs(snap(reviews=approved), [cr_job()], ME),
-                         [("j1", "you submitted a new review")])
+                         [("j1", "you approved")])
+        # A lone thread reply is a response too.
+        reply = [MY_CR, rv(2, ME, "COMMENTED", "2026-11-12T10:00:00Z", "")]
+        self.assertEqual(followup.cleared_jobs(snap(reviews=reply), [cr_job()], ME),
+                         [("j1", "you commented")])
 
     def test_dismissing_your_change_request_clears_it(self):
         dismissed = {**MY_CR, "state": "DISMISSED"}

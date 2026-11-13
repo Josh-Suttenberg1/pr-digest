@@ -253,6 +253,7 @@ def review_states_query(urls: list[str], me: str) -> tuple[str, dict[str, str], 
         variables.update({f"o{i}": owner, f"r{i}": repo, f"n{i}": number})
         parts.append(f"p{i}: repository(owner: $o{i}, name: $r{i}) {{ pullRequest(number: $n{i}) {{ "
                      f"state headRefOid reviews(last: 30, author: $me) {{ nodes {{ state submittedAt body }} }} "
+                     f"comments(last: 50) {{ nodes {{ author {{ login }} createdAt }} }} "
                      f"reviewRequests(first: 30) {{ nodes {{ requestedReviewer {{ "
                      f"__typename ... on User {{ login }} }} }} }} }} }}")
         alias_url[f"p{i}"] = url.rstrip("/")
@@ -262,7 +263,7 @@ def review_states_query(urls: list[str], me: str) -> tuple[str, dict[str, str], 
 
 def review_states(urls: list[str], me: str, tok: str) -> dict[str, dict]:
     """PR url -> {state, head, reviews: [{state, submitted_at, body}] (your reviews
-    only), requested (`_requested`)}, for watcher/popups.py review_outcome. A PR that
+    only), comments: [created_at] (your top-level comments), requested (`_requested`)}, for watcher/popups.py review_outcome. A PR that
     couldn't be read is left out."""
     query, alias_url, variables = review_states_query(urls, me)
     if not alias_url:
@@ -276,6 +277,9 @@ def review_states(urls: list[str], me: str, tok: str) -> dict[str, dict]:
                         "reviews": [{"state": r.get("state"), "submitted_at": r.get("submittedAt"),
                                      "body": r.get("body") or ""}
                                     for r in (pr.get("reviews") or {}).get("nodes") or []],
+                        "comments": [c.get("createdAt") or ""
+                                     for c in (pr.get("comments") or {}).get("nodes") or []
+                                     if ((c or {}).get("author") or {}).get("login") == me],
                         "requested": _requested(pr, me)}
     return out
 
