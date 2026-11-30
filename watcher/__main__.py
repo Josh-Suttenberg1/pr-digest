@@ -473,6 +473,19 @@ def notification_href(pr: dict, pr_jobs: list[dict], cfg: dict, dry_run: bool) -
     return first or pr["url"]
 
 
+def fix_note(jobs: list[dict]) -> str:
+    """" · fixed in abc1234 at Foo.elm:131" for a notification whose follow-ups cite the
+    commit that addressed your comment (the first cited fix); "" otherwise. The page the
+    notification opens links that commit at the line."""
+    for j in jobs or []:
+        if j.get("status") != "ready" or j.get("trigger") == "answer":
+            continue
+        for f in followup.job_fixes(j)[:1]:
+            where = (Path(f["file"]).name + (f":{f['line']}" if f.get("line") else "")) if f.get("file") else ""
+            return f" · fixed in {f['sha'][:7]}" + (f" at {where}" if where else "")
+    return ""
+
+
 def deliver(notes: list[tuple], cfg: dict, dry_run: bool, quiet: bool = False) -> None:
     """One popup per PR, red first, in its color's style and with its sound
     (watcher/popups.py send, which records it so it can be withdrawn once resolved);
@@ -481,7 +494,7 @@ def deliver(notes: list[tuple], cfg: dict, dry_run: bool, quiet: bool = False) -
     nick = names.book(fetch=True)
     if quiet:
         cfg = {**cfg, "notify": {**cfg["notify"], "sounds": False}}
-    shown = [{**render.render_pr(pr, color, reason, evs, nick,
+    shown = [{**render.render_pr(pr, color, reason + fix_note(js), evs, nick,
                                  notification_href(pr, js, cfg, dry_run)), "pr": pr}
              for pr, color, reason, evs, js in notes]
     shown.sort(key=lambda n: -priority.rank(n["color"]))

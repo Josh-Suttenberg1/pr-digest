@@ -1271,8 +1271,7 @@ def followup_block(e: dict, nick: dict[str, str]) -> None:
              if any(j.get("trigger") == "mention" for j in jobs)
              else f"--Responses ({len(jobs)})", color="#888888")
         for job in jobs:
-            emit(f"--{truncate(sanitize(_response_text(job, nick)), 110)}",
-                 href=job.get("url") or url, tooltip=sanitize(job.get("error") or ""))
+            response_row(job, nick, url)
         replies = [j for j in jobs if j["status"] == "ready" and j.get("reply_file")]
         if replies:
             one = len(replies) == 1
@@ -1305,6 +1304,33 @@ def followup_block(e: dict, nick: dict[str, str]) -> None:
     else:
         _draft_actions(_key(url), head, url)
     _dismiss(e, jobs)
+
+
+# Follow-up triggers whose responses link to a reply, a fix and your comment.
+_LINKED = ("reply", "outdated", "moved", "change_request", "mention")
+_LINK_ICONS = {"reply": "💬", "fix": "🔧", "yours": "↩︎"}
+
+
+def response_row(job: dict, nick: dict[str, str], pr_url: str) -> None:
+    """One response under a follow-up: its line, which opens the author's reply (or the
+    fix, when they only pushed), and a small submenu of links: the reply, each commit and
+    line Claude cited as the fix, and your comment."""
+    links = []
+    if job.get("trigger") in _LINKED:
+        try:
+            from watcher import followup
+            links = followup.job_links(job)
+        except Exception:  # noqa: BLE001 — the row still shows without its links
+            links = []
+    who = _who(job.get("actor") or "", nick)
+    fix = next((l for l in links if l[0] == "fix"), None)
+    text = _response_text(job, nick) + (f" · fixed in {fix[1].split()[1]}" if fix else "")
+    first = next((l for l in links if l[0] in ("reply", "fix")), None)
+    emit(f"--{truncate(sanitize(text), 120)}", href=(first[2] if first else job.get("url") or pr_url),
+         tooltip=sanitize(job.get("error") or ""))
+    for kind, label, link in links:
+        label = f"{who}'s {label}" if kind == "reply" else label
+        emit(f"----{_LINK_ICONS[kind]} {truncate(sanitize(label), 90)}", href=link)
 
 
 def other_block(e: dict, nick: dict[str, str], depth: int = 0) -> None:

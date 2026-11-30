@@ -1022,6 +1022,82 @@ def with_footer(reply: str) -> str:
     return reply if reply.endswith(FOOTER) else f"{reply}\n\n{FOOTER}"
 
 
+def fixes_of(evidence: list[dict], clone: Path | None = None, limit: int = 3) -> list[dict]:
+    """The commits and lines a verdict cites as the fix ({sha, file, line}), at most
+    `limit`, one per commit and file, with each sha made full from the clone when it can
+    be (a short one still links)."""
+    out, seen = [], set()
+    for e in evidence or []:
+        sha = str(e.get("sha") or "").strip()
+        if not re.fullmatch(r"[0-9a-f]{7,40}", sha) or (sha, e.get("file")) in seen:
+            continue
+        seen.add((sha, e.get("file")))
+        if clone is not None and (clone / ".git").exists() and len(sha) < 40:
+            sha = _git(clone, "rev-parse", "--verify", f"{sha}^{{commit}}").stdout.strip() or sha
+        line = e.get("line") if isinstance(e.get("line"), int) and e["line"] > 0 else None
+        out.append({"sha": sha, "file": e.get("file") or "", "line": line})
+        if len(out) == limit:
+            break
+    return out
+
+
+def fix_url(pr: dict, fix: dict) -> str:
+    """The fixing commit's diff, scrolled to the file and line (GitHub anchors a file in
+    a commit's diff by the sha-256 of its path, and a new-side line with R<line>)."""
+    url = f"https://github.com/{org_of(pr)}/{pr['repo']}/commit/{fix['sha']}"
+    if fix.get("file"):
+        url += "#diff-" + hashlib.sha256(fix["file"].encode()).hexdigest()
+        if fix.get("line"):
+            url += f"R{fix['line']}"
+    return url
+
+
+def reply_url(job: dict) -> str:
+    """The author's exact reply that set the follow-up off, or "" when they only pushed."""
+    if job.get("trigger") in ("reply", "mention"):
+        return job.get("url") or ""
+    if job.get("trigger") == "change_request":
+        said = [r for r in job.get("responses") or [] if r.get("trigger") != "pushed" and r.get("url")]
+        return said[-1]["url"] if said else ""
+    return ""
+
+
+def job_fixes(job: dict) -> list[dict]:
+    """The job's cited fixes: saved on it when it ran, else read back from its report's
+    saved verdict (jobs from before fixes were saved)."""
+    if "fixes" in job:
+        return job["fixes"]
+    try:
+        saved = json.loads(Path(job.get("report") or "").with_suffix(".json").read_text())
+    except (OSError, ValueError):
+        return []
+    return fixes_of(saved.get("evidence") or [])
+
+
+def job_links(job: dict) -> list[tuple[str, str, str]]:
+    """(kind, label, url) for a follow-up: the author's reply, each cited fix at its line,
+    then your own comment. kind is "reply", "fix" or "yours"."""
+    from triage import comment_kind as ck
+    pr, out = job["pr"], []
+    reply = reply_url(job)
+    if reply:
+        body = next((c.get("body") for c in reversed(job.get("thread") or [])
+                     if c.get("author") == job.get("actor")), "")
+        if job.get("trigger") == "change_request":
+            body = next((r.get("body") for r in reversed(job.get("responses") or [])
+                         if r.get("url") == reply), body)
+        out.append(("reply", f"reply: “{ck.summary(body or '', 60)}”" if body else "reply", reply))
+    for f in job_fixes(job):
+        where = Path(f["file"]).name + (f":{f['line']}" if f.get("line") else "") if f["file"] else ""
+        out.append(("fix", f"Fix: {f['sha'][:7]}" + (f" · {where}" if where else ""), fix_url(pr, f)))
+    mine = job.get("my_comment_url") or (
+        job.get("url") if job.get("trigger") in ("outdated", "moved") else "")
+    if mine and job.get("my_comment"):
+        out.append(("yours", f"Your {'change request' if job.get('trigger') == 'change_request' else 'comment'}: "
+                             f"“{ck.summary(job.get('my_comment') or '', 60)}”", mine))
+    return out
+
+
 def report_markdown(job: dict, result: dict) -> str:
     pr = job["pr"]
     cr = job.get("trigger") == "change_request"
@@ -1036,6 +1112,15 @@ def report_markdown(job: dict, result: dict) -> str:
         "",
         f"**Verdict:** {result['verdict'].replace('_', ' ')}",
         "",
+    ]
+    links = job_links({**job, "fixes": job.get("fixes", fixes_of(result["evidence"]))})
+    if links:
+        lines += ["## Links", ""]
+        for kind, label, url in links:
+            lead = f"@{job['actor']}'s {label}" if kind == "reply" else label
+            lines.append(f"- {lead}: {url}")
+        lines.append("")
+    lines += [
         "## Evidence",
     ]
     for e in result["evidence"]:
@@ -1103,6 +1188,8 @@ def run(jid: str, cfg: dict | None = None) -> int:
         notify.banner("⚠️ Follow-up failed", render.subtitle(pr), str(exc)[:200], href=job["url"])
         return 1
 
+    if not (mention or answer):
+        job["fixes"] = fixes_of(result["evidence"], clone)
     stem.with_suffix(".md").write_text(
         (answer_report if answer else mention_report if mention else report_markdown)(job, result))
     reply_path = stem.with_name(stem.name + ".reply.md")

@@ -195,8 +195,12 @@ What each kind of row means:
        a mention, a re-request, or an answer to (or code change under) one of your
        blocking comments; 🟡 when only non-blocking ones got responses. The watcher
        drafts a reply to each response and each mention, and the submenu lists them,
-       each linked to its thread, then **Read Claude's follow-up** and **Open in
-       Claude**. The menu posts nothing: the follow-up's page shows each drafted
+       then **Read Claude's follow-up** and **Open in Claude**. A response line opens
+       the author's exact reply (or, when they only pushed, the fix) and ends "· fixed
+       in abc1234" when Claude found the commit that addressed your comment; hovering it
+       shows 💬 their reply, 🔧 each fixing commit's diff scrolled to the line, and ↩︎
+       your comment. The notification says "fixed in abc1234 at Foo.elm:131" too, and
+       the follow-up page lists the same links at the top. The menu posts nothing: the follow-up's page shows each drafted
        reply's exact text with **Send this reply**, and, when Claude found everything
        your review asked for addressed, **Approve** or **Re-approve** with the exact
        approval text.
