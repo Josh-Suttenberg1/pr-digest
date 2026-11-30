@@ -213,7 +213,7 @@ def entries(sections: dict, data: dict, nick: dict[str, str] | None = None,
         row = e["row"]
         out.append({"url": row["url"], "title": row.get("title", ""),
                     "section": P.SECTION_NAMES[P.MINE],
-                    "priority": _priority(e), "why": why(e),
+                    "priority": _priority(e), "part": _part(e), "why": why(e),
                     "facts": _mine_facts(row, nick, required),
                     "comments": _mine_comments(row, nick)})
     for e in sections["followups"]:
@@ -227,12 +227,12 @@ def entries(sections: dict, data: dict, nick: dict[str, str] | None = None,
         facts += _review_facts(st) if st else []
         out.append({"url": url, "title": e.get("title", ""),
                     "section": P.SECTION_NAMES[P.FOLLOWUP], "priority": _priority(e),
-                    "why": why(e), "facts": facts})
+                    "part": _part(e), "why": why(e), "facts": facts})
     for e in sections["owed"]:
         st = e["st"]
         out.append({"url": st["pr_url"], "title": st.get("title", ""),
                     "section": "Reviews you owe", "priority": _priority(e),
-                    "why": why(e) + f" (triage: {st.get('reason', '')})",
+                    "part": _part(e), "why": why(e) + f" (triage: {st.get('reason', '')})",
                     "facts": _review_facts(st)})
     for e in sections["other"]:
         url = e["url"]
@@ -243,7 +243,7 @@ def entries(sections: dict, data: dict, nick: dict[str, str] | None = None,
                      "Not a review candidate and not yours."]
         out.append({"url": url, "title": e.get("title", ""),
                     "section": P.SECTION_NAMES[P.OTHER], "priority": _priority(e),
-                    "why": why(e), "facts": facts})
+                    "part": _part(e), "why": why(e), "facts": facts})
 
     seen, unique = set(), []
     for e in out:
@@ -253,10 +253,16 @@ def entries(sections: dict, data: dict, nick: dict[str, str] | None = None,
     return unique
 
 
+def _part(e: dict) -> str:
+    """The menu part an entry is drawn in (priority.requires_action)."""
+    return P.ACTION_NAME if P.requires_action(e) else P.NOTES_NAME
+
+
 def render_file(e: dict, generated: str) -> str:
     lines = [f"# {e['key']} — {e['title']}", "", e["url"], "",
              f"Status as of {generated}.", "",
-             f"**Menu section:** {e['section']}", f"**Priority:** {e['priority']}",
+             f"**Menu section:** {e['section']}", f"**Menu part:** {e['part']}",
+             f"**Priority:** {e['priority']}",
              f"**Why:** {e['why']}", "", "## Facts", ""]
     lines += [f"- {f}" if not f.startswith("  ") else f"  - {f.strip()}" for f in e["facts"]]
     if e.get("comments"):

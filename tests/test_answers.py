@@ -126,7 +126,9 @@ class PromptAndResultTest(unittest.TestCase):
         r = followup.parse_answer_result(json.dumps(
             {"stance": "agree", "summary": "asks for a rename", "note": "cheap", "reply": "@plaxdan sure"}))
         md = followup.answer_report(self.job(), r)
-        self.assertIn("**Claude's draft agrees to change it.** cheap", md)
+        self.assertIn("**Claude agrees to change it.** cheap", md)
+        self.assertIn("## Suggested reply", md)
+        self.assertNotIn("Post this reply", md)
         self.assertIn("Drafted with Claude 🤖", md)
         self.assertIn("prdigest://respond?pr=", md)
 
@@ -194,7 +196,7 @@ class ClassifyTest(unittest.TestCase):
 
 
 class MenuTest(unittest.TestCase):
-    def test_each_comment_shows_its_draft_and_the_pr_can_post_them_all(self):
+    def test_each_comment_shows_claudes_take_and_nothing_posts(self):
         with tempfile.TemporaryDirectory() as tmp:
             r = row([thread()], [top_comment()])
             asks = followup.answer_asks(r)
@@ -210,12 +212,32 @@ class MenuTest(unittest.TestCase):
             with redirect_stdout(buf):
                 menu.mine_block(e, NICK, 2)
         out = buf.getvalue()
-        self.assertIn("· reply drafted, answers it", out)
-        self.assertIn("· Claude is drafting a reply", out)
-        self.assertIn("----Claude: the decoder allows null", out)
-        self.assertIn("----Post this reply", out)
-        self.assertIn(f"--Post the drafted reply | bash={menu.WATCHER} param1=post param2={jobs[0]['id']}", out)
-        self.assertIn("----Read Claude's draft", out)
+        self.assertIn("· Claude answers it", out)
+        self.assertIn("· Claude is reading it", out)
+        self.assertIn("--Read Claude's take |", out)
+        self.assertIn("--Go through these with Claude", out)
+        for gone in ("param1=post", "Post this reply", "Post the drafted", "Edit first",
+                     "Drafted reply"):
+            self.assertNotIn(gone, out)
+
+
+
+class CommentLabelTest(unittest.TestCase):
+    def test_the_drafter_rates_the_comment(self):
+        r = followup.parse_answer_result(json.dumps(
+            {"stance": "agree", "category": "convention", "effort": 1, "reply": "@a ok"}))
+        self.assertEqual((r["category"], r["effort"]), ("convention", 1))
+        r = followup.parse_answer_result(json.dumps(
+            {"stance": "agree", "category": "vibes", "effort": 9, "reply": "@a ok"}))
+        self.assertEqual((r["category"], r["effort"]), ("", None))
+
+    def test_an_assessed_comment_leads_with_category_and_effort(self):
+        self.assertEqual(menu.comment_label("comment", {"category": "convention", "effort": 1}),
+                         "Convention · effort 1")
+        self.assertEqual(menu.comment_label("nit", {"category": "test_gap", "effort": 2}),
+                         "Test gap · effort 2")
+        self.assertEqual(menu.comment_label("nit", None), "Nit")
+        self.assertEqual(menu.comment_label("comment", {"status": "queued"}), "Comment")
 
 
 if __name__ == "__main__":

@@ -94,6 +94,18 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(fyi.on_render("", now=1010, path=self.path, withdraw=withdrawn.extend), [])
         self.assertEqual(fyi.load(self.path), {})
 
+    def test_an_unseen_item_goes_after_a_week(self):
+        fyi.add([self.item], CFG, path=self.path, send=False)
+        data = fyi.load(self.path)
+        data[self.item["id"]]["at"] = 1000
+        self.path.write_text(__import__("json").dumps(data))
+        withdrawn = []
+        self.assertEqual(len(fyi.on_render("", now=1000 + fyi.MAX_AGE - 1, path=self.path,
+                                           withdraw=withdrawn.extend)), 1)
+        self.assertEqual(fyi.on_render("", now=1000 + fyi.MAX_AGE, path=self.path,
+                                       withdraw=withdrawn.extend), [])
+        self.assertEqual(withdrawn, ["fyi-approved-ui-7-kylerscharpen"])
+
     def test_the_fyi_popup_survives_its_pr_closing(self):
         entries = {"fyi-x": {"kind": "fyi", "pr": {"id": "PR_7", "url": URL}}}
         self.assertEqual(popups.resolved_closed(entries, {"PR_7": "MERGED"}), {})
@@ -244,9 +256,8 @@ class MenuTest(unittest.TestCase):
         with redirect_stdout(buf):
             menu.fyi_rows(items)
         lines = buf.getvalue().splitlines()
-        self.assertEqual(lines[0].split("|")[0].strip(), "FYI")
-        self.assertTrue(lines[1].startswith("⚪ CONN-1234 · Kyler approved, no comment"))
-        self.assertIn(f"href={URL}", lines[1])
+        self.assertTrue(lines[0].startswith("⚪ CONN-1234 (UI) · Kyler approved, no comment"))
+        self.assertIn(f"href={URL}", lines[0])
 
     def test_a_broken_store_never_breaks_the_menu(self):
         with mock.patch.object(fyi, "on_render", side_effect=OSError("disk")):

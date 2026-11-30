@@ -9,10 +9,11 @@ The comment:
 ---
 
 The planned fix: {plan}
+Files already deleted for this fix: {deleted}
 
 Rules:
-- Change only what the comment asks for, as the plan says, in {path} (and only the
-  other files the plan names). No other cleanup, no reformatting, no renames it
+- Change only what the comment asks for, as the plan says, in {files} (only the
+  files the plan names). Don't recreate a deleted file. No other cleanup, no reformatting, no renames it
   didn't ask for.
 - Follow this repo's own conventions: read its CLAUDE.md, .claude/CLAUDE.md and .ai/
   docs when they exist, and match the style of the code around the change.

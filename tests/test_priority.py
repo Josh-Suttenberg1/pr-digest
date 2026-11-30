@@ -422,6 +422,156 @@ class NotificationRuleTest(unittest.TestCase):
         self.assertEqual((notes, notified["PR1"]["color"]), ([], "red"))
 
 
+class SettleQuietTest(unittest.TestCase):
+    """auto_settle: responses that need nothing from you don't color a follow-up."""
+
+    def check(self, **kw):
+        j = {**job(1, "s1", trigger="settle"), "head": "h", "finished_at": 5}
+        return {**j, **kw}
+
+    def test_a_done_response_is_quiet(self):
+        e = classify({"needs_you": [st(1, commented=True)]},
+                     [{**job(1, "a", blocking=True), "needs_you": False, "response": "done"}])[url(1)]
+        self.assertNotEqual(e["section"], P.FOLLOWUP)
+
+    def test_a_pushback_still_colors_and_a_job_without_the_field_counts_as_before(self):
+        for extra in ({"needs_you": True, "response": "pushback"}, {}):
+            with self.subTest(extra):
+                e = classify({"needs_you": [st(1, commented=True)]},
+                             [{**job(1, "a", blocking=True), **extra}])[url(1)]
+                self.assertEqual((e["section"], e["color"]), (P.FOLLOWUP, P.RED))
+
+    def test_a_rerequest_answered_by_a_check_is_quiet(self):
+        s = st(1, mine=("APPROVED", "abc"), bucket="well_approved",
+               rerequested_at="2026-11-04T17:00:00Z")
+        for check in (self.check(would="re-approve", needs_you=False),
+                      self.check(needs_you=False, decision="hold",
+                                 reapproval="rev's change request is still unanswered"),
+                      self.check(status="reapproved")):
+            with self.subTest(check):
+                e = classify({"well_approved": [s]}, [check])[url(1)]
+                self.assertNotEqual(e["section"], P.FOLLOWUP)
+
+    def test_a_check_that_needs_you_is_red_and_says_what(self):
+        s = st(1, mine=("APPROVED", "abc"), bucket="well_approved",
+               rerequested_at="2026-11-04T17:00:00Z")
+        e = classify({"well_approved": [s]}, [self.check(
+            needs_you=True, needs=["T1 (top-level): pushback (keeping the 404)"])])[url(1)]
+        self.assertEqual((e["section"], e["color"]), (P.FOLLOWUP, P.RED))
+        self.assertIn("answered your comments · Claude: 1 needs you", e["reason"])
+        self.assertIn("keeping the 404", e["why"])
+
+    def test_a_check_stands_in_for_ready_to_reapprove_but_not_ready_to_approve(self):
+        s = st(1, mine=("APPROVED", "abc"), bucket="well_approved", commented=True)
+        done = {**job(1, "a", blocking=True), "needs_you": False, "response": "done"}
+        check = self.check(would="re-approve", needs_you=False)
+        ready = {"ready": True, "verb": "reapprove", "label": "Ready to re-approve",
+                 "what": "your blocking comment", "why": ""}
+        full = {"needs_you": [], "author": [], "well_approved": [s], "done": [], "unreadable": []}
+        out = P.classify([], full, [done, check], nick=NICK, now=NOW, approvals={url(1): ready})
+        self.assertNotEqual(out[0]["section"], P.FOLLOWUP)
+        out = P.classify([], full, [done], nick=NICK, now=NOW,
+                         approvals={url(1): {**ready, "verb": "approve", "label": "Ready to approve"}})
+        self.assertEqual((out[0]["section"], out[0]["color"]), (P.FOLLOWUP, P.RED))
+
+    def test_a_check_still_running_doesnt_color(self):
+        self.assertTrue(P.quiet_job(self.check(status="running")))
+
+
+class SplitAcksTest(unittest.TestCase):
+    def row(self):
+        return mine_row(5, waiting=True, threads_waiting=[
+            {"thread_id": "T1", "url": "u/t1", "last_author": "kylerscharpen", "path": "a/Foo.scala",
+             "last_at": "2026-11-04T10:00:00Z", "kind": "nit",
+             "bodies": [{"author": "kylerscharpen", "body": "nit: rename"},
+                        {"author": "me", "body": "Done in abc"},
+                        {"author": "kylerscharpen", "body": "Thanks! 👍"}]},
+            {"thread_id": "T2", "url": "u/t2", "last_author": "plaxdan", "kind": "comment",
+             "bodies": [{"author": "plaxdan", "body": "why this?"}]},
+            {"thread_id": "T3", "url": "u/t3", "last_author": "plaxdan", "kind": "comment",
+             "bodies": [{"author": "plaxdan", "body": "x"}, {"author": "me", "body": "y"},
+                        {"author": "plaxdan", "body": "thanks, but one more thing?"}]}],
+            unanswered_comments=[{"author": "plaxdan", "body": "LGTM, thanks", "url": "u/c1",
+                                  "at": "2026-11-04T11:00:00Z"}])
+
+    def test_acks_after_your_answer_leave_the_row(self):
+        row, acks = P.split_acks(self.row(), "me")
+        self.assertEqual([t["thread_id"] for t in row["threads_waiting"]], ["T2", "T3"])
+        self.assertEqual(row["unanswered_comments"], [])
+        self.assertEqual([(a["thread_id"], a["url"]) for a in acks], [("T1", "u/t1"), ("", "u/c1")])
+        self.assertTrue(row["waiting"])
+
+    def test_a_row_of_only_acks_waits_on_nobody(self):
+        r = self.row()
+        r["threads_waiting"] = r["threads_waiting"][:1]
+        row, acks = P.split_acks(r, "me")
+        self.assertFalse(row["waiting"])
+        self.assertEqual(len(acks), 2)
+
+    def test_a_thanks_with_no_answer_of_yours_still_waits(self):
+        r = mine_row(6, waiting=True, threads_waiting=[
+            {"thread_id": "T9", "bodies": [{"author": "plaxdan", "body": "thanks"}]}])
+        self.assertEqual(P.split_acks(r, "me")[1], [])
+
+    def test_classify_drops_acks_only_when_asked(self):
+        rows = [self.row()]
+        off = P.classify(rows, {}, [], nick=NICK, now=NOW)[0]
+        on = P.classify(rows, {}, [], nick=NICK, now=NOW, me="me", settle_acks=True)[0]
+        self.assertEqual((len(off["acks"]), len(on["acks"])), (0, 2))
+        self.assertEqual(len(on["row"]["threads_waiting"]), 2)
+
+
+class DoneForYouSettleTest(unittest.TestCase):
+    def test_would_have_reapproved_and_acks(self):
+        would = {**job(1, "s1", trigger="settle"), "status": "ready", "would": "re-approve",
+                 "finished_at": 100, "actor": "mthomas46"}
+        acks = [{"pr_url": url(2), "title": "ABC-2: mine", "author": "kylerscharpen",
+                 "body": "thanks", "url": "u/a", "at": "2026-11-04T10:00:00Z", "key": "u/a"},
+                {"pr_url": url(2), "title": "ABC-2: mine", "author": "plaxdan", "body": "ok",
+                 "url": "u/b", "at": "2026-11-04T10:00:00Z", "dismissed_at": 5, "key": "u/b"}]
+        out = {e["url"]: e for e in P.done_for_you([], [would], NICK, NOW, acks=acks)}
+        self.assertEqual(out[url(1)]["reason"], "Would have re-approved: Mykal did what you asked")
+        self.assertEqual(out[url(1)]["would"], [would])
+        self.assertEqual(out[url(2)]["reason"], "Would have cleared: Kyler's acknowledgement")
+        resolved = [{**acks[0], "resolved_at": int(NOW.timestamp())}]
+        self.assertEqual(P.done_for_you([], [], NICK, NOW, acks=resolved)[0]["reason"],
+                         "Cleared: Kyler's acknowledgement")
+        self.assertEqual(P.done_for_you([], [{**would, "done_dismissed_at": 1}], NICK, NOW), [])
+
+
+class AckWordsTest(unittest.TestCase):
+    def test_acknowledgements(self):
+        for body in ("Thanks!", "sounds good, thanks @Josh-Suttenberg1", "👍", "LGTM",
+                     "Makes sense.", "got it, thanks", "Thanks!\n\n*(Drafted with Claude)*"):
+            with self.subTest(body=body):
+                self.assertTrue(P.is_ack(body))
+        for body in ("Thanks, but could you also rename it?", "Done in abc123, plus a test",
+                     "sounds good but the loop still double counts", "", "Why?", "done"):
+            with self.subTest(body=body):
+                self.assertFalse(P.is_ack(body))
+
+
+class PopupRefreshTest(unittest.TestCase):
+    def test_a_changed_reason_at_the_same_color_is_refreshed_quietly(self):
+        notified = {"PR1": {"color": "red", "at": "2026-11-04T17:00:00Z", "url": url(1),
+                            "reason": "Mykal answered your blocking comment"}}
+        refresh = []
+        notes = W.notifications({"PR1": snap("PR1")}, [], [], notified, {}, "2026-11-04T18:00:00Z",
+                                lambda pr, js: ("red", "Mykal answered your blocking comment · "
+                                                       "Claude: 1 needs you"), refresh=refresh)
+        self.assertEqual(notes, [])
+        self.assertEqual([(pr["id"], c) for pr, c, _, _ in refresh], [("PR1", "red")])
+        self.assertIn("1 needs you", notified["PR1"]["reason"])
+        refresh.clear()
+        W.notifications({"PR1": snap("PR1")}, [], [], notified, {}, "2026-11-04T18:02:00Z",
+                        lambda pr, js: ("red", notified["PR1"]["reason"]), refresh=refresh)
+        self.assertEqual(refresh, [])
+        W.notifications({"PR1": snap("PR1")}, [], [], notified, {}, "2026-11-04T18:04:00Z",
+                        lambda pr, js: ("yellow", "only nits are left"), refresh=refresh)
+        self.assertEqual([(c, r) for _, c, r, _ in refresh], [("yellow", "only nits are left")])
+        self.assertEqual(notified["PR1"]["color"], "yellow")
+
+
 def wpr(reviews=(), threads=(), requests=(), issue=()):
     return {"id": "PR1", "kind": "others", "repo": "process-domain", "number": 1,
             "title": "ABC-1: thing", "url": url(1), "state": "OPEN", "author": "mthomas46",
@@ -638,8 +788,9 @@ class HoldForDraftsTest(unittest.TestCase):
             from review import view_draft
             with mock.patch.object(view_draft, "OUT_DIR", Path(tmp) / "html"):
                 href = W.notification_href(pr, ready, cfg, False)
-            self.assertTrue(href.startswith("file://"))
-            self.assertTrue(Path(href[len("file://"):]).exists())
+            pr_url, page = view_draft.validated_open(href, {
+                "org": "avetta", "review": {"drafts_dir": tmp}, "watcher": {"reports_dir": tmp}})
+            self.assertEqual((pr_url, page), (pr["url"], report.resolve()))
 
 
 if __name__ == "__main__":

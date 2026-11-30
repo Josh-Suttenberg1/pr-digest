@@ -207,7 +207,7 @@ def mini_report(pr: dict, rec: dict, new: list[dict], old_head: str, new_head: s
     evidence = "\n".join(f"- {i}: {f['evidence']}" for i, f in enumerate(new, 1) if f["evidence"])
     sev = review_pr.severity_of(actions)
     return (f"Reviewer: pr-reviewer · coworker review · {datetime.now():%Y-%m-%d}\n\n"
-            f"## {rec.get('key') or pr['repo']} ({pr.get('title') or ''}) · avetta/{pr['repo']}"
+            f"## {rec.get('key') or pr['repo']} ({pr.get('title') or ''}) · {pr.get('owner') or 'avetta'}/{pr['repo']}"
             f"#{pr['number']} · @{pr.get('author') or ''} · head {new_head}\n"
             f"🔗 {pr.get('url') or ''}\n"
             f"**TL;DR:** the issues found in the changes since {old_head[:7]}.\n\n"

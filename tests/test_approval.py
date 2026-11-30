@@ -179,7 +179,7 @@ class RowTest(unittest.TestCase):
         self.assertEqual(f["reason"], "DaVinci addressed your blocking comment and change "
                                       "request · ready to approve · 1 of 2 approvals")
         self.assertEqual(f["why"], "Why it's red: Claude found your blocking comment and change "
-                                   "request addressed; approving is one click")
+                                   "request addressed; approve from its follow-up page")
         self.assertTrue(f["approval"]["ready"])
 
     def test_mentions_still_show(self):
@@ -228,23 +228,26 @@ class MenuTest(unittest.TestCase):
              "jobs": jobs, "st": None, "approval": approval}
         out = io.StringIO()
         with redirect_stdout(out), mock.patch.object(menu, "_org", return_value="avetta"), \
-                mock.patch.object(menu, "_draft_actions"), \
-                mock.patch.object(menu, "_response_detail"):
+                mock.patch.object(menu, "_draft_actions"):
             menu.followup_block(e, NICK)
         return out.getvalue().splitlines()
 
-    def test_an_approve_button_with_the_exact_text(self):
+    def test_approve_lives_on_the_follow_up_page_not_in_the_bar(self):
         st = A.status(A.needs(snap([MY_CR], [T_BLOCK]), ME), [cr_job(), t_job()])
         lines = self.render(st)
-        [button] = [l for l in lines if l.startswith("--Approve |")]
-        self.assertIn("param1=approve param2=PR870 param3=c2", button)
-        self.assertIn("--Posts: Approving, my review comments are addressed as of c2. "
-                      "Drafted with Claude 🤖 |", "\n".join(lines))
+        self.assertFalse(any("param1=approve" in l or l.startswith("--Approve") for l in lines))
+        self.assertTrue(any(l.startswith("--Ready to approve: the button is on Claude's follow-up")
+                            for l in lines))
+        reads = [l for l in lines if "view_draft.py" in l]
+        self.assertEqual(len(reads), 2)
+        for l in reads:
+            self.assertIn("param3=--approve param4=PR870 param5=c2 param6=approve "
+                          "param7=processservice", l)
 
     def test_not_ready_says_why_and_has_no_button(self):
         st = A.status(A.needs(snap([MY_CR], [T_BLOCK]), ME), [cr_job("partly"), t_job()])
         lines = self.render(st)
-        self.assertFalse(any(l.startswith("--Approve") for l in lines))
+        self.assertFalse(any(l.startswith("--Approve") or "--approve" in l for l in lines))
         self.assertTrue(any(l.startswith("--Not ready to approve: Claude found your change "
                                          "request partly addressed") for l in lines))
 

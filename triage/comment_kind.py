@@ -37,11 +37,13 @@ _ALIASES = {"nit": "nit", "nitpick": "nit", "minor": "nit",
             "must-fix": "blocking"}
 
 # A leading label: optional markdown emphasis or brackets, an optional numbering such
-# as "Comment 3 · ", the word, then ":" or a closing bracket. "Nit picking aside"
-# doesn't match; "**Nit:**", "[nit]" and "**Comment 3 · Suggestion:**" do.
+# as "Comment 3 · ", the word, an optional ", non-blocking" or "(non-blocking)"
+# qualifier, then ":" or a closing bracket. "Nit picking aside" doesn't match;
+# "**Nit:**", "[nit]", "Nit, non-blocking:" and "**Comment 3 · Suggestion:**" do.
 _LABEL = re.compile(
     r"^[\s*_\[(]*(?:comment\s*\d+\s*[·•\-–—]\s*)?"
     r"(nitpick|nit|minor|suggestion|suggest|question|q|blocking|blocker|must[- ]fix)"
+    r"(?:\s*[,(]\s*(?:non[- ]?blocking|optional|minor)\s*\)?)?"
     r"\s*(?:[:\])]|\*\*\s*:|:\s*\*\*)[\s*_\])]*",
     re.IGNORECASE,
 )

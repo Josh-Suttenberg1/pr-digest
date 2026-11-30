@@ -26,22 +26,32 @@ auto_draft = false
 [watcher]
 # Re-approve for you after the author pushes, but only once they've done everything
 # your comments asked and every blocking comment or change request on the PR, from
-# any reviewer, has been answered.
+# any reviewer, has been answered. It posts only while auto_settle is "on".
 auto_reapprove = false
+# Settle routine responses to your comments without you (watcher/settle.py): a fix done
+# exactly as asked, an acknowledgement, an agreement still to be pushed. "shadow" (the
+# default) decides and posts nothing: the menu's Done for you says what it would have
+# done. "on" also re-approves (with auto_reapprove) and resolves threads a reviewer only
+# acknowledged. "off" brings every response to you, as before.
+auto_settle = "shadow"
 
 [notify]
 sounds = true                    # false: every notification is silent
 # done_sound = "/System/Library/Sounds/Purr.aiff"   # the quiet "✅ Fixed for you"
 
 [autofix]
-# Fix a reviewer's nit or suggestion on your own PR when Claude rates it mechanical,
-# agrees with it and is at least min_confidence sure; then validate, commit, merge the
-# base branch if behind, push, reply, resolve the thread and re-request the reviewer.
-# It pushes and posts as you.
+# Fix a reviewer's comment on your own PR when Claude rates it mechanical, agrees with
+# it, is at least min_confidence sure and rates its effort at most max_effort; then
+# validate, commit, merge the base branch if behind, push, reply, resolve the thread and
+# re-request the reviewer. It pushes and posts as you.
 enabled = false                  # nothing runs until you turn it on
 dry_run = true                   # when enabled: do everything up to the commit, then stop
+# Comment kinds that qualify. "comment" and "question" (unlabeled) qualify only when the
+# comment proposes a concrete code change; "blocking" is never listed by default.
 categories = ["nit", "suggestion"]
+# categories = ["nit", "suggestion", "comment", "question"]
 min_confidence = 0.9
+max_effort = 1                   # 1 = mechanical, safe unattended … 5 = needs your call
 max_lines = 40                   # lines added plus removed per fix
 prompt = ""                      # edit prompt template path; "" uses the bundled one
 model = ""                       # "" uses [models] followup

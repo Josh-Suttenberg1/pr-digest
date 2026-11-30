@@ -53,11 +53,11 @@ class MenuActionsSettleTest(unittest.TestCase):
         return soon
 
     def test_approve(self):
-        soon = self.run_main(["approve", "PR870", "c2"], approve=lambda pr, head, cfg: 0)
+        soon = self.run_main(["approve", "PR870", "c2"], approve=lambda pr, head, cfg, verb="": 0)
         soon.assert_called_once()
 
     def test_post(self):
-        soon = self.run_main(["post", "a,b"], post=lambda jid: 0)
+        soon = self.run_main(["post", "a", "--expect", "f" * 64], post=lambda jid, expect="": 0)
         soon.assert_called_once()
 
     def test_dismiss(self):
@@ -67,7 +67,7 @@ class MenuActionsSettleTest(unittest.TestCase):
     def test_a_failed_action_still_settles(self):
         # A refused approval may have cleared nothing, but a tick is harmless and keeps
         # the menu honest.
-        soon = self.run_main(["approve", "PR870", "c2"], approve=lambda pr, head, cfg: 1)
+        soon = self.run_main(["approve", "PR870", "c2"], approve=lambda pr, head, cfg, verb="": 1)
         soon.assert_called_once()
 
     def test_dismissing_a_menu_row(self):

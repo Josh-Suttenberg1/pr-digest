@@ -70,10 +70,40 @@ def path_of(repo: str, number: int, index_dir: Path | None = None) -> Path:
 
 
 def load(repo: str, number: int, index_dir: Path | None = None) -> dict | None:
+    """The PR's record, its findings in step with the draft's text (`synced`)."""
     try:
-        return json.loads(path_of(repo, number, index_dir).read_text())
+        return synced(json.loads(path_of(repo, number, index_dir).read_text()))
     except (OSError, ValueError):
         return None
+
+
+def _shape(f: dict) -> tuple:
+    return f["n"], f.get("path"), f.get("line"), f.get("severity")
+
+
+def synced(rec: dict) -> dict:
+    """`rec` with its draft findings ("f<n>") re-read from the draft file when the draft
+    was edited after the record was written (a session folding corrections in can renumber,
+    re-grade or drop findings). A finding still at the same file and line keeps its
+    status; findings an update review raised are kept as they are."""
+    draft = rec.get("draft")
+    if not draft or not Path(draft).is_file():
+        return rec
+    fresh = parse_findings(Path(draft).read_text(errors="replace"))
+    old = [f for f in rec.get("findings") or [] if str(f.get("id", "")).startswith("f")]
+    if not fresh or [_shape(f) for f in fresh] == [_shape(f) for f in old]:
+        return rec
+    # Carry a status only by a place exactly one old finding had (a file and line, or a
+    # file alone), so two findings on one file can't swap statuses.
+    places = [(f.get("path"), f.get("line")) for f in old if f.get("path")]
+    by_where = {(f.get("path"), f.get("line")): f for f in old
+                if f.get("path") and places.count((f.get("path"), f.get("line"))) == 1}
+    for f in fresh:
+        prev = by_where.get((f["path"], f["line"])) if f["path"] else None
+        if prev:
+            f.update({k: prev[k] for k in ("status", "status_note", "status_head") if k in prev})
+    rest = [f for f in rec.get("findings") or [] if not str(f.get("id", "")).startswith("f")]
+    return {**rec, "findings": fresh + rest, "counts": counts(fresh + rest)}
 
 
 def save(rec: dict, index_dir: Path | None = None) -> None:

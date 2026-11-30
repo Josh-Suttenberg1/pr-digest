@@ -15,6 +15,42 @@ existing .md file inside one of the draft folders (review.drafts_dir,
 watcher.reports_dir), and the prompt the Claude session starts with is built here, not
 taken from the URL.
 
+Each drafted reply on a follow-up page (one report, or the combined
+`<repo>-<n>-responses.md` a notification opens) gets a box with its exact text and
+"Send this reply", a `prdigest://send?job=<id>&sha=<sha256>` link. The page shows the exact text that posts,
+and `sha` is that text's hash: the handler posts only a ready job whose reply still
+hashes to it (watcher/followup.py `post`), so a link built anywhere else, or a reply
+changed after the page was rendered, posts nothing. A reply on your own PR that agrees to
+a change gets no Send (`followup.unsendable`): it goes out from a Claude session with the
+change.
+
+A follow-up opened from a PR that's ready to approve (`--approve <pr id> <head> <verb>
+<repo>`, passed by the menu) gets "Approve" or "Re-approve" and the exact text it posts.
+Its link is `prdigest://approve?pr=<id>&head=<sha>&verb=<verb>&sig=<signature>`.
+
+Every link that posts or spends (send, approve, prepare, post-review) carries `sig`, an
+HMAC (`sign`) over its action and the exact thing it acts on, keyed by a random secret
+in state/page_token. A link copied off one page works only for that page's target;
+deleting the secret voids every rendered link. Pages escape all raw HTML a draft holds
+except bare <details>/<summary>/<br> (`_escape_html`), since drafts quote coworkers'
+comments verbatim, and carry a Content-Security-Policy that allows no network and only
+this module's own inline script, pinned by hash (`csp`).
+
+A coworker review draft gets a "Post review" panel (review/post_review.py). Until its
+comments are prepared, the panel offers "Prepare comments to post"
+(`prdigest://prepare?file=<draft>&sig=`), which has Claude rewrite each finding as the
+comment the author reads and reopens the page. Then each comment shows its exact text
+with a checkbox, a verdict picker, and "Post review"
+(`prdigest://post-review?file=&sha=&sig=&pick=&event=`, built by the page's script),
+which posts only the ticked comments, and only if the prepared file still hashes to
+`sha` and the PR hasn't moved. Your own PR's draft gets no panel.
+
+A notification can click through `prdigest://open?pr=<PR url>&page=<file>` instead of
+straight to its page: the handler reads the PR's state first and, when it has merged or
+closed since the notification went out, says so in a banner rather than opening a page
+about work that's moot. `page` must be a rendered page under output/drafts-html or a
+draft/report in the draft folders; the PR must be in the configured org.
+
 Notifications about your own PRs click through to `prdigest://respond?pr=<PR url>`,
 which opens a session on that PR's review comments (session.respond_prompt). The
 handler accepts only a pull request URL in the configured org, and again builds the
@@ -24,7 +60,11 @@ prompt itself.
 from __future__ import annotations
 
 import html
+import hmac
+import json
+import os
 import re
+import secrets
 import subprocess
 import sys
 from pathlib import Path
@@ -62,20 +102,37 @@ def discuss_url(path: Path) -> str:
     return f"{SCHEME}://discuss?file={quote(str(path.resolve()), safe='')}"
 
 
+# Raw HTML a draft may keep: the bare <details>/<summary> tags review drafts fold
+# evidence into, <br>, and the <https://…> autolinks `_prepare` writes. Every other "<"
+# outside code is escaped. Drafts quote coworkers' comments word for word and these
+# pages carry posting links, so markup from a comment must never reach the page.
+_ALLOWED_TAG = re.compile(r"<(?:/?details|/?summary|details open|br ?/?|https?://[^\s<>]+)>",
+                          re.IGNORECASE)
+
+
+def _escape_html(text: str) -> str:
+    out, i = [], 0
+    for m in _ALLOWED_TAG.finditer(text):
+        out.append(text[i:m.start()].replace("<", "&lt;"))
+        out.append(m.group(0))
+        i = m.end()
+    out.append(text[i:].replace("<", "&lt;"))
+    return "".join(out)
+
+
 def _prepare(md: str) -> str:
-    # Let markdown inside <details> render (md_in_html reads markdown="1").
-    md = re.sub(r"<details(?![^>]*markdown=)", '<details markdown="1"', md)
-    # Make bare links clickable, outside fenced and inline code.
+    # Make bare links clickable and escape raw HTML, outside fenced and inline code.
     out, in_fence = [], False
     for line in md.splitlines():
         if line.lstrip().startswith("```"):
             in_fence = not in_fence
         elif not in_fence:
             parts = re.split(r"(`[^`]*`)", line)
-            line = "".join(p if p.startswith("`") else _BARE_URL.sub(r"<\g<0>>", p)
-                           for p in parts)
+            line = "".join(p if p.startswith("`") else
+                           _escape_html(_BARE_URL.sub(r"<\g<0>>", p)) for p in parts)
         out.append(line)
-    return "\n".join(out)
+    # Let markdown inside <details> render (md_in_html reads markdown="1").
+    return re.sub(r"<details(?: open)?>", '<details markdown="1">', "\n".join(out))
 
 
 CSS = """
@@ -108,12 +165,228 @@ details { border:1px solid var(--border); border-radius:6px; padding:8px 14px; m
 summary { cursor:pointer; font-weight:600; }
 blockquote { margin:0; padding:0 1em; color:var(--muted); border-left:4px solid var(--border); }
 .hint { color:var(--muted); font-size:13px; }
+.btn.send { background:#1a7f37; border-color:#1a7f37; color:#fff; }
+.send-box { border:2px solid #1a7f37; border-radius:8px; padding:4px 18px 12px; margin:0 0 24px; }
+.send-box pre { white-space:pre-wrap; }
+.send-box.done { border-color:var(--border); }
+.nosend { color:var(--muted); font-size:14px; }
+.pick { display:flex; gap:10px; align-items:flex-start; border-top:1px solid var(--border);
+        padding:10px 0; }
+.pick input { margin-top:6px; transform:scale(1.3); }
+.pick pre { margin:6px 0 0; white-space:pre-wrap; }
+.pick .where { font-weight:600; }
+.post-row { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-top:12px; }
+select { font-size:14px; padding:4px 8px; }
 """
 
 
-def render(path: Path) -> Path:
-    """Write the HTML page for one draft and return its path."""
+TOKEN_FILE = REPO_DIR / "state" / "page_token"
+
+
+def _secret() -> bytes:
+    """The key page links are signed with, created on first use (mode 600). Deleting
+    the file voids every link on every page rendered so far."""
+    try:
+        token = TOKEN_FILE.read_text().strip()
+        if re.fullmatch(r"[0-9a-f]{64}", token):
+            return token.encode()
+    except OSError:
+        pass
+    TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+    token = secrets.token_hex(32)
+    fd = os.open(TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(token)
+    return token.encode()
+
+
+def sign(action: str, *parts: str) -> str:
+    """The signature a posting link carries: an HMAC of the action and the exact thing
+    it acts on, so a link copied off one page can't be pointed at anything else."""
+    return hmac.new(_secret(), "|".join((action, *parts)).encode(), "sha256").hexdigest()
+
+
+def _signed(q: dict, action: str, *parts: str) -> bool:
+    sigs = q.get("sig") or []
+    return len(sigs) == 1 and hmac.compare_digest(sigs[0], sign(action, *parts))
+
+
+def approve_url(pr_id: str, head: str, verb: str) -> str:
+    return (f"{SCHEME}://approve?pr={quote(pr_id, safe='')}&head={head}&verb={verb}"
+            f"&sig={sign('approve', pr_id, head, verb)}")
+
+
+def approve_parts(approve: dict | None) -> tuple[str, str]:
+    """(bar button, box above the report) for a PR ready to approve; ("", "") otherwise."""
+    if not approve:
+        return "", ""
+    from watcher import approval
+    org = settings.load().get("org") or "avetta"
+    text = approval.body(approve["repo"], approve["head"], approve["verb"], org)
+    label = "Re-approve" if approve["verb"] == "reapprove" else "Approve"
+    url = approve_url(approve["pr_id"], approve["head"], approve["verb"])
+    button = (f'<a class="btn send" href="{html.escape(url)}"'
+              f' title="Posts the approval below on the PR">✅ {label}</a>')
+    box = (f'<div class="send-box"><h3>{label} posts exactly this</h3>'
+           f'<pre>{html.escape(text)}</pre></div>')
+    return button, box
+
+
+_MARKS = {"blocking": "🔴", "advisory": "🟡", "nit": "🔵", "decision": "⚠️"}
+
+
+def review_panel(path: Path, cfg: dict | None = None) -> str:
+    """The Post review panel for a coworker review draft; "" for anything else,
+    including a multi-PR story draft and a draft whose PR author isn't known to be
+    someone else."""
+    if kind_of(path, cfg) != "review":
+        return ""
+    try:
+        from review import post_review as pr_mod
+        cfg = cfg or settings.load()
+        pr = pr_mod.pr_of(path)
+        if not pr or pr_mod.refusal(path, cfg):
+            return ""
+        raw, data = pr_mod.read_current(path)
+    except Exception:  # noqa: BLE001 — the page must render without it
+        return ""
+    file_s = str(path.resolve())
+    file_q = quote(file_s, safe="")
+    target = html.escape(f"{pr['owner']}/{pr['repo']}#{pr['number']} at {pr['head'][:7]}")
+    if not data:
+        url = f"{SCHEME}://prepare?file={file_q}&sig={sign('prepare', file_s)}"
+        return ('<div class="send-box"><h3>Post review</h3>'
+                f'<p>Posts to {target}. Claude rewrites each finding as the comment the '
+                'author will read (about a minute), then this page reopens with them to '
+                'pick from. Nothing posts.</p>'
+                f'<a class="btn send" href="{html.escape(url)}">✍️ Prepare comments to post</a></div>')
+    if data.get("posted_url"):
+        return (f'<div class="send-box done"><h3>Review posted</h3><p><a href="'
+                f'{html.escape(data["posted_url"])}">{html.escape(data["posted_url"])}</a></p></div>')
+    sha = pr_mod.text_sha(raw)
+    base = (f"{SCHEME}://post-review?file={file_q}&sha={sha}"
+            f"&sig={sign('post-review', file_s, sha)}")
+    rows = []
+    for c in data["comments"]:
+        where = f"{c.get('path') or ''}:{c.get('line')}" if c.get("line") else (c.get("path") or "")
+        mark = _MARKS.get(c.get("severity") or "", "")
+        rows.append(
+            f'<label class="pick"><input type="checkbox" name="pick" value="{c["n"]}" '
+            f'data-blocking="{1 if c.get("severity") == "blocking" else 0}">'
+            f'<div><span class="where">{c["n"]}. {mark} {html.escape(where)}</span>'
+            f'<pre>{html.escape(pr_mod.with_footer(c["body"]))}</pre></div></label>')
+    summary = html.escape(data.get("summary") or "")
+    return f"""<div class="send-box"><h3>Post review: tick the comments to post</h3>
+<p class="hint">Posts to {target}. Review body: {summary} (plus the footer). A comment whose
+line isn't in the diff goes in the review body under its file:line.</p>
+{''.join(rows)}
+<div class="post-row">
+  <select id="event">
+    <option value="COMMENT">Comment</option>
+    <option value="REQUEST_CHANGES">Request changes</option>
+    <option value="APPROVE">Approve</option>
+  </select>
+  <a class="btn send" id="post" href="#">📤 Post review</a>
+  <span class="hint" id="count">0 comments ticked</span>
+</div>
+<script>
+(function () {{
+  var base = {json.dumps(base)}, ev = document.getElementById('event'), touched = false;
+  var boxes = Array.prototype.slice.call(document.querySelectorAll('input[name=pick]'));
+  ev.addEventListener('change', function () {{ touched = true; }});
+  function sync() {{
+    var on = boxes.filter(function (b) {{ return b.checked; }});
+    document.getElementById('count').textContent = on.length + (on.length === 1 ? ' comment' : ' comments') + ' ticked';
+    if (!touched) ev.value = on.some(function (b) {{ return b.dataset.blocking === '1'; }}) ? 'REQUEST_CHANGES' : 'COMMENT';
+  }}
+  boxes.forEach(function (b) {{ b.addEventListener('change', sync); }});
+  document.getElementById('post').addEventListener('click', function (e) {{
+    e.preventDefault();
+    var picks = boxes.filter(function (b) {{ return b.checked; }}).map(function (b) {{ return b.value; }});
+    if (!picks.length && ev.value !== 'APPROVE') {{ alert('Tick at least one comment, or choose Approve.'); return; }}
+    location.href = base + '&pick=' + picks.join(',') + '&event=' + ev.value;
+  }});
+}})();
+</script></div>"""
+
+
+def send_url(job_id: str, sha: str) -> str:
+    return f"{SCHEME}://send?job={job_id}&sha={sha}&sig={sign('send', job_id, sha)}"
+
+
+_COMBINED = re.compile(r"(?P<repo>[\w.-]+)-(?P<number>\d+)-responses\.md")
+
+
+def page_jobs(path: Path) -> list[dict]:
+    """The follow-up jobs a report page shows: the one whose report it is, or, for the
+    combined `<repo>-<n>-responses.md` a notification opens, every job on that PR with
+    a drafted reply."""
+    from watcher import followup
+    m = _COMBINED.fullmatch(path.name)
+    if not m:
+        job = followup.job_for_report(path)
+        return [job] if job else []
+    return [j for j in followup.all_jobs() if j.get("reply_file")
+            and (j.get("pr") or {}).get("repo") == m["repo"]
+            and str((j.get("pr") or {}).get("number")) == m["number"]
+            and j.get("status") in ("ready", "posted")]
+
+
+def _send_box(job: dict) -> str:
+    """One reply's box: who and where, then a Send button and the exact text it posts,
+    or why it can't be sent."""
+    from watcher import followup
+    who = f"@{job.get('actor')}" if job.get("actor") else "the thread"
+    where = Path(job.get("path") or "").name or "PR comment"
+    head = f"Reply to {html.escape(who)} · {html.escape(where)}"
+    why = followup.unsendable(job)
+    if why:
+        posted = job.get("posted_url")
+        link = f' <a href="{html.escape(posted)}">See it on GitHub</a>' if posted else ""
+        return (f'<div class="send-box done"><h3>{head}</h3>'
+                f'<p class="nosend">No Send: {html.escape(why)}.{link}</p></div>')
+    text = followup.postable_text(job)
+    url = send_url(job["id"], followup.text_sha(text))
+    return (f'<div class="send-box"><h3>{head}</h3><pre>{html.escape(text.strip())}</pre>'
+            f'<a class="btn send" href="{html.escape(url)}" title="Posts exactly the text above">'
+            f'📤 Send this reply</a></div>')
+
+
+def send_parts(path: Path, cfg: dict | None = None) -> tuple[str, str]:
+    """(bar item, boxes above the report) for a follow-up page's drafted replies: each
+    reply's exact text with its own Send button, or a note saying why it has none.
+    ("", "") for a page with no drafted reply."""
+    if kind_of(path, cfg) != "followup":
+        return "", ""
+    try:
+        jobs = [j for j in page_jobs(path) if j.get("reply_file")]
+    except Exception:  # noqa: BLE001 — the page must render without the watcher
+        return "", ""
+    if not jobs:
+        return "", ""
+    return "", "".join(_send_box(j) for j in jobs)
+
+
+def csp(html_text: str) -> str:
+    """The page's Content-Security-Policy: no network, no remote images, and only the
+    inline scripts this module wrote (by hash), so nothing quoted from a comment runs."""
+    import base64
+    import hashlib
+    hashes = " ".join(
+        "'sha256-" + base64.b64encode(hashlib.sha256(m.encode()).digest()).decode() + "'"
+        for m in re.findall(r"<script>(.*?)</script>", html_text, flags=re.S))
+    return ("default-src 'none'; style-src 'unsafe-inline'; img-src data:; "
+            f"script-src {hashes or chr(39) + 'none' + chr(39)}; form-action 'none'; base-uri 'none'")
+
+
+def render(path: Path, approve: dict | None = None) -> Path:
+    """Write the HTML page for one draft and return its path. `approve` (pr_id, head,
+    verb, repo) adds the Approve button."""
     text = path.read_text(errors="replace")
+    send_button, send_box = send_parts(path)
+    approve_button, approve_box = approve_parts(approve)
+    send_button, send_box = approve_button + send_button, approve_box + send_box
+    send_box += review_panel(path)
     body = markdown.markdown(_prepare(text), extensions=[
         "tables", "fenced_code", "md_in_html", "sane_lists"])
     pr = _PR_URL.search(text)
@@ -121,17 +394,19 @@ def render(path: Path) -> Path:
                if pr else "")
     page = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="{csp(send_box)}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{html.escape(path.stem)}</title><style>{CSS}</style></head>
 <body>
 <div class="bar">
   <span class="name">{html.escape(path.name)}</span>
   {pr_link}
+  {send_button}
   <a class="btn primary" href="{html.escape(discuss_url(path))}"
      title="Opens a Claude Code session in iTerm, primed on this draft">💬 Discuss with Claude</a>
   <a class="btn" href="file://{html.escape(quote(str(path.resolve())))}">Raw markdown</a>
 </div>
-<main>{body}
+<main>{send_box}{body}
 <p class="hint">Rendered from {html.escape(str(path))}. Re-open from the menu to refresh.</p>
 </main></body></html>
 """
@@ -173,6 +448,134 @@ def validated_pr(url: str, cfg: dict | None = None) -> str:
     return prs[0]
 
 
+def validated_send(url: str) -> tuple[str, str]:
+    """(job id, sha256) from a prdigest://send URL, or ValueError when it isn't one.
+    Only the shapes are checked here; `followup.post` checks them against the job."""
+    parsed = urlparse(url)
+    if parsed.scheme != SCHEME or parsed.netloc != "send":
+        raise ValueError(f"not a {SCHEME}://send link")
+    q = parse_qs(parsed.query)
+    jobs, shas = q.get("job") or [], q.get("sha") or []
+    if len(jobs) != 1 or len(shas) != 1:
+        raise ValueError("expected exactly one job= and one sha=")
+    if not re.fullmatch(r"[0-9a-f]{12}", jobs[0]) or not re.fullmatch(r"[0-9a-f]{64}", shas[0]):
+        raise ValueError("malformed job= or sha=")
+    if not _signed(q, "send", jobs[0], shas[0]):
+        raise ValueError("bad signature")
+    return jobs[0], shas[0]
+
+
+def validated_review_link(url: str, cfg: dict | None = None) -> tuple[str, Path, dict]:
+    """(action, draft, query) for a prdigest://prepare or post-review link that carries
+    this machine's token and names a draft in the review drafts folder; else ValueError."""
+    parsed = urlparse(url)
+    if parsed.scheme != SCHEME or parsed.netloc not in ("prepare", "post-review"):
+        raise ValueError(f"not a {SCHEME}://prepare or post-review link")
+    q = parse_qs(parsed.query, keep_blank_values=True)
+    files = q.get("file") or []
+    if len(files) != 1:
+        raise ValueError("expected exactly one file=")
+    path = Path(files[0]).resolve()
+    drafts = settings.path_of((cfg or settings.load())["review"]["drafts_dir"]).resolve()
+    if path.suffix != ".md" or not path.is_file() or drafts not in path.parents:
+        raise ValueError(f"not a review draft: {path}")
+    if parsed.netloc == "post-review":
+        picks = (q.get("pick") or [""])[0]
+        if not re.fullmatch(r"(\d+(,\d+)*)?", picks):
+            raise ValueError("malformed pick=")
+        if (q.get("event") or [""])[0] not in ("COMMENT", "REQUEST_CHANGES", "APPROVE"):
+            raise ValueError("malformed event=")
+        if not re.fullmatch(r"[0-9a-f]{64}", (q.get("sha") or [""])[0]):
+            raise ValueError("malformed sha=")
+        if not _signed(q, "post-review", files[0], q["sha"][0]):
+            raise ValueError("bad signature")
+    elif not _signed(q, "prepare", files[0]):
+        raise ValueError("bad signature")
+    return parsed.netloc, path, q
+
+
+def handle_review_link(url: str) -> int:
+    from review import post_review as pr_mod
+    import notify
+    action, path, q = validated_review_link(url)
+    if action == "prepare":
+        notify.banner("✍️ Preparing review comments", path.stem, "About a minute. The page reopens.")
+        try:
+            pr_mod.prepare(path)
+        except Exception as exc:  # noqa: BLE001 — every failure gets a banner
+            notify.banner("⚠️ Comments not prepared", path.stem, str(exc)[:200])
+            return 1
+        return subprocess.run(["/usr/bin/open", str(render(path))]).returncode
+    picks = [int(n) for n in (q.get("pick") or [""])[0].split(",") if n]
+    rc = pr_mod.post(path, picks, q["event"][0], q["sha"][0])
+    if rc == 0:
+        subprocess.run(["/usr/bin/open", str(render(path))])
+    return rc
+
+
+def open_url(pr_url: str, page: Path) -> str:
+    return (f"{SCHEME}://open?pr={quote(pr_url, safe='')}"
+            f"&page={quote(str(page.resolve()), safe='')}")
+
+
+def validated_open(url: str, cfg: dict | None = None) -> tuple[str, Path]:
+    """(PR url, page) from a prdigest://open link, or ValueError."""
+    parsed = urlparse(url)
+    if parsed.scheme != SCHEME or parsed.netloc != "open":
+        raise ValueError(f"not a {SCHEME}://open link")
+    q = parse_qs(parsed.query)
+    pages = q.get("page") or []
+    if len(pages) != 1:
+        raise ValueError("expected exactly one page=")
+    pr = validated_pr(f"{SCHEME}://respond?pr={quote((q.get('pr') or [''])[0], safe='')}", cfg)
+    page = Path(pages[0]).resolve()
+    roots = allowed_dirs(cfg) + [OUT_DIR.resolve()]
+    if page.suffix not in (".md", ".html") or not page.is_file() or \
+            not any(r in page.parents for r in roots):
+        raise ValueError(f"not a page pr-digest wrote: {page}")
+    return pr, page
+
+
+def pr_state(pr_url: str) -> tuple[str, str]:
+    """(state, title) of the PR from GitHub; ("", "") when it can't be read."""
+    from review import review_pr
+    proc = subprocess.run(["gh", "pr", "view", pr_url, "--json", "state,title"],
+                          capture_output=True, text=True, env=review_pr._env(), timeout=30)
+    try:
+        data = json.loads(proc.stdout or "{}")
+    except ValueError:
+        data = {}
+    return data.get("state") or "", data.get("title") or ""
+
+
+def handle_open(url: str, state=pr_state) -> int:
+    import notify
+    pr, page = validated_open(url)
+    st, title = state(pr)
+    if st in ("MERGED", "CLOSED"):
+        notify.banner(f"Already {st.lower()}", title or pr, "Nothing left to do on it.", href=pr)
+        return 0
+    target = render(page) if page.suffix == ".md" else page
+    return subprocess.run(["/usr/bin/open", str(target)]).returncode
+
+
+def validated_approve(url: str) -> tuple[str, str, str]:
+    """(pr id, head, verb) from a signed prdigest://approve URL, or ValueError."""
+    parsed = urlparse(url)
+    if parsed.scheme != SCHEME or parsed.netloc != "approve":
+        raise ValueError(f"not a {SCHEME}://approve link")
+    q = parse_qs(parsed.query)
+    prs, heads, verbs = q.get("pr") or [], q.get("head") or [], q.get("verb") or []
+    if len(prs) != 1 or len(heads) != 1 or len(verbs) != 1:
+        raise ValueError("expected exactly one pr=, head= and verb=")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{4,64}", prs[0]) or not re.fullmatch(r"[0-9a-f]{40}", heads[0]) \
+            or verbs[0] not in ("approve", "reapprove"):
+        raise ValueError("malformed pr=, head= or verb=")
+    if not _signed(q, "approve", prs[0], heads[0], verbs[0]):
+        raise ValueError("bad signature")
+    return prs[0], heads[0], verbs[0]
+
+
 def prompt_for(path: Path, cfg: dict | None = None) -> str:
     if kind_of(path, cfg) == "followup":
         prompt = f"Let's go over the follow-up on my review comment: {path}"
@@ -189,6 +592,18 @@ def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["--handle-url"] and len(argv) == 2:
         try:
+            if urlparse(argv[1]).netloc == "open":
+                return handle_open(argv[1])
+            if urlparse(argv[1]).netloc in ("prepare", "post-review"):
+                return handle_review_link(argv[1])
+            if urlparse(argv[1]).netloc == "approve":
+                pr_id, head, verb = validated_approve(argv[1])
+                return subprocess.run([str(REPO_DIR / "bin" / "watcher"), "approve", pr_id,
+                                       head, "--verb", verb]).returncode
+            if urlparse(argv[1]).netloc == "send":
+                jid, sha = validated_send(argv[1])
+                return subprocess.run([str(REPO_DIR / "bin" / "watcher"), "post", jid,
+                                       "--expect", sha]).returncode
             if urlparse(argv[1]).netloc == "respond":
                 prompt = session.respond_prompt(validated_pr(argv[1]))
             else:
@@ -197,11 +612,35 @@ def main(argv: list[str] | None = None) -> int:
             print(f"refused: {exc}", file=sys.stderr)
             return 2
         return session.launch(prompt)
-    if len(argv) != 1:
+    approve = None
+    if len(argv) == 6 and argv[1] == "--approve":
+        approve = dict(zip(("pr_id", "head", "verb", "repo"), argv[2:]))
+    elif len(argv) != 1:
         print(__doc__, file=sys.stderr)
         return 2
-    page = render(Path(argv[0]).expanduser())
-    return subprocess.run(["/usr/bin/open", str(page)]).returncode
+    path = Path(argv[0]).expanduser()
+    page = render(path, approve)
+    rc = subprocess.run(["/usr/bin/open", str(page)]).returncode
+    read_self_review(path)
+    return rc
+
+
+def read_self_review(path: Path) -> None:
+    """Opening your own PR's review draft is reading it: its banner (a self-review
+    popup, watcher/popups.py) has served its purpose, so it's withdrawn."""
+    try:
+        if kind_of(path) != "review":
+            return
+        from review import post_review
+        pr = post_review.pr_of(path)
+        if not pr or not post_review.self_review(path, settings.load()):
+            return
+        from watcher import popups
+        group = popups.group_for(popups.SELF, pr["repo"], pr["number"])
+        if group in popups.load():
+            popups.withdraw({group: "you opened the draft"})
+    except Exception:  # noqa: BLE001 — opening the page matters more than the cleanup
+        pass
 
 
 if __name__ == "__main__":

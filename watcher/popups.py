@@ -27,7 +27,12 @@ its notification group:
             once you've seen its row, never by the watcher.
 
 Any kind but fyi is resolved once its PR merges or closes. Clicking a popup or a menu link
-resolves nothing by itself.
+resolves nothing by itself. A record older than PRUNE_DAYS is forgotten (`prune`, each
+tick), so a popup whose resolution never came doesn't keep its PR fetched forever.
+
+A PR row's popup whose PR keeps its color while its reason changes is sent again under
+the same group with no sound (watcher/__main__.py `notifications` refresh, `deliver`
+quiet), which replaces its text in place.
 
 The watcher re-checks every PR with a popup out on every tick (`watched_ids`,
 `review_entries`), so a popup is withdrawn within one tick of the work being done,
@@ -119,6 +124,33 @@ def forget(groups, path: Path | None = None) -> None:
         for g in groups:
             data.pop(g, None)
         _save(data, path)
+
+
+PRUNE_DAYS = 14
+
+
+def prune(days: int = PRUNE_DAYS, path: Path | None = None, now: datetime | None = None) -> list[str]:
+    """Forget records sent more than `days` ago, and return their groups. Only the
+    record goes: the notification itself is left alone, since macOS has usually
+    dropped it by then and withdrawing would be a no-op."""
+    path = path or PATH
+    now = now or datetime.now(timezone.utc)
+    with _locked(path):
+        data = load(path)
+        old = [g for g, e in data.items() if _age_days(e.get("sent_at"), now) > days]
+        for g in old:
+            data.pop(g)
+        if old:
+            _save(data, path)
+    return old
+
+
+def _age_days(stamp: str | None, now: datetime) -> float:
+    try:
+        sent = datetime.fromisoformat((stamp or "").replace("Z", "+00:00"))
+    except ValueError:
+        return 0.0
+    return (now - sent).total_seconds() / 86400
 
 
 def send(kind: str, pr: dict, color: str | None, title: str, subtitle: str, body: str,

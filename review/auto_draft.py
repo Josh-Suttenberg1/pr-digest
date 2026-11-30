@@ -1,14 +1,19 @@
 """Review drafts that start themselves, and update themselves on new commits.
 
 While `[review] auto_draft` is on (and review.reviewer_agent isn't empty), every watcher
-tick (`tick`) runs this over the reviews you owe: the OWED entries triage/priority.py
+tick (`tick`) runs this over the reviews you owe, and over PRs whose author re-requested
+your review since you reviewed (`rerequested`), so the re-review starts from a current
+draft: the OWED entries triage/priority.py
 classify gives the menu's cached triage (swiftbar_plugin's cache.json), in the order
 the review inbox ranks them. A PR with two approvals is never one of them unless its
 author is in `[triage] pod`. For each:
 
   no draft yet          start a full draft (`bin/review-pr <PR url>`, headless), with no
-                        limit on how many run at once. A failed draft isn't retried for
-                        the same head; a new push retries it once pushes stop.
+                        limit on how many run at once. A draft that failed for a
+                        transient reason (`transient`: the API or network dropped, the
+                        process died) is retried for the same head up to `MAX_RETRIES`
+                        times, `RETRY_AFTER_S` after it failed; any other failure waits
+                        for a new push, which retries it once pushes stop.
   draft for an older    the head moved. As soon as the tick sees a new head it computes
   head                  the interdiff (review/interdiff.py). An empty one (a merge from
                         the base that changes nothing the PR changes) carries the draft
@@ -45,6 +50,7 @@ request here exactly as one that names you.
 from __future__ import annotations
 
 import json
+import re
 import os
 import subprocess
 import sys
@@ -183,6 +189,34 @@ def row_state(job: dict | None, rec: dict | None, head: str, since, now: float,
     return OUTDATED if rec else NO_DRAFT
 
 
+MAX_RETRIES = 2
+RETRY_AFTER_S = 15 * 60
+# Failures that say nothing about the PR: the run is worth repeating as it was. Phrases,
+# not bare words or numbers ("connection" and "1503" turn up in ordinary errors), and not
+# the reviewer's own time limit, which a large PR would hit again.
+_TRANSIENT = re.compile(
+    r"api error|no response from api|\benotfound\b|\beconnreset\b|\betimedout\b|"
+    r"\boverloaded\b|rate[- ]limit|\bhttp (?:502|503|529)\b|\b(?:502|503|529) "
+    r"(?:bad gateway|service unavailable|overloaded)|network (?:error|is unreachable)|"
+    r"connection (?:reset|refused|timed out)|the draft process died", re.IGNORECASE)
+_NOT_TRANSIENT = re.compile(r"\breview(?:er)? timed out|timed out after \d+ ?min", re.IGNORECASE)
+
+
+def transient(error: str | None) -> bool:
+    text = error or ""
+    return bool(_TRANSIENT.search(text)) and not _NOT_TRANSIENT.search(text)
+
+
+def retry_due(job: dict, head: str, now: float) -> bool:
+    """A failed run on `head` that failed transiently, has retries left for that head
+    (`retries` counts runs on `retries_head`, so the observed head flickering between a
+    cached and a live sha can't reset it), and failed at least RETRY_AFTER_S ago."""
+    used = job.get("retries", 0) if job.get("retries_head") == head else 0
+    return (job.get("status") == "failed" and job.get("run_head") == head
+            and transient(job.get("error")) and used < MAX_RETRIES
+            and now - (job.get("finished_at") or 0) >= RETRY_AFTER_S)
+
+
 def next_step(job: dict | None, rec: dict | None, head: str, now: float,
               quiet_minutes: float = 10) -> str | None:
     """What to start for one review you owe: "full", "check" (compute the interdiff
@@ -192,6 +226,8 @@ def next_step(job: dict | None, rec: dict | None, head: str, now: float,
     job = job or {}
     quiet = now - (_epoch((job.get("head") or {}).get("at")) or 0) >= quiet_minutes * 60
     failed_here = job.get("status") == "failed" and job.get("run_head") == head
+    if failed_here and retry_due(job, head, now) and not (rec and rec_mod.covers(rec, head)):
+        return "full" if rec is None or job.get("kind") != "update" else "update"
     if rec is None:
         if job.get("status") in (None, "idle"):
             return "full"
@@ -277,14 +313,24 @@ def records_for(sts: list[dict], index_dir: Path | None = None) -> dict[str, dic
 def classify_owed(data: dict, cfg: dict, followup_jobs: list[dict], nick: dict[str, str],
                   now: datetime, drafts: dict[str, dict] | None) -> list[dict]:
     """The OWED entries the menu shows for `data` (the cached triage), in ranked order,
-    classified exactly as the menu classifies them."""
+    classified exactly as the menu classifies them, leaving out those whose draft is
+    still being written (`drafting`): they have no notification yet."""
     entries = priority.classify(
         [], data.get("reviews") or {}, followup_jobs, nick=nick, now=now,
         required=cfg["watcher"]["required_approvals"],
         stale_after_days=cfg["priority"]["stale_after_days"],
         max_engaged=cfg["priority"]["max_engaged_for_stale"],
         pod=frozenset(cfg["triage"].get("pod") or ()), drafts=drafts)
-    return [e for e in entries if e["section"] == priority.OWED]
+    return [e for e in entries if e["section"] == priority.OWED and not e.get("drafting")]
+
+
+def rerequested(sts: dict[str, dict], owed: set[str]) -> list[str]:
+    """PRs you reviewed whose author has re-requested you since (triage/reviews.py
+    `rerequested_at`), not already among the reviews you owe. Their draft is brought up
+    to date like an owed one's: an update review of what changed since the head the
+    draft covers, or a full draft when there's none. Their row and notification stay the
+    follow-up's (watcher/), so they never produce a review notification here."""
+    return [url for url, st in sts.items() if st.get("rerequested_at") and url not in owed]
 
 
 def owes_draft(st: dict, cfg: dict) -> bool:
@@ -352,7 +398,7 @@ def pr_info(st: dict, live: dict | None) -> dict:
     url = st["pr_url"].rstrip("/")
     repo, num = pr_key(url).split("#")
     return {"url": url, "repo": repo, "number": int(num),
-            "owner": (st.get("owner_repo") or f"avetta/{repo}").split("/")[0],
+            "owner": (st.get("owner_repo") or url.split("/")[-4]).split("/")[0],
             "title": (live or {}).get("title") or st.get("title") or "",
             "author": st.get("author") or (live or {}).get("author") or "",
             "base": (live or {}).get("base") or st.get("base") or "main",
@@ -568,6 +614,35 @@ def announce(cfg: dict, dry_run: bool = False, *, now: float | None = None, deli
     return notes
 
 
+# A PR's scheduling file is deleted once it has been off the reviews you owe this long,
+# so a review that comes back later is new again: it gets its notification. The PR's
+# draft lives in its record (review/record.py) and isn't touched.
+PRUNE_AFTER_S = 24 * 3600
+
+
+def prune(jobs: dict[str, dict], owed: set[str], now: float, log=print,
+          state_dir: Path | None = None) -> list[str]:
+    """Mark each job whose PR left the reviews you owe (`gone_at`), and delete those
+    gone for PRUNE_AFTER_S. A running job is left alone. Returns the deleted keys."""
+    deleted = []
+    for key, job in list(jobs.items()):
+        if key in owed and job.pop("gone_at", None):
+            save_job(job, state_dir)
+        if key in owed or running(job):
+            continue
+        gone = job.get("gone_at")
+        if not gone:
+            job["gone_at"] = int(now)
+            save_job(job, state_dir)
+        elif now - gone >= PRUNE_AFTER_S:
+            job_path(key, state_dir).unlink(missing_ok=True)
+            jobs.pop(key)
+            deleted.append(key)
+    if deleted:
+        log(f"drafts: forgot {len(deleted)} review(s) no longer owed: {', '.join(deleted)}")
+    return deleted
+
+
 def tick(cfg: dict, dry_run: bool = False, *, now: float | None = None, limit: int | None = None,
          only: str | None = None, deliver=None, log=print) -> list[dict]:
     """One scheduling pass. Starts drafts and updates, carries drafts forward, and
@@ -588,22 +663,25 @@ def tick(cfg: dict, dry_run: bool = False, *, now: float | None = None, limit: i
     now_dt = datetime.fromtimestamp(now, timezone.utc)
     sts = {st["pr_url"].rstrip("/"): st for st in candidates(cache) if st.get("pr_url")}
     owed = classify_owed(cache, cfg, jobs_f, nick, now_dt, None)
+    owed_urls = [e["url"].rstrip("/") for e in owed]
+    again = rerequested(sts, set(owed_urls))
     jobs = all_jobs()
     started = 0
-    for e in owed:
-        url = e["url"].rstrip("/")
+    for url in owed_urls + again:
         st = sts.get(url)
-        if not st or (only and url != only.rstrip("/")) or not owes_draft(st, cfg):
+        if (not st or (only and url != only.rstrip("/"))
+                or (url not in again and not owes_draft(st, cfg))):
             continue
         key = pr_key(url)
         info = live.get(url)
         head = (info or {}).get("head") or st.get("head_sha") or ""
         job = jobs.get(key) or {"key": key, "seen_at": int(now), "status": "idle"}
+        job.pop("gone_at", None)
         job["pr"] = pr_info(st, info)
         if (job.get("head") or {}).get("sha") != head:
             job["head"] = {"sha": head, "at": int(now)}
         if job.get("status") == "running" and not _alive(job.get("pid")):
-            job.update(status="failed", error="the draft process died")
+            job.update(status="failed", error="the draft process died", finished_at=int(now))
         jobs[key] = job
         rec = rec_mod.load(job["pr"]["repo"], job["pr"]["number"])
         if manual_running(key):
@@ -632,11 +710,18 @@ def tick(cfg: dict, dry_run: bool = False, *, now: float | None = None, limit: i
                 started += 1
                 step = None
         if step in ("full", "update"):
+            if retry_due(job, head, now):
+                used = job.get("retries", 0) if job.get("retries_head") == head else 0
+                job.update(retries=used + 1, retries_head=head)
+                what += f" (retry {job['retries']} of {MAX_RETRIES})"
             start(job, step, head, cfg, now)
             started += 1
             log(f"drafts: started {what} of {key} at {head[:7]}")
         elif not dry_run:
             save_job(job)
+
+    if not dry_run and not only:
+        prune(jobs, {pr_key(u) for u in owed_urls + again}, now, log)
 
     # Which hidden reviews now have a row, and so a notification.
     recs = records_for(list(sts.values()))

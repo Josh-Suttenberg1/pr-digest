@@ -149,6 +149,19 @@ def _plural(n: int, word: str, many: str | None = None) -> str:
     return f"{n} {word if n == 1 else (many or word + 's')}"
 
 
+# Short repo names a menu row shows after its ticket key ("ABC-12 (PS)"). A repo
+# missing here shows under its own name.
+REPO_SHORT = {"processservice": "PS", "process-domain": "PD", "adminservice": "Admin",
+              "scoringservice": "Scoring", "ui": "UI", "workerbridgeservice": "WB"}
+
+
+def repo_short(url: str) -> str:
+    """The PR's repo, shortened by REPO_SHORT: 'PS' for avetta/processservice."""
+    parts = (url or "").rstrip("/").split("/")
+    repo = parts[-3] if len(parts) >= 3 else ""
+    return REPO_SHORT.get(repo.lower(), repo)
+
+
 def ticket(title: str, url: str) -> str:
     """The PR's ticket key, or repo#number when its title has none."""
     m = TICKET_RE.search(title or "")
@@ -239,6 +252,20 @@ MINE_GROUPS = {NEEDS: "Needs you", WAITING: "Waiting on others", READY: "Ready"}
 MINE_GROUP_ORDER = {NEEDS: 0, WAITING: 1, READY: 2}
 OTHERS_NAME = "Other PRs"
 NOTHING_NAME = "Nothing needed"
+
+# The menu's two parts (swiftbar_plugin.py render_menu). A row is in Requires action
+# exactly when it carries an action dot (`requires_action`), so the dot, the part and
+# the menu-bar count always agree; every other row is a notification.
+ACTION_NAME, NOTES_NAME = "Requires action", "Notifications"
+# Order inside Notifications, which has no sub-headers: a needs-you row without a dot
+# (dismissed, or Claude still drafting the replies), then waits, then ready PRs; FYIs
+# and Done for you follow them, then the collapsed submenus.
+NOTE_ORDER = {NEEDS: 0, WAITING: 1, READY: 2}
+
+
+def requires_action(entry: dict) -> bool:
+    """Whether a menu entry (or a Jira group of them) goes under Requires action."""
+    return entry.get("color") in COLORS
 # other_reason orders that mean the author hasn't responded to you yet: they pushed
 # commits that miss your comments or commented elsewhere (0), or nothing since (1).
 WAITING_ORDERS = (0, 1)
@@ -254,6 +281,54 @@ def _asks(row: dict) -> list[dict]:
     out += [{"author": c.get("author") or "?", "kind": c.get("kind") or "comment",
              "at": c.get("at") or ""} for c in row.get("unanswered_comments") or []]
     return out
+
+
+_ACK = re.compile(
+    r"^(?:(?:thanks?(?: you)?|thx|ty|sounds good|makes sense|lgtm|looks good(?: to me)?|"
+    r"got it|agreed|perfect|great|nice|cool|ok(?:ay)?|works for me|fair enough|"
+    r"good call|all good|👍|🙏|✅|🎉|:\+1:)[\s,.!-]*)+$", re.I)
+
+
+def is_ack(body: str) -> bool:
+    """A reply that only thanks or agrees, asking nothing: short, no question mark, made
+    of acknowledgement words alone (an @handle and the "Drafted with Claude" footer
+    aside)."""
+    text = re.sub(r"\*?\(?Drafted with Claude[^\n]*$", "", (body or "").strip()).strip()
+    text = re.sub(r"@[\w-]+", "", text).strip(" ,.!\n")
+    return bool(text) and "?" not in text and len(text) <= 80 and bool(_ACK.match(text))
+
+
+def split_acks(row: dict, me: str) -> tuple[dict, list[dict]]:
+    """A row of yours without the replies that only acknowledge you, and those replies.
+    A thread counts when you've commented in it and everything after your last comment
+    is an acknowledgement; a top-level comment counts when it is one. Each ack is
+    {pr_url, title, thread_id, url, author, body, at, path}. The row's `waiting` is
+    recomputed."""
+    acks, threads = [], []
+    for t in row.get("threads_waiting") or []:
+        bodies = t.get("bodies") or []
+        mine_at = max((i for i, b in enumerate(bodies) if b.get("author") == me), default=None)
+        after = bodies[mine_at + 1:] if mine_at is not None else []
+        if after and all(is_ack(b.get("body") or "") for b in after):
+            acks.append({"pr_url": row["url"], "title": row.get("title") or "",
+                         "thread_id": t.get("thread_id") or "", "url": t.get("url") or "",
+                         "author": t.get("last_author") or "", "body": after[-1].get("body") or "",
+                         "at": t.get("last_at") or "", "path": t.get("path") or ""})
+        else:
+            threads.append(t)
+    comments = []
+    for c in row.get("unanswered_comments") or []:
+        if is_ack(c.get("body") or ""):
+            acks.append({"pr_url": row["url"], "title": row.get("title") or "", "thread_id": "",
+                         "url": c.get("url") or "", "author": c.get("author") or "",
+                         "body": c.get("body") or "", "at": c.get("at") or "", "path": ""})
+        else:
+            comments.append(c)
+    if not acks:
+        return row, []
+    out = {**row, "threads_waiting": threads, "unanswered_comments": comments}
+    out["waiting"] = bool(threads or row.get("blockers") or comments)
+    return out, acks
 
 
 def age(since, now: datetime) -> str:
@@ -476,6 +551,28 @@ def _mine_not_on_you(row: dict, nick: dict[str, str], required: int, now: dateti
 # --- Follow-ups on your reviews -----------------------------------------------------
 
 
+def quiet_job(job: dict) -> bool:
+    """A follow-up that needs nothing from you (watcher/followup.py `needs_you` False:
+    the author did what you asked, acknowledged it, or agreed and hasn't done it yet), or
+    a settle check that isn't asking anything of you. Neither colors the row. A job
+    without `needs_you` (auto_settle off, or from before it existed) counts as before."""
+    if job.get("trigger") == "settle":
+        return not (job.get("status") == "ready" and job.get("needs_you"))
+    return job.get("status") == "ready" and job.get("needs_you") is False
+
+
+def settled_by_check(jobs: list[dict]) -> bool:
+    """The PR's latest settle check re-approved it, or found nothing that needs you
+    (it would re-approve in shadow mode, or waits only on someone else), which answers
+    a re-request."""
+    checks = [j for j in jobs if j.get("trigger") == "settle"
+              and j.get("status") in ("ready", "reapproved")]
+    if not checks:
+        return False
+    latest = max(checks, key=lambda j: j.get("finished_at") or 0)
+    return latest["status"] == "reapproved" or not latest.get("needs_you")
+
+
 def followup(jobs: list[dict], nick: dict[str, str], *, author: str = "",
              rerequested_at: str = "", dismissed_at: str | None = None,
              approvals: int | None = None, required: int = 2,
@@ -490,15 +587,23 @@ def followup(jobs: list[dict], nick: dict[str, str], *, author: str = "",
     found everything your review asked for addressed), the row is red and leads with
     it: 'DaVinci addressed your blocking comment and change request · ready to
     approve'. Mentions still follow it, since approving doesn't answer them."""
-    every = [j for j in jobs if j.get("status") in ACTIVE_JOBS]
-    if not every and not rerequested_at:
+    every = [j for j in jobs if j.get("status") in ACTIVE_JOBS and not quiet_job(j)]
+    if settled_by_check(jobs):
+        # The check answers the re-request and stands in for "Ready to re-approve" (it
+        # re-approved, or shows under Done for you as "Would have re-approved").
+        rerequested_at = ""
+        if approval and approval.get("verb") == "reapprove":
+            approval = None
+    if not every and not rerequested_at and not (approval and approval.get("ready")):
         return None
     author = author or ((every[0].get("pr") or {}).get("author") if every else "")
     mentions = [j for j in every if j.get("trigger") == "mention"]
     answers = [j for j in every if j.get("trigger") == "change_request"]
-    active = [j for j in every if j.get("trigger") not in ("mention", "change_request")]
+    checks = [j for j in every if j.get("trigger") == "settle"]
+    active = [j for j in every if j.get("trigger") not in ("mention", "change_request", "settle")]
     blocking = [job_blocking(j) for j in active]
-    color = followup_color(blocking, bool(rerequested_at), bool(mentions), bool(answers))
+    color = followup_color(blocking + [True for _ in checks], bool(rerequested_at),
+                           bool(mentions), bool(answers))
     stamps = [j.get("created_at") or "" for j in every] + [rerequested_at]
     stamps = [s for s in stamps if s]
     activity = max(stamps, default="")
@@ -539,6 +644,12 @@ def followup(jobs: list[dict], nick: dict[str, str], *, author: str = "",
                        + ("s" if changed > 1 else ""))
         if color == YELLOW:
             why.append("the responses are all on comments that weren't blocking")
+    if checks:
+        job = max(checks, key=lambda j: j.get("finished_at") or 0)
+        needs = job.get("needs") or []
+        parts.append(f"{who(job.get('actor') or author, nick)} answered your comments · "
+                     f"Claude: {len(needs)} need{'s' if len(needs) == 1 else ''} you")
+        why.append("; ".join(needs) or "Claude's check of your comments needs you")
     if answers:
         words, said = _cr_response(answers, author, nick)
         if rerequested_at and not active and parts:
@@ -555,7 +666,7 @@ def followup(jobs: list[dict], nick: dict[str, str], *, author: str = "",
         color = RED
         parts = [f"{who(author, nick)} addressed {approval['what']} · "
                  f"{approval['label'][:1].lower()}{approval['label'][1:]}"]
-        why = [f"Claude found {approval['what']} addressed; approving is one click"]
+        why = [f"Claude found {approval['what']} addressed; approve from its follow-up page"]
         if mentions:
             who_ = names(_unique(j.get("actor") or "" for j in mentions), nick)
             parts.append(f"{who_} mentioned you" + (f" {len(mentions)} times"
@@ -806,25 +917,40 @@ def _fix_proof(fixes: list[dict]) -> str:
 
 
 def done_for_you(autofix_jobs: list[dict], followup_jobs: list[dict], nick: dict[str, str],
-                 now: datetime) -> list[dict]:
-    """What pr-digest did for you, one entry per PR, newest first: finished auto-fixes
-    (watcher/autofix.py status done) and automatic re-approvals (watcher/followup.py
-    status reapproved). Each shows on the local day it happened until you dismiss it
-    (`done_dismissed_at`). Never counted. An entry is {url, title, section, color,
-    reason, why, done_at (epoch seconds), fixes, reapprovals, waiting_since,
-    activity_at, dismissed}."""
+                 now: datetime, acks: list[dict] | None = None) -> list[dict]:
+    """What pr-digest did for you, or in shadow mode would have, one entry per PR,
+    newest first:
+    - finished auto-fixes (watcher/autofix.py status done) and automatic re-approvals
+      (watcher/followup.py status reapproved), each on the local day it happened;
+    - settle checks that would have re-approved (`would` "re-approve", auto_settle
+      shadow), while the check stands;
+    - acknowledgement-only replies on your PRs (`acks`, split_acks plus
+      watcher/followup.py's ack records): "would have cleared", or "cleared" once the
+      "on" mode resolved the thread (that day only).
+    Each stays until you dismiss it (`done_dismissed_at`, an ack's `dismissed_at`).
+    Never counted. An entry is {url, title, section, color, reason, why, done_at (epoch
+    seconds), fixes, reapprovals, would, acks, waiting_since, activity_at, dismissed}."""
     today = now.astimezone().date()
     fixes = [j for j in autofix_jobs if j.get("status") == "done"
              and not j.get("done_dismissed_at") and _on_day(j.get("done_at"), today)]
     reapprovals = [j for j in followup_jobs if j.get("status") == "reapproved"
                    and not j.get("done_dismissed_at")
                    and _on_day(j.get("reapproved_at") or j.get("finished_at"), today)]
+    would = [j for j in followup_jobs if j.get("status") == "ready"
+             and j.get("would") == "re-approve" and not j.get("done_dismissed_at")]
+    shown_acks = [a for a in acks or [] if not a.get("dismissed_at")
+                  and (not a.get("resolved_at") or _on_day(a["resolved_at"], today))]
     groups: dict[str, dict] = {}
-    for key, js in (("fixes", fixes), ("reapprovals", reapprovals)):
+    for key, js in (("fixes", fixes), ("reapprovals", reapprovals), ("would", would)):
         for url, items in jobs_by_url(js).items():
-            g = groups.setdefault(url, {"fixes": [], "reapprovals": [],
+            g = groups.setdefault(url, {"fixes": [], "reapprovals": [], "would": [], "acks": [],
                                         "title": (items[0].get("pr") or {}).get("title") or ""})
             g[key] += items
+    for a in shown_acks:
+        url = (a.get("pr_url") or "").rstrip("/")
+        g = groups.setdefault(url, {"fixes": [], "reapprovals": [], "would": [], "acks": [],
+                                    "title": a.get("title") or ""})
+        g["acks"].append(a)
     out = []
     for url, g in groups.items():
         parts = []
@@ -833,14 +959,31 @@ def done_for_you(autofix_jobs: list[dict], followup_jobs: list[dict], nick: dict
         if g["reapprovals"]:
             who_ = names(_unique(j.get("actor") or "?" for j in g["reapprovals"]), nick)
             parts.append(f"Re-approved: {who_} did what you asked")
+        if g["would"]:
+            who_ = names(_unique(j.get("actor") or "?" for j in g["would"]), nick)
+            parts.append(f"Would have re-approved: {who_} did what you asked")
+        if g["acks"]:
+            who_ = names(_unique(a.get("author") or "?" for a in g["acks"]), nick)
+            verb = ("Cleared" if all(a.get("resolved_at") for a in g["acks"])
+                    else "Would have cleared")
+            n = len(g["acks"])
+            parts.append(f"{verb}: {who_}'s acknowledgement" + ("s" if n > 1 else ""))
         stamps = [j.get("done_at") or 0 for j in g["fixes"]]
-        stamps += [j.get("reapproved_at") or j.get("finished_at") or 0 for j in g["reapprovals"]]
+        stamps += [j.get("reapproved_at") or j.get("finished_at") or 0
+                   for j in g["reapprovals"] + g["would"]]
+        stamps += [a.get("resolved_at") or _epoch(a.get("at")) for a in g["acks"]]
         out.append({"url": url, "title": g["title"], "section": DONE_SECTION, "color": DONE,
-                    "reason": " · ".join(parts), "why": "", "done_at": max(stamps),
-                    "fixes": g["fixes"], "reapprovals": g["reapprovals"],
-                    "waiting_since": "", "activity_at": "", "dismissed": False})
+                    "reason": " · ".join(parts), "why": "", "done_at": max(stamps or [0]),
+                    "fixes": g["fixes"], "reapprovals": g["reapprovals"], "would": g["would"],
+                    "acks": g["acks"], "waiting_since": "", "activity_at": "",
+                    "dismissed": False})
     out.sort(key=lambda e: -e["done_at"])
     return out
+
+
+def _epoch(stamp) -> int:
+    t = _parse(stamp)
+    return int(t.timestamp()) if t else 0
 
 
 # --- the whole menu ------------------------------------------------------------------
@@ -865,7 +1008,8 @@ def classify(mine_rows: list[dict], reviews: dict[str, list[dict]], jobs: list[d
              dismissed: dict[str, str] | None = None,
              autofix: list[dict] | None = None, pod=frozenset(),
              drafts: dict[str, dict] | None = None,
-             approvals: dict[str, dict] | None = None) -> list[dict]:
+             approvals: dict[str, dict] | None = None,
+             me: str = "", settle_acks: bool = False) -> list[dict]:
     """One entry per PR: {url, title, section, color, reason, why, waiting_since,
     activity_at, dismissed, row | st, jobs}. `pod` holds the logins whose PRs are
     red reviews from the start (`owed`). `reviews` is review_triage's buckets
@@ -880,8 +1024,13 @@ def classify(mine_rows: list[dict], reviews: dict[str, list[dict]], jobs: list[d
 
     `drafts` (PR url → {"state", "tooltip"}, review/auto_draft.py states) is given
     while automatic drafts are on. A review you owe then carries its draft state in
-    its reason and its `tooltip`, and one with no state yet (its draft is still being
-    written) gets no entry at all: no row, no count, until the draft is ready."""
+    its reason and its `tooltip`. One with no state yet (its draft is still being
+    written) is a `drafting` entry with no dot ("Claude is drafting your review"), so
+    it's a notification, uncounted, until the draft is ready.
+
+    With `settle_acks` (auto_settle isn't off), a reply on your PR that only
+    acknowledges you isn't waiting on you (`split_acks`); your entry carries those as
+    `acks`."""
     dismissed = dismissed or {}
     fixes = jobs_by_url(autofix or [])
     answers = jobs_by_url(j for j in jobs if j.get("trigger") == "answer")
@@ -889,6 +1038,7 @@ def classify(mine_rows: list[dict], reviews: dict[str, list[dict]], jobs: list[d
     out: list[dict] = []
     for row in mine_rows:
         url = row["url"].rstrip("/")
+        row, acks = split_acks(row, me) if settle_acks else (row, [])
         p = mine(row, nick, required, dismissed.get(row["url"]), now=now,
                  stale_after_days=stale_after_days, autofix=fixes.get(url, []))
         if p["group"] == NEEDS and p["color"] and any(
@@ -898,7 +1048,7 @@ def classify(mine_rows: list[dict], reviews: dict[str, list[dict]], jobs: list[d
                         "popup come when they're ready"}
         out.append({**p, "url": row["url"], "title": row.get("title", ""), "row": row,
                     "st": None, "jobs": [], "autofix": fixes.get(url, []),
-                    "answers": answers.get(url, [])})
+                    "answers": answers.get(url, []), "acks": acks})
 
     by_url: dict[str, list[dict]] = {}
     for j in jobs:
@@ -929,14 +1079,18 @@ def classify(mine_rows: list[dict], reviews: dict[str, list[dict]], jobs: list[d
             elif fresh and (_owed_review(st) or (st.get("author") in pod
                                                   and _owed_pod_review(st))):
                 d = None if drafts is None else (drafts.get(url.rstrip("/")) or {})
+                e = {**base, "jobs": [], "group": NEEDS,
+                     "tooltip": (d or {}).get("tooltip") or "", **owed(
+                         st, nick, now, required=required,
+                         stale_after_days=stale_after_days, max_engaged=max_engaged,
+                         dismissed_at=dismissed.get(url), pod=st.get("author") in pod,
+                         draft=(d or {}).get("state"))}
                 if d is not None and not d.get("state"):
-                    continue
-                out.append({**base, "jobs": [], "group": NEEDS,
-                            "tooltip": (d or {}).get("tooltip") or "", **owed(
-                                st, nick, now, required=required,
-                                stale_after_days=stale_after_days, max_engaged=max_engaged,
-                                dismissed_at=dismissed.get(url), pod=st.get("author") in pod,
-                                draft=(d or {}).get("state"))})
+                    e = {**e, "color": None, "drafting": True,
+                         "reason": f"Claude is drafting your review · {e['reason']}",
+                         "why": "Why no dot yet: Claude is drafting your review; the dot "
+                                "and the popup come when it's ready"}
+                out.append(e)
             else:
                 out.append(_not_on_you(base, st, now, required, nick))
 

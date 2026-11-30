@@ -146,6 +146,52 @@ class ThreadTests(unittest.TestCase):
         [e], _ = ev.diff_pr(moved, st, ctx(paths_changed=lambda r, b, h: {"A.scala"}))
         self.assertEqual(e["trigger"], "moved")
 
+    def test_a_fix_on_other_lines_of_the_file_fires_moved(self):
+        # The thread isn't outdated (the commented line didn't change) but a push touched
+        # its file: the fix landed a few lines away, as the comment asked.
+        st = self.armed()
+        p = self.base([c(1, ME, "Nit: the doc's lead sentence (line 1169) is stale")])
+        p["head"] = "h2"
+        calls = []
+        [e], st = ev.diff_pr(p, st, ctx(paths_changed=lambda r, b, h: calls.append((b, h)) or {"A.scala"},
+                                         real_work=lambda r, n, b, h: True))
+        self.assertEqual((e["trigger"], calls), ("moved", [("h1", "h2")]))
+        self.assertEqual(ev.diff_pr(p, st, ctx(paths_changed=lambda r, b, h: {"A.scala"}))[0], [])
+
+    def test_a_push_elsewhere_moves_the_base_and_fires_nothing(self):
+        st = self.armed()
+        p = self.base([c(1, ME)])
+        p["head"] = "h2"
+        events, st = ev.diff_pr(p, st, ctx(paths_changed=lambda r, b, h: {"Other.scala"}))
+        self.assertEqual((events, st["threads"]["T1"]["push_base"]), ([], "h2"))
+        p["head"] = "h3"
+        seen = []
+        [e], _ = ev.diff_pr(p, st, ctx(paths_changed=lambda r, b, h: seen.append(b) or {"A.scala"}))
+        self.assertEqual((e["trigger"], seen), ("moved", ["h2"]))
+
+    def test_a_base_merge_into_the_file_is_not_a_fix(self):
+        st = self.armed()
+        p = self.base([c(1, ME)])
+        p["head"] = "h2"
+        events, _ = ev.diff_pr(p, st, ctx(paths_changed=lambda r, b, h: {"A.scala"},
+                                          real_work=lambda r, n, b, h: False))
+        self.assertEqual(events, [])
+
+    def test_an_arm_saved_without_a_push_base_never_fires_for_old_pushes(self):
+        st = self.armed()
+        del st["threads"]["T1"]["push_base"]
+        p = self.base([c(1, ME)])
+        p["head"] = "h2"
+        events, st = ev.diff_pr(p, st, ctx(paths_changed=lambda r, b, h: {"A.scala"}))
+        self.assertEqual((events, st["threads"]["T1"]["push_base"]), ([], "h2"))
+
+    def test_unknown_paths_keep_the_base_for_next_time(self):
+        st = self.armed()
+        p = self.base([c(1, ME)])
+        p["head"] = "h2"
+        events, st = ev.diff_pr(p, st, ctx())
+        self.assertEqual((events, st["threads"]["T1"]["push_base"]), ([], "h1"))
+
     def test_resolved_by_me_disarms_silently(self):
         st = self.armed()
         events, st = ev.diff_pr(self.base([c(1, ME)], resolved=True, resolved_by=ME), st, ctx())
@@ -184,6 +230,76 @@ class ThreadTests(unittest.TestCase):
         st = json.loads(json.dumps(st))
         [e], _ = ev.diff_pr(self.base([c(1, ME), c(2, "dev")]), st, ctx())
         self.assertEqual(e["trigger"], "reply")
+
+
+class AsksTests(unittest.TestCase):
+    """Responses to your top-level comments on others' PRs (the adminservice#3527 shape:
+    you approved with a top-level ask, the author fixed it, mentioned you and pushed)."""
+
+    def base(self, issue=(), reviews=None, head="h1"):
+        reviews = reviews if reviews is not None else [
+            {**review(1, ME, "APPROVED", at="2026-11-25T20:23:00Z", body="Approving, one nit inline."),
+             "commit": "h1"}]
+        return pr(kind="others", reviews=reviews, head=head, author="dk",
+                  issue=[c(21, ME, "@dk not a blocker: the filter ignores status",
+                           at="2026-11-25T20:51:00Z"), *issue])
+
+    def armed(self):
+        _, st = ev.diff_pr(self.base(), None, ctx(seeding=True))
+        return st
+
+    def test_an_answering_mention_and_a_push_fire_one_asks_event_not_a_mention(self):
+        st = self.armed()
+        p = self.base(issue=[c(30, "dk", "@Josh-Suttenberg1, good catch. Fixed in 0a307ed",
+                               at="2026-11-30T16:28:00Z")], head="h2")
+        events, st2 = ev.diff_pr(p, st, ctx(real_work=lambda r, n, b, h: True))
+        self.assertEqual([e["type"] for e in events], ["asks"])
+        e = events[0]
+        self.assertEqual((e["triggers"], e["arm_commit"], e["head"]),
+                         (["pushed", "mentioned"], "h1", "h2"))
+        self.assertEqual(len(e["asks"]), 2)       # the approval body and the top-level comment
+        self.assertIn("ic:30", st2["mentions_seen"])
+        self.assertEqual(ev.diff_pr(p, st2, ctx())[0], [])
+
+    def test_a_mention_from_someone_else_stays_a_mention(self):
+        st = self.armed()
+        p = self.base(issue=[c(31, "aric", "@Josh-Suttenberg1 what do you think?",
+                               at="2026-11-30T16:28:00Z")])
+        self.assertEqual([e["type"] for e in ev.diff_pr(p, st, ctx())[0]], ["mention"])
+
+    def test_a_base_merge_alone_is_not_a_response(self):
+        st = self.armed()
+        events, _ = ev.diff_pr(self.base(head="h2"), st, ctx(real_work=lambda r, n, b, h: False))
+        self.assertEqual(events, [])
+
+    def test_off_leaves_mentions_to_mention_events(self):
+        st = self.armed()
+        p = self.base(issue=[c(30, "dk", "@Josh-Suttenberg1, fixed", at="2026-11-30T16:28:00Z")])
+        events, st2 = ev.diff_pr(p, st, ctx(track_asks=False))
+        self.assertEqual([e["type"] for e in events], ["mention"])
+        self.assertIsNone(st2["asks"])
+
+    def test_a_pr_saved_before_asks_were_tracked_fires_nothing_for_old_responses(self):
+        st = self.armed()
+        del st["asks"]
+        p = self.base(issue=[c(30, "dk", "done", at="2026-11-30T16:28:00Z")], head="h2")
+        events, st2 = ev.diff_pr(p, st, ctx(real_work=lambda r, n, b, h: True))
+        self.assertEqual([e for e in events if e["type"] == "asks"], [])
+        self.assertIn("ic:30", st2["asks"]["fired"])
+
+    def test_a_standing_change_request_is_left_to_its_own_event(self):
+        reviews = [{**review(1, ME, "CHANGES_REQUESTED", at="2026-11-25T20:23:00Z",
+                             body="Please fix"), "commit": "h1"}]
+        _, st = ev.diff_pr(self.base(reviews=reviews), None, ctx(seeding=True))
+        p = self.base(reviews=reviews, issue=[c(30, "dk", "done", at="2026-11-30T16:28:00Z")])
+        self.assertEqual([e["type"] for e in ev.diff_pr(p, st, ctx())[0]], ["change_request"])
+
+    def test_reapproval_bodies_and_empty_ones_are_not_asks(self):
+        p = self.base(reviews=[
+            {**review(1, ME, "APPROVED", body="Reapproving, the author's commit x addresses "
+                                              "my comment.\n\nDrafted with Claude 🤖"), "commit": "h1"},
+            {**review(2, ME, "APPROVED", body=""), "commit": "h1"}])
+        self.assertEqual([a["url"] for a in ev.top_level_asks(p, ME)], ["u/21"])
 
 
 class RenderAndStateTests(unittest.TestCase):

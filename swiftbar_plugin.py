@@ -245,7 +245,8 @@ def write_status(data: dict) -> None:
                                            people, prio=_priority_settings(),
                                            autofix_jobs=_autofix_jobs(),
                                            drafts=_draft_states(data),
-                                           approval_needs=_approval_needs()),
+                                           approval_needs=_approval_needs(),
+                                           settle=_settle()),
                             data, people, required=required)
     except Exception:  # noqa: BLE001 — the status files must never break the menu
         pass
@@ -368,7 +369,8 @@ def build_sections(data: dict, followup_jobs: list[dict],
                    nick: dict[str, str] | None = None, now: datetime | None = None,
                    prio: dict | None = None, autofix_jobs: list[dict] | None = None,
                    drafts: dict[str, dict] | None = None,
-                   approval_needs: dict[str, dict] | None = None) -> dict:
+                   approval_needs: dict[str, dict] | None = None,
+                   settle: dict | None = None) -> dict:
     """Sort cached data into the menu's sections through triage/priority.py.
 
     Returns {"mine", "mine_drafts", "followups", "owed", "other", "others_needs",
@@ -376,30 +378,41 @@ def build_sections(data: dict, followup_jobs: list[dict],
     "count": int}. `done` is Done for you (priority.done_for_you): today's auto-fixes
     (`autofix_jobs`, watcher/autofix.py) and automatic re-approvals, never counted.
     Your PRs' entries carry their auto-fix jobs. `others_needs` is the follow-ups and
-    reviews you owe together (Other PRs →
-    Needs you); `others_waiting` and `nothing` split `other` by its group. The `_view`
-    lists are what the menu draws: the same rows, with PRs that share a Jira group
-    (data["groups"], triage/jira.py) folded into one group entry (`grouped`). An entry is a
-    priority.classify result (url, title, section, color, reason, why, waiting_since,
-    activity_at, dismissed, row | st, jobs).
+    reviews you owe together; `others_waiting` and `nothing` split `other` by its group.
+    An entry is a priority.classify result (url, title, section, color, reason, why,
+    waiting_since, activity_at, dismissed, row | st, jobs).
 
-    Each PR appears in exactly one section. My PRs go by sub-header (Needs you,
-    Waiting on others, Ready: priority.MINE_GROUPS), then as below. Inside a section
+    What the menu draws: `mine_view` is your PRs with PRs that share a Jira group
+    (data["groups"], triage/jira.py) folded into one group entry (`grouped`), and the
+    same for others' PRs. Those split by priority.requires_action into `action_mine`
+    and `action_others` (Requires action) and `notes` (Notifications, ordered by
+    priority.NOTE_ORDER). A group goes by its most severe child, and its submenu keeps
+    every child.
+
+    Each PR appears in exactly one section. My PRs go by group (Needs you, Waiting on
+    others, Ready: priority.MINE_GROUPS), then as below. Inside a section
     rows go red, yellow, green, then no dot; inside a color the longest wait first,
     except Reviews you owe, which keeps reviews.ranked() order. GitHub drafts of yours
     with no dot collapse into `mine_drafts`. `dismissed` maps a PR url to the activity
     time it was dismissed at; the row loses its dot until something newer happens.
 
     `drafts` (PR url → {"state", "tooltip"}) is given while automatic review drafts
-    are on (`_draft_states`): a review you owe shows its draft's state, and stays off
-    the menu until its draft is ready (priority.classify).
+    are on (`_draft_states`): a review you owe shows its draft's state, and is an
+    undotted notification ("Claude is drafting your review") until its draft is ready
+    (priority.classify).
 
     `approval_needs` (PR url → watcher/approval.py `needs`, saved by the watcher;
     `_approval_needs`) is held against `followup_jobs` here, so a follow-up's entry
     says "Ready to approve" as soon as Claude's last verdict is in.
 
+    `settle` ({"mode", "me", "acks"}, `_settle`) is watcher/followup.py's auto_settle
+    mode and its ack records. Unless the mode is off, a reply on your PR that only
+    acknowledges you isn't waiting on you, and shows in Done for you instead ("Would
+    have cleared", or "Cleared" once the "on" mode resolved it).
+
     `title` is the menu-bar title (priority.title) and `count` the PRs it counts."""
     nick = nick or {}
+    settle = settle or {"mode": "off", "me": data.get("me") or "", "acks": {}}
     now = now or datetime.now(timezone.utc)
     prio = prio or {"stale_after_days": 2, "max_engaged_for_stale": 1}
     reviews = data.get("reviews") or {}
@@ -409,7 +422,8 @@ def build_sections(data: dict, followup_jobs: list[dict],
         max_engaged=prio["max_engaged_for_stale"], dismissed=dismissed or {},
         autofix=autofix_jobs or [], pod=frozenset(prio.get("pod") or ()), drafts=drafts,
         approvals={url: approval.status(n, followup_jobs)
-                   for url, n in (approval_needs or {}).items()})
+                   for url, n in (approval_needs or {}).items()},
+        me=settle["me"], settle_acks=settle["mode"] != "off")
 
     ranked = {st.get("pr_url"): i for i, st in enumerate(reviews.get("needs_you") or [])}
     mine_rows = [e for e in entries if e["section"] == priority.MINE]
@@ -441,14 +455,18 @@ def build_sections(data: dict, followup_jobs: list[dict],
     nothing = [e for e in other if e.get("group") != priority.WAITING]
 
     groups = data.get("groups") or {}
+    mine_view = grouped(mine_rows, groups)
     others = grouped(others_needs + others_waiting, groups)
+    notes = [e for e in mine_view + others if not priority.requires_action(e)]
+    notes.sort(key=lambda e: priority.NOTE_ORDER.get(e.get("group"), len(priority.NOTE_ORDER)))
 
     shown = mine_rows + followups + owed
     counts = priority.counts(shown)
     return {
-        "mine_view": grouped(mine_rows, groups),
-        "others_needs_view": [e for e in others if e.get("group") == priority.NEEDS],
-        "others_waiting_view": [e for e in others if e.get("group") != priority.NEEDS],
+        "mine_view": mine_view,
+        "action_mine": [e for e in mine_view if priority.requires_action(e)],
+        "action_others": [e for e in others if priority.requires_action(e)],
+        "notes": notes,
         "mine": mine_rows,
         "mine_drafts": mine_drafts,
         "followups": followups,
@@ -457,11 +475,39 @@ def build_sections(data: dict, followup_jobs: list[dict],
         "others_needs": others_needs,
         "others_waiting": others_waiting,
         "nothing": nothing,
-        "done": priority.done_for_you(autofix_jobs or [], followup_jobs, nick, now),
+        "done": priority.done_for_you(autofix_jobs or [], followup_jobs, nick, now,
+                                      acks=_ack_items(entries, settle.get("acks") or {})),
         "counts": counts,
         "title": priority.title(shown),
         "count": sum(counts[c] for c in priority.COUNTED),
     }
+
+
+def _ack_items(entries: list[dict], records: dict[str, dict]) -> list[dict]:
+    """Acknowledgements for Done for you: the ones split off your rows this render, with
+    their record's dismissed/resolved marks, plus recorded ones the "on" mode already
+    resolved (no longer on any row)."""
+    out, seen = [], set()
+    for e in entries:
+        for a in e.get("acks") or []:
+            key = a.get("url") or ""
+            seen.add(key)
+            out.append({**a, **{k: v for k, v in (records.get(key) or {}).items()
+                                if k in ("dismissed_at", "resolved_at")}, "key": key})
+    out += [{**a, "key": k} for k, a in records.items()
+            if k not in seen and a.get("resolved_at")]
+    return out
+
+
+def _settle() -> dict:
+    """The auto_settle mode, your login and the ack records, for build_sections; "off"
+    when the watcher can't be read, so the menu never breaks."""
+    try:
+        from watcher import followup
+        cfg = settings.load()
+        return {"mode": followup.settle_mode(cfg), "me": cfg["me"], "acks": followup.load_acks()}
+    except Exception:  # noqa: BLE001
+        return {"mode": "off", "me": "", "acks": {}}
 
 
 # --------------------------------------------------------------------------- #
@@ -537,6 +583,16 @@ def review_status(key: str, head: str) -> dict:
         else:
             for stale in (inflight, REVIEW_STATE / f"phase-{key}"):
                 stale.unlink(missing_ok=True)
+    if "running" not in out:
+        try:
+            from review import auto_draft
+            job = auto_draft.load_job(key)
+            if auto_draft.running(job):
+                out["running"] = {"elapsed": now - (job.get("started_at") or now),
+                                  "step": f"automatic {job.get('kind') or 'full'} draft",
+                                  "auto": True}
+        except Exception:  # noqa: BLE001 — the menu must keep working without the drafter
+            pass
     fail = REVIEW_STATE / f"fail-{key}"
     if fail.exists():
         out["failed"] = (fail.read_text().strip().split("\t", 1) + [""])[1]
@@ -577,15 +633,16 @@ def subhead(name: str) -> None:
 
 def row_text(e: dict, limit: int = ROW_MAX) -> str:
     """'🔴 ABC-123 · Woods left 3 suggestions, 5 nits · 1 of 2 approvals · 2d · Show the
-    exact…': the ticket first so the row always says which PR it is, then who did what
-    (the reason, triage/priority.py), then as much of the title as fits. A row with no
-    dot keeps a dot's width of blank (`NO_DOT`) so its key lines up. A PR under a story
-    starts with its tree marker and names its repo: '⠀⠀├ 🟡 ABC-2 processservice ·
-    Dwight opened it · …'."""
+    exact…': the ticket and its repo first (priority.repo_short: 'ABC-123 (PS)') so the
+    row always says which PR it is, then who did what (the reason, triage/priority.py),
+    then as much of the title as fits. A row with no dot keeps a dot's width of blank
+    (`NO_DOT`) so its key lines up. A PR under a story starts with its tree marker:
+    '⠀⠀├ 🟡 ABC-2 (PS) · Dwight opened it · …'."""
     key = priority.ticket(e.get("title") or "", e["url"])
+    repo = priority.repo_short(e["url"])
+    if repo and "#" not in key:   # a key with no ticket is already repo#number
+        key += f" ({repo})"
     tree = e.get("tree") or ""
-    if tree:
-        key += f" {e['url'].rstrip('/').split('/')[-3]}"
     d = priority.dot(e.get("color"))
     head = f"{d} {key}" if d else NO_DOT + key
     if tree:
@@ -633,28 +690,36 @@ def _pr_header(e: dict, nick: dict[str, str], sub: str = "--") -> None:
         emit(f"{sub}{sanitize(e['why'])}", color="#888888")
 
 
-def _draft_actions(key: str, head: str, url: str, sub: str = "--") -> None:
-    """The review draft's actions: running (cancel), failed, Read draft, Re-run review
-    or Review with Claude, and Open in Claude. `sub` is the submenu's prefix ("----"
-    for a row nested one level down)."""
+def _draft_actions(key: str, head: str, url: str, sub: str = "--",
+                   offer_review: bool = True) -> None:
+    """The review draft's actions: running (cancel), Read draft, Review with Claude
+    when there's no draft, Re-run review only when the draft is for an older commit
+    or the last attempt failed, and Open in Claude. `sub` is the submenu's prefix ("----"
+    for a row nested one level down). `offer_review` False (a PR that needs nothing from
+    you) leaves out Review with Claude and Re-run review: the auto-drafter starts one if
+    the PR comes back to you, and Open in Claude says when the draft is out of date."""
     status = review_status(key, head)
     if "running" in status:
         run = status["running"]
         emit(f"{sub}Review running: {sanitize(run['step'])} · {fmt_dur(run['elapsed'])}",
              color="#d29922")
-        emit(f"{sub}Cancel this review", bash=str(REVIEW_MENU), param1="--cancel",
-             param2=key, terminal="false", refresh="true")
+        if not run.get("auto"):   # menubar.sh --cancel stops only a review it started
+            emit(f"{sub}Cancel this review", bash=str(REVIEW_MENU), param1="--cancel",
+                 param2=key, terminal="false", refresh="true")
         return
     draft = status.get("draft")
     if draft and draft["path"]:
         _read_item(f"{sub}Read draft", draft["path"])
-    if _reviews_on():
-        emit(f"{sub}Re-run review" if draft else f"{sub}Review with Claude",
-             bash=str(REVIEW_MENU), param1="--review", param2=key, terminal="false",
-             refresh="true")
+    # A current draft needs no re-run: the auto-drafter redoes it when the PR moves.
+    if _reviews_on() and offer_review and not draft:
+        emit(f"{sub}Review with Claude", bash=str(REVIEW_MENU), param1="--review",
+             param2=key, terminal="false", refresh="true")
+    elif _reviews_on() and offer_review and (not draft["current"] or "failed" in status):
+        emit(f"{sub}Re-run review", bash=str(REVIEW_MENU), param1="--review", param2=key,
+             terminal="false", refresh="true")
     if draft:
         emit(f"{sub}Open in Claude", bash=str(REVIEW_MENU), param1="--open-claude",
-             param2=key, terminal="false")
+             param2=key, param3=head, terminal="false")
     else:
         _claude_item(f"{sub}Open in Claude",
                      _status_prompt(f"Let's look at the PR {url}.", url))
@@ -702,7 +767,6 @@ def owed_block(e: dict, nick: dict[str, str]) -> None:
         emit(f"--{_draft_line(key, st.get('head_sha') or '')}", color="#888888")
     emit("-----")
     _draft_actions(key, st.get("head_sha") or "", url)
-    emit("--Open on GitHub", href=url)
     _dismiss(e)
 
 
@@ -754,13 +818,13 @@ def answer_drafts(row: dict, jobs: list[dict]) -> dict[str, dict]:
 
 
 def draft_note(job: dict) -> str:
-    """A drafted reply's state, for its comment's line in the menu."""
+    """Claude's take on one comment, for its line in the menu."""
     if job["status"] in ("queued", "running"):
-        return "Claude is drafting a reply"
+        return "Claude is reading it"
     if job["status"] == "failed":
-        return "draft failed"
+        return "Claude's take failed"
     from watcher import followup
-    return f"reply drafted, {followup.STANCE_WORDS.get(job.get('verdict'), 'ready')}"
+    return f"Claude {followup.STANCE_WORDS.get(job.get('verdict'), 'has a take')}"
 
 
 def review_lines(row: dict, nick: dict[str, str], required: int) -> list[tuple[str, str]]:
@@ -800,8 +864,8 @@ def review_lines(row: dict, nick: dict[str, str], required: int) -> list[tuple[s
 
 def mine_block(e: dict, nick: dict[str, str], required: int) -> None:
     """One of your PRs: the row, then a submenu with why it's red, where review
-    stands, every comment to answer (by kind, linked to its thread), and a Claude
-    session for working through them."""
+    stands, every comment to answer (by its assessed category and effort, else its kind;
+    linked to its thread), and a Claude session for working through them."""
     from triage import comment_kind as ck
     row = e["row"]
     url = row["url"]
@@ -820,33 +884,28 @@ def mine_block(e: dict, nick: dict[str, str], required: int) -> None:
             where = f" · {Path(i['path']).name}" if i["path"] else ""
             job = by_thread.get(i["thread_id"]) if i["thread_id"] else None
             draft = drafts.get(i["url"])
-            note = f" · {fix_state(job)}" if job else (f" · {draft_note(draft)}" if draft else "")
-            emit(f"--{ck.WORDS.get(i['kind'], i['kind'])} · {_who(i['author'], nick)}{where} — "
-                 f"{truncate(sanitize(i['summary']), 80)}{sanitize(note)}",
+            note = fix_state(job) if job else (draft_note(draft) if draft else "")
+            note = f" · {truncate(sanitize(note), 60)}" if note else ""
+            rated = job if (job or {}).get("effort") else (draft if (draft or {}).get("effort") else job)
+            emit(f"--{comment_label(i['kind'], rated)} · {_who(i['author'], nick)}{where} — "
+                 f"{truncate(sanitize(i['summary']), 80)}{note}",
                  href=i["url"] or url, tooltip=truncate(sanitize(i["body"]), 600))
-            if draft and draft["status"] in ("ready", "failed"):
-                _response_detail(draft)
     for b in row.get("blockers") or []:
         draft = drafts.get(b.get("url") or "")
         if draft:
             emit(f"--Change request · {_who(b['author'], nick)} — "
                  f"{truncate(sanitize(ck.summary(b.get('body') or '')), 70)} · {draft_note(draft)}",
                  href=b.get("url") or url)
-            if draft["status"] in ("ready", "failed"):
-                _response_detail(draft)
     ready = [j for j in drafts.values() if j["status"] == "ready"]
-    if ready:
+    if len(ready) == 1:
         emit("-----")
-        if len(ready) == 1:
-            _read_item("--Read Claude's drafted reply", ready[0]["report"])
-        else:
-            emit(f"--Read Claude's drafted replies ({len(ready)})")
-            for j in ready:
-                _read_item(f"----{_who(j.get('actor') or '', nick)} · "
-                           f"{truncate(sanitize(ck.summary(j.get('body') or '')), 60)}", j["report"])
-        emit("--Post the drafted replies" if len(ready) > 1 else "--Post the drafted reply",
-             bash=str(WATCHER), param1="post", param2=",".join(j["id"] for j in ready),
-             terminal="false", refresh="true")
+        _read_item("--Read Claude's take", ready[0]["report"])
+    elif ready:
+        emit("-----")
+        emit(f"--Read Claude's take ({len(ready)})")
+        for j in ready:
+            _read_item(f"----{_who(j.get('actor') or '', nick)} · "
+                       f"{truncate(sanitize(ck.summary(j.get('body') or '')), 60)}", j["report"])
     if fixes:
         autofix_lines(fixes, nick)
     emit("-----")
@@ -854,10 +913,25 @@ def mine_block(e: dict, nick: dict[str, str], required: int) -> None:
         _claude_item("--Go through these with Claude", _respond_prompt(url))
     else:
         _claude_item("--Open in Claude", _status_prompt(f"Let's look at my PR {url}.", url))
-    emit("--Open on GitHub", href=url)
     # The ⌥ alternate goes after the submenu: SwiftBar hangs `--` lines on the item
     # just above them, so placing it first would give the submenu to the alternate.
     _dismiss(e)
+
+
+CATEGORY_WORDS = {"bug": "Bug", "design": "Design", "convention": "Convention",
+                  "readability": "Readability", "test_gap": "Test gap", "question": "Question",
+                  "nit": "Nit"}
+
+
+def comment_label(kind: str, job: dict | None) -> str:
+    """How a comment on your PR leads its line: what auto-fix's assessment (or, for a
+    comment auto-fix didn't take, the reply drafter's) found it to be and how much of
+    you it needs ("Convention · effort 1": 1 is mechanical, 5 needs your
+    call), or its label ("Nit", "Comment") when nothing has assessed it."""
+    from triage import comment_kind as ck
+    word = CATEGORY_WORDS.get((job or {}).get("category") or "") or ck.WORDS.get(kind, kind)
+    effort = (job or {}).get("effort")
+    return f"{word} · effort {effort}" if effort else word
 
 
 # Auto-fix job statuses (watcher/autofix.py) shown in the PR's submenu; a finished fix
@@ -941,27 +1015,40 @@ def done_block(e: dict, nick: dict[str, str], org: str = "avetta") -> None:
         emit(f"--Re-approved: {_who(j.get('actor') or '', nick)} did what you asked · "
              f"{when(j.get('reapproved_at') or j.get('finished_at'))}",
              href=j.get("posted_url") or url)
+    for j in e.get("would") or []:
+        emit(f"--Would have re-approved: {truncate(sanitize(j.get('summary') or 'every comment of yours is done as asked'), 100)}",
+             color="#888888", tooltip=sanitize(j.get("would_post") or ""))
+        if j.get("report"):
+            _read_item("--Read Claude's follow-up", j["report"])
+    for a in e.get("acks") or []:
+        where = Path(a.get("path") or "").name or "PR comment"
+        verb = "Cleared" if a.get("resolved_at") else "Would have cleared"
+        tail = " and resolved the thread" if a.get("resolved_at") else (
+            " and resolved the thread" if a.get("thread_id") else "")
+        emit(f"--{verb}: {_who(a.get('author') or '', nick)} · {where} — "
+             f"“{truncate(sanitize(a.get('body') or ''), 60)}”{tail}",
+             href=a.get("url") or url)
     emit("-----")
     _claude_item("--Open in Claude", _status_prompt(f"Let's look at my PR {url}.", url))
-    emit("--Open on GitHub", href=url)
     ids = [f"a:{j['id']}" for j in e.get("fixes") or []]
-    ids += [f"f:{j['id']}" for j in e.get("reapprovals") or []]
+    ids += [f"f:{j['id']}" for j in (e.get("reapprovals") or []) + (e.get("would") or [])]
+    ids += [f"k:{a['key']}" for a in e.get("acks") or [] if a.get("key")]
     _dismiss_line(priority.ticket(e.get("title") or "", url), bash=str(LAUNCHER),
                   param1="--dismiss-done", param2=",".join(ids))
 
 
 def done_rows(entries: list[dict], nick: dict[str, str]) -> None:
-    """Done for you: what pr-digest did on its own today, newest first."""
-    emit(priority.SECTION_NAMES[priority.DONE_SECTION], color="#888888")
+    """Done for you (✅ rows, under Notifications): what pr-digest did on its own
+    today, newest first."""
     org = _org()
     for e in entries:
         done_block(e, nick, org)
 
 
 def fyi_rows(items: list[dict]) -> None:
-    """FYI: ⚪ things to know that ask nothing of you (watcher/fyi.py), oldest first.
-    Each row opens its PR; it's gone the next time the menu opens."""
-    emit("FYI", color="#888888")
+    """FYI (⚪ rows, under Notifications): things to know that ask nothing of you
+    (watcher/fyi.py), oldest first. Each row opens its PR; it's gone the next time
+    the menu opens."""
     for it in items:
         pr = it.get("pr") or {}
         if not pr.get("url"):
@@ -982,8 +1069,9 @@ def fyi_items() -> list[dict]:
 
 
 def dismiss_done(spec: str) -> None:
-    """Take Done for you rows away: `spec` is a:<id> for auto-fixes and f:<id> for
-    re-approvals, comma-separated."""
+    """Take Done for you rows away: `spec` is a:<id> for auto-fixes, f:<id> for
+    re-approvals (done or would-have) and k:<reply url> for acknowledgements,
+    comma-separated."""
     try:
         from watcher import autofix, followup
     except Exception:  # noqa: BLE001 — the menu must keep working without the watcher
@@ -991,24 +1079,26 @@ def dismiss_done(spec: str) -> None:
     for item in filter(None, spec.split(",")):
         kind, _, jid = item.partition(":")
         try:
-            (autofix.dismiss_done if kind == "a" else followup.dismiss_done)(jid)
+            {"a": autofix.dismiss_done, "k": followup.dismiss_ack}.get(
+                kind, followup.dismiss_done)(jid)
         except (OSError, ValueError, KeyError):
             continue
 
 
-def mine_rows(entries: list[dict], nick: dict[str, str], required: int) -> None:
-    """Your PRs, each sub-header (priority.MINE_GROUPS) once above its rows. `entries`
-    come sorted by sub-header (build_sections)."""
-    group = None
-    for e in entries:
-        if e.get("group") != group:
-            group = e.get("group")
-            if group in priority.MINE_GROUPS:
-                subhead(priority.MINE_GROUPS[group])
-        if e.get("kind") == "group":
-            group_block(e, lambda kid: mine_block(kid, nick, required))
-        else:
-            mine_block(e, nick, required)
+def entry_block(e: dict, nick: dict[str, str], required: int) -> None:
+    """One menu row and its submenu, drawn by what it is: a Jira group (each child
+    drawn the same way), your PR, a follow-up, a review you owe, or a PR with nothing
+    for you."""
+    if e.get("kind") == "group":
+        group_block(e, lambda kid: entry_block(kid, nick, required))
+    elif e.get("section") == priority.MINE:
+        mine_block(e, nick, required)
+    elif e.get("section") == priority.FOLLOWUP:
+        followup_block(e, nick)
+    elif e.get("section") == priority.OWED:
+        owed_block(e, nick)
+    else:
+        other_block(e, nick)
 
 
 def group_block(e: dict, child) -> None:
@@ -1074,14 +1164,26 @@ def _claude_item(text: str, prompt: str) -> None:
          terminal="false")
 
 
-def _read_item(text: str, md_path: str) -> None:
-    """Open a draft or report as a rendered page in the browser (review/view_draft.py)."""
+def _read_item(text: str, md_path: str, approve: dict | None = None) -> None:
+    """Open a draft or report as a rendered page in the browser (review/view_draft.py).
+    `approve` (watcher/approval.py status, when ready) puts its Approve button on the
+    page: the bar itself never posts."""
+    extra = {}
+    if approve and approve.get("ready"):
+        extra = {"param3": "--approve", "param4": approve["pr_id"], "param5": approve["head"],
+                 "param6": approve["verb"], "param7": approve["repo"]}
     emit(text, bash=str(REPO_DIR / ".venv" / "bin" / "python"),
-         param1=str(REPO_DIR / "review" / "view_draft.py"), param2=md_path, terminal="false")
+         param1=str(REPO_DIR / "review" / "view_draft.py"), param2=md_path, terminal="false",
+         **extra)
 
 
 def _dismiss_line(label: str, **action: str) -> None:
-    """The ⌥ alternate of the row just emitted: hold Option and the row becomes this."""
+    """Dismiss for the row just emitted, twice over: a "Dismiss" item closing its
+    submenu, and its ⌥ alternate (hold Option and the row becomes "✕ Dismiss · …").
+    Called after the row's other submenu items, since SwiftBar hangs `--` lines on the
+    top-level item just above them and the alternate must directly follow the row's."""
+    emit("-----")
+    emit("--Dismiss", terminal="false", refresh="true", sfimage="xmark.circle", **action)
     emit(f"✕ Dismiss · {label}", alternate="true", terminal="false", refresh="true",
          sfimage="xmark.circle", **action)
 
@@ -1089,6 +1191,12 @@ def _dismiss_line(label: str, **action: str) -> None:
 def _response_text(job: dict, nick: dict[str, str]) -> str:
     """'Blocking · Types.elm:42 · Mykal replied: "Moved the check…" · addressed'."""
     from triage import comment_kind as ck
+    if job.get("trigger") == "settle":
+        state = {"queued": "Claude is checking…", "running": "Claude is checking…",
+                 "failed": "check failed"}.get(job["status"], "")
+        needs = "; ".join(job.get("needs") or [])
+        return (f"Your comments · {_who(job.get('actor') or '', nick)} answered · "
+                + (state or f"Claude: {needs or job.get('summary') or 'checked'}"))
     where = (f"{Path(job.get('path') or '').name}" + (f":{job['line']}" if job.get("line") else "")
              if job.get("path") else "thread")
     actor = _who(job.get("actor") or "", nick)
@@ -1117,55 +1225,19 @@ def _response_text(job: dict, nick: dict[str, str]) -> str:
     return f"{ck.WORDS.get(kind, kind)} · {where} · {what} · {state}"
 
 
-def _response_detail(job: dict) -> None:
-    """Third-level submenu of one response: your comment, Claude's drafted reply, and
-    the per-reply actions. "Post this reply" posts exactly the reply file's text (the
-    click is your approval); "Edit first" opens it, and posting then uses whatever
-    the file holds."""
-    emit("----Open on GitHub" if job.get("trigger") == "change_request"
-         else "----Open the thread on GitHub", href=job["url"])
-    if job.get("trigger") in ("mention", "answer"):
-        emit(f"----Their comment: {truncate(sanitize(job.get('body') or ''), 80)}",
-             color="#888888", tooltip=sanitize(job.get("body") or ""))
-    if job.get("trigger") == "answer" and job["status"] == "ready" and job.get("note"):
-        emit(f"----Claude: {truncate(sanitize(job['note']), 100)}", color="#888888",
-             tooltip=sanitize(job["note"]))
-    else:
-        mine = "Your change request" if job.get("trigger") == "change_request" else "Your comment"
-        emit(f"----{mine}: {truncate(sanitize(job.get('my_comment') or ''), 80)}",
-             color="#888888", tooltip=sanitize(job.get("my_comment") or ""))
-    if job["status"] == "failed":
-        emit(f"----{sanitize(job.get('error') or 'unknown error')}", color="#888888")
-    if job["status"] == "ready":
-        reply_file = Path(job["reply_file"])
-        reply = reply_file.read_text() if reply_file.exists() else ""
-        emit("----Drafted reply:", color="#888888")
-        for line in reply.strip().splitlines():
-            if line.strip():
-                emit(f"----{truncate(sanitize(line), 90)}", tooltip=sanitize(line))
-        emit("----Post this reply", bash=str(WATCHER), param1="post", param2=job["id"],
-             terminal="false", refresh="true")
-        emit("----Edit first", bash="/usr/bin/open", param1="-t", param2=job["reply_file"],
-             terminal="false")
-        _read_item("----Read Claude's draft" if job.get("trigger") == "answer"
-                   else "----Read Claude's follow-up", job["report"])
-    emit("----Dismiss this one", bash=str(WATCHER), param1="dismiss", param2=job["id"],
-         terminal="false", refresh="true")
-
-
 # Reasons that mean re-approval was never in play, so the menu doesn't mention them.
 _NOT_IN_PLAY = ("auto re-approval is off", "your latest decision on the PR isn't an approval",
                 "you already approved the current head")
 
 
 def reapproval_hold(jobs: list[dict]) -> str:
-    """'Not re-approving: <why>' from the latest checked job, when you approved the PR,
+    """'Didn't re-approve automatically: <why>' from the latest checked job, when you approved the PR,
     automatic re-approval is on, and something holds it; '' otherwise."""
     checked = [j for j in jobs if j.get("status") == "ready" and j.get("reapproval")]
     if not checked:
         return ""
     why = max(checked, key=lambda j: j.get("finished_at") or 0)["reapproval"]
-    return "" if why in _NOT_IN_PLAY else f"Not re-approving: {why}"
+    return "" if why in _NOT_IN_PLAY else f"Didn't re-approve automatically: {why}"
 
 
 def approval_text(ok: dict) -> str:
@@ -1176,11 +1248,12 @@ def approval_text(ok: dict) -> str:
 
 def followup_block(e: dict, nick: dict[str, str]) -> None:
     """Others' PR you reviewed, where someone responded: every response in one place,
-    each with its own submenu, then the PR's actions. When Claude found everything your
-    review asked for addressed (the entry's `approval`, watcher/approval.py), the
-    actions lead with "Approve", which posts `approval_text` (the click is your
-    approval), and the row's why says so; otherwise a grey line says what holds an
-    approval back."""
+    each linked to its thread, then the PR's actions. Nothing here posts: a drafted
+    reply goes out from its page (review/view_draft.py "Send reply"), and when Claude
+    found everything your review asked for addressed (the entry's `approval`,
+    watcher/approval.py), the same page carries "Approve" or "Re-approve", which posts
+    `approval_text` (the click is your approval). Otherwise a grey line says what holds
+    an approval back."""
     url = e["url"]
     st = e.get("st") or {}
     jobs = e.get("jobs") or []
@@ -1198,98 +1271,96 @@ def followup_block(e: dict, nick: dict[str, str]) -> None:
              if any(j.get("trigger") == "mention" for j in jobs)
              else f"--Responses ({len(jobs)})", color="#888888")
         for job in jobs:
-            emit(f"--{truncate(sanitize(_response_text(job, nick)), 110)}")
-            _response_detail(job)
-        ready = [j for j in jobs if j["status"] == "ready"]
-        if ready and len(ready) == len(jobs):
-            emit("--Claude drafted a reply to " + ("it" if len(jobs) == 1 else "each"),
-                 color="#888888")
+            emit(f"--{truncate(sanitize(_response_text(job, nick)), 110)}",
+                 href=job.get("url") or url, tooltip=sanitize(job.get("error") or ""))
+        replies = [j for j in jobs if j["status"] == "ready" and j.get("reply_file")]
+        if replies:
+            one = len(replies) == 1
+            emit(f"--Claude drafted {'a reply' if one else f'{len(replies)} replies'}: send "
+                 f"{'it' if one else 'each'} from Read Claude's follow-up", color="#888888")
         held = reapproval_hold(jobs)
         if held:
             emit(f"--{truncate(sanitize(held), 110)}", color="#888888")
     emit("-----")
-    if ok.get("ready"):
-        text = approval_text(ok)
-        emit("--Re-approve" if ok["verb"] == "reapprove" else "--Approve", bash=str(WATCHER),
-             param1="approve", param2=ok["pr_id"], param3=ok["head"], terminal="false",
-             refresh="true", sfimage="checkmark.seal", tooltip=text)
-        emit(f"--Posts: {truncate(text, 100)}", color="#888888", tooltip=text)
     ready = [j for j in jobs if j["status"] == "ready"]
+    verb = "re-approve" if ok.get("verb") == "reapprove" else "approve"
+    if ok.get("ready") and ready:
+        emit(f"--Ready to {verb}: the button is on Claude's follow-up", color="#888888",
+             tooltip=approval_text(ok))
     if len(ready) == 1:
-        _read_item("--Read Claude's follow-up", ready[0]["report"])
+        _read_item("--Read Claude's follow-up", ready[0]["report"], ok)
     elif ready:
         emit("--Read Claude's follow-up")
         for j in ready:
             where = Path(j.get("path") or "").name + (f":{j['line']}" if j.get("line") else "")
             if j.get("trigger") == "change_request":
                 where = "your change request"
-            _read_item(f"----{where or 'thread'}", j["report"])
-    if ready:
-        emit("--Post the drafted replies", bash=str(WATCHER), param1="post",
-             param2=",".join(j["id"] for j in ready), terminal="false", refresh="true")
+            _read_item(f"----{where or 'thread'}", j["report"], ok)
     head = st.get("head_sha") or ((jobs[0].get("pr") or {}).get("head") if jobs else "") or ""
-    _draft_actions(_key(url), head, url)
-    emit("--Open on GitHub", href=url)
+    if ready:
+        # The follow-up page is what to read; its Discuss with Claude covers the session.
+        # The review draft's Read / Re-run would only repeat the review already given.
+        emit("--Open in Claude", bash=str(REVIEW_MENU), param1="--open-claude",
+             param2=_key(url), param3=head, terminal="false")
+    else:
+        _draft_actions(_key(url), head, url)
     _dismiss(e, jobs)
 
 
 def other_block(e: dict, nick: dict[str, str], depth: int = 0) -> None:
     """A row with nothing for you to do; the submenu says why. `depth` 1 nests it in
     the Nothing needed submenu. A PR from the review triage (a parked review, one
-    already well approved, …) keeps the review draft's actions, so a review can still
-    be started from it."""
+    already well approved, …) keeps Read draft and Open in Claude; only a parked review,
+    which is still owed, also offers a review run. A PR you approved offers no draft at all: the auto-drafter stops updating its
+    draft once you approve, so the draft could only be out of date, and Open in Claude
+    starts from the PR itself."""
     url = e["url"]
     top, sub = "--" * depth, "--" * (depth + 1)
     st = e.get("st") or {}
     emit(top + row_text(e), href=url)
     _pr_header(e, nick, sub)
     emit(sub + "---")
-    if st.get("pr_url") and st.get("head_sha"):
-        _draft_actions(_key(url), st["head_sha"], url, sub)
-    emit(f"{sub}Open on GitHub", href=url)
+    if st.get("bucket") == "done":
+        _claude_item(f"{sub}Open in Claude", _status_prompt(f"Let's look at the PR {url}.", url))
+    elif st.get("pr_url") and st.get("head_sha"):
+        # A parked review is still owed (on hold until CI passes, say); the rest need
+        # nothing from you.
+        _draft_actions(_key(url), st["head_sha"], url, sub,
+                       offer_review=st.get("tier") == PARKED_TIER)
 
 
-def others_rows(sections: dict, nick: dict[str, str]) -> None:
-    """Other PRs: Needs you (follow-ups and reviews you owe), Waiting on others, then
-    everything else collapsed into Nothing needed (N)."""
-    emit(priority.OTHERS_NAME, color="#888888")
-    groups = priority.MINE_GROUPS
-    def one(e: dict) -> None:
-        if e.get("section") == priority.FOLLOWUP:
-            followup_block(e, nick)
-        elif e.get("section") == priority.OWED:
-            owed_block(e, nick)
-        else:
-            other_block(e, nick)
+def action_rows(sections: dict, nick: dict[str, str], required: int = 2) -> None:
+    """Requires action: every row with an action dot (priority.requires_action), your
+    PRs first, then others' PRs (follow-ups and reviews you owe)."""
+    emit(priority.ACTION_NAME, color="#888888")
+    mine, others = sections["action_mine"], sections["action_others"]
+    for name, rows in ((priority.SECTION_NAMES[priority.MINE], mine),
+                       (priority.OTHERS_NAME, others)):
+        if rows:
+            subhead(name)
+            for e in rows:
+                entry_block(e, nick, required)
+    if not mine and not others:
+        emit("Nothing needs you right now", color="#6b6b70")
 
-    def row(e: dict) -> None:
-        if e.get("kind") == "group":
-            group_block(e, one)
-        else:
-            one(e)
 
-    needs = sections.get("others_needs_view", sections["others_needs"])
-    waiting = sections.get("others_waiting_view", sections["others_waiting"])
-    if needs:
-        subhead(groups[priority.NEEDS])
-        for e in needs:
-            row(e)
-    if waiting:
-        subhead(groups[priority.WAITING])
-        for e in waiting:
-            row(e)
-    if not needs and not waiting:
-        emit("Nothing waiting on you", color="#6b6b70")
-    if sections.get("done"):
-        print("---")
-        done_rows(sections["done"], nick)
-    if sections.get("fyi"):
-        print("---")
-        fyi_rows(sections["fyi"])
+def note_rows(sections: dict, nick: dict[str, str], required: int = 2) -> None:
+    """Notifications: everything without an action dot, as one flat list in
+    priority.NOTE_ORDER (your PRs and others' together), then FYIs (⚪), Done for you
+    (✅), and two collapsed submenus: your GitHub drafts and Nothing needed (N)."""
+    emit(priority.NOTES_NAME, color="#888888")
+    for e in sections["notes"]:
+        entry_block(e, nick, required)
+    fyi_rows(sections.get("fyi") or [])
+    done_rows(sections.get("done") or [], nick)
+    if sections["mine_drafts"]:
+        mine_drafts_block(sections["mine_drafts"])
     if sections["nothing"]:
         emit(f"{priority.NOTHING_NAME} ({len(sections['nothing'])})", color="#888888")
         for e in sections["nothing"]:
             other_block(e, nick, depth=1)
+    if not any(sections.get(k) for k in ("notes", "fyi", "done", "mine_drafts", "nothing")):
+        emit("Nothing new", color="#6b6b70")
 
 
 def render_menu(sections: dict, *, spinner: bool, error: str | None,
@@ -1319,21 +1390,34 @@ def render_menu(sections: dict, *, spinner: bool, error: str | None,
     else:
         emit(priority.LEGEND + " · hold ⌥ to dismiss", color="#888888", size="12")
         print("---")
-        emit(priority.SECTION_NAMES[priority.MINE], color="#888888")
-        mine_rows(sections.get("mine_view", sections["mine"]), nick, required)
-        if sections["mine_drafts"]:
-            mine_drafts_block(sections["mine_drafts"])
-        if not sections["mine"] and not sections["mine_drafts"]:
-            emit("No open PRs", color="#6b6b70")
-
+        action_rows(sections, nick, required)
         print("---")
-        others_rows(sections, nick)
+        note_rows(sections, nick, required)
 
     # --- footer actions ---
     print("---")
     emit("Refresh now", bash=str(LAUNCHER), param1="--fetch", terminal="false",
          sfimage="arrow.clockwise")
     emit(f"Updated {cache_label()} · {watcher_label()}", color="#888888")
+    shadow_line()
+
+
+def shadow_line() -> None:
+    """While the automatic actions run in shadow, one grey footer line with the shadow
+    ledger's tally (watcher/shadow.py); clicking it opens the report."""
+    try:
+        from watcher import shadow
+        entries = shadow.ledger()
+        if not entries:
+            return
+        out = [e["outcome"] for e in entries if e["event"] == shadow.RESOLVED]
+        same = sum(1 for o in out if o in (shadow.MATCH, shadow.AGREED))
+        differ = sum(1 for o in out if o in (shadow.MISMATCH, shadow.PARTIAL, shadow.MISSED))
+        waiting = len(shadow.load_open())
+        _read_item(f"Shadow log: {same} same as you · {differ} different · {waiting} waiting",
+                   str(shadow.write_report()))
+    except Exception:  # noqa: BLE001 — the menu must render without it
+        pass
 
 
 def _people(fetch: bool = False):
@@ -1585,7 +1669,7 @@ def main() -> int:
                               required, nick, prio=_priority_settings(),
                               autofix_jobs=_autofix_jobs(),
                               drafts=_draft_states(cache) if have_data else None,
-                              approval_needs=_approval_needs())
+                              approval_needs=_approval_needs(), settle=_settle())
     sections["fyi"] = fyi_items()
     render_menu(sections, spinner=fetching, error=cache.get("error"),
                 have_data=have_data, nick=nick, required=required)

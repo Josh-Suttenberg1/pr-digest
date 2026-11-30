@@ -13,4 +13,6 @@
 # Self-locating: REPO is the parent of this script's directory, so the repo
 # can live anywhere — no hardcoded paths.
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
+# SwiftBar and launchd can start this with a PATH that lacks Homebrew, where gh lives.
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 exec "$REPO/.venv/bin/python" "$REPO/swiftbar_plugin.py" "$@"

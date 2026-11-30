@@ -25,21 +25,57 @@ code and drafts the reply with a `stance`: answer (a question, answered from the
 code), agree (a change worth making, said as a plan, never as done), push_back (with
 the reason from the code), or needs_you (it needs your call; `note` says what). A
 comment an auto-fix is working on gets no answer job. It clears once the comment is no
-longer waiting on you (`stale_answers`).
+longer waiting on you (`stale_answers`). The menu never posts its reply. The reply goes
+out from its draft page's Send reply (review/view_draft.py), except an "agree" reply,
+which would promise a change nobody has made (`unsendable`): that one goes out from a
+Claude session together with the change.
 
   queued  -> running (detached `python -m watcher followup-run <job>`) -> ready | failed
-  ready   -> posted (you clicked "Post this reply") | dismissed
+  ready   -> posted (you clicked Send reply on its draft page) | dismissed
   queued, ready or failed -> cleared, when you answer the thread yourself: you reply
           in it, resolve it, or submit a new review (`cleared_jobs`, run each tick);
           for a change-request job, when you submit a new review, leave a top-level
           comment, your change request is dismissed, or a newer response replaces it;
           or when the PR merges or closes (`cancel_for_pr`, `orphaned_prs`)
 
+A settle check (`trigger` "settle", `run_settle`) looks at the whole PR instead of one
+comment: every ask of yours (unresolved threads with your comment, and your top-level
+comments and review bodies), how the author answered each (`response`: done,
+agreed_pending, deferred, pushback, question, partial, different, ack, none), and what
+else their commits since your approval changed (watcher/settle.py check). One starts when
+the author answers your top-level comments (an "asks" event, watcher/events.py), and when
+your review is re-requested on a PR you approved on an older commit, or the repo wants
+the latest push approved (watcher/__main__.py settle_checks). One check per PR head; a
+newer one clears the older (`enqueue_settle`), as does the PR moving past its commit or
+your own review (`cleared_jobs`). It re-approves only when every ask needs nothing more,
+nothing changed that you didn't ask for, and the rails in `reapproval_blockers` hold
+(settle.route_approval). What it does then depends on `[watcher] auto_settle`
+(`settle_mode`):
+
+  shadow  (the default) posts nothing; the job records `would` "re-approve" and the
+          exact text it would post (`would_post`), and the menu shows it under Done for
+          you as "Would have re-approved"
+  on      posts the re-approval (`reapprove`, reapproval_body citing the fixing
+          commits), when `[watcher] auto_reapprove` is also on
+  off     no settle checks, no asks events, no quiet rows: responses come to you as
+          they did before
+
+`needs` lists what in the check needs your judgment (pushback, a question, a partial or
+different fix, a deferral, or a change you haven't seen); with none, the PR's row has no
+dot and no popup (triage/priority.py quiet_job, settled_by_check). A check held only by
+another reviewer's change request or blocking comment is re-routed from its saved
+verdicts each tick, with no new Claude run (`recheck_settles`).
+
+Thread and change-request follow-ups also carry `response`, and, unless auto_settle is
+off, `needs_you` (`response_needs_you`): one that needs nothing doesn't color the row.
+
 A finished run doesn't pop up a notification: the watcher already sent the PR's one
 notification when the response arrived, and the menu row updates with the verdict.
 
 The run collects only the commits since your comment, asks claude (models.followup)
-for a verdict and a drafted reply, and writes the report itself. claude gets read-only
+for a verdict and a drafted reply, and writes the report itself. A response that did
+exactly what you asked (verdict addressed, mechanical) gets no reply: the job has no
+`reply_file`, and approving is the answer. claude gets read-only
 tools scoped to the repo clone and cannot post: posting happens only in post(), which
 the menu bar calls when you click, and which posts exactly the reply file's text.
 """
@@ -47,6 +83,7 @@ the menu bar calls when you click, and which posts exactly the reply file's text
 from __future__ import annotations
 
 import hashlib
+from contextlib import contextmanager
 import json
 import os
 import re
@@ -64,13 +101,33 @@ from watcher import render  # noqa: E402
 from watcher.state import JOBS_DIR  # noqa: E402
 
 FOOTER = "Drafted with Claude 🤖"
+# How the author answered one of your comments (the follow-up's `response`, and
+# watcher/settle.py's per-ask verdict).
+RESPONSES = ("done", "agreed_pending", "deferred", "pushback", "question", "partial",
+             "different", "ack", "none")
+# Responses that leave you something to judge now; the rest need nothing (done, ack) or
+# wait on the author (agreed_pending, none).
+NEEDS_YOU = ("pushback", "question", "partial", "different", "deferred")
+SETTLE_MODES = ("shadow", "on", "off")
+
+
+def settle_mode(cfg: dict) -> str:
+    """`[watcher] auto_settle`: "shadow" (the default, and what anything unrecognized
+    reads as) decides everything and posts nothing, "on" also posts re-approvals and
+    resolves acknowledged threads, "off" leaves responses to you as they come."""
+    value = str((cfg.get("watcher") or {}).get("auto_settle", "shadow")).strip().lower()
+    return value if value in SETTLE_MODES else "shadow"
+
+
+def response_needs_you(response: str) -> bool:
+    return response in NEEDS_YOU
 DIFF_LIMIT = 60_000
 VERDICTS = ("addressed", "partly", "not_addressed")
 
 CR_PROMPT = """@{me} requested changes on a coworker's pull request. Since then, {trigger_text}.
 Decide whether the author has addressed the change request, and draft @{me}'s reply.
 
-PR: avetta/{repo}#{number} — {title}
+PR: {org}/{repo}#{number} — {title}
 PR author: @{author}
 @{me}'s change request ({comment_url}):
 ---
@@ -96,16 +153,28 @@ these commits. Judge only against what @{me}'s change request asked for. Don't r
 anything else. When the author answered in words instead of code, judge whether their
 answer settles what was asked.
 
-Reply rules: address the PR author by handle, plain English, at most 3 sentences. Cite the
-commit (short sha) that fixed it. If it's not addressed, say concretely what is still missing.
-No bare acceptance-criteria labels. Don't add a signature.
+Reply rules: leave "reply" empty ("") when the author did what was asked. A reply that only
+says it's fixed, thanks the author, or calls it good is noise: the approval is the answer.
+Write a reply only when it has something the author needs: what is still missing (say it
+concretely), a question they asked, or a word on a fix that went a different way than
+asked. Then address the PR author by handle, plain English, at most 3 sentences. No bare
+acceptance-criteria labels. Don't add a signature.
 
 "mechanical" is true only when the commits do exactly what @{me}'s change request asked,
 as it was asked: no pushback, no different approach, nothing asked left open.
 
+"response" is how the author answered, one of: "done" (the commits do it, replied to or
+not), "agreed_pending" (they agreed, but no commit does it yet), "deferred" (moved to a
+follow-up ticket), "pushback" (declined or argued), "question" (they asked something
+back), "partial" (part of it is done), "different" (the code change differs from what was
+asked), "ack" (only thanks or agreement, nothing asked still open), "none" (nothing that
+answers it yet). Judge the code change, not the timing: a change made sooner than asked,
+as described, is "done".
+
 Output ONLY a JSON object, no prose, no code fences:
 {{"verdict": "addressed" | "partly" | "not_addressed",
   "mechanical": true | false,
+  "response": "done" | "agreed_pending" | "deferred" | "pushback" | "question" | "partial" | "different" | "ack" | "none",
   "evidence": [{{"file": "...", "line": 0, "sha": "<full or short sha of the fixing commit>", "note": "..."}}],
   "reply": "..."}}
 """
@@ -114,7 +183,7 @@ Output ONLY a JSON object, no prose, no code fences:
 PROMPT = """@{me} left a review comment on a coworker's pull request. Since then, {trigger_text}.
 Decide whether the commits since that comment address it, and draft @{me}'s reply.
 
-PR: avetta/{repo}#{number} — {title}
+PR: {org}/{repo}#{number} — {title}
 PR author: @{author}
 File: {path}{line_suffix}
 @{me}'s comment ({comment_url}):
@@ -139,17 +208,29 @@ Files changed over that range:
 The clone is at {clone}. You may read more with `git -C {clone} show|log|diff` at
 these commits. Judge only against what @{me}'s comment asked for. Don't review anything else.
 
-Reply rules: address the PR author by handle, plain English, at most 3 sentences. Cite the
-commit (short sha) that fixed it. If it's not addressed, say concretely what is still missing.
+Reply rules: leave "reply" empty ("") when the author did what was asked. A reply that only
+says it's fixed, thanks the author, or calls it good is noise: the approval is the answer.
+Write a reply only when it has something the author needs: what is still missing (say it
+concretely), a question they asked in the thread, or a word on a fix that went a different
+way than asked. Then address the PR author by handle, plain English, at most 3 sentences.
 No bare acceptance-criteria labels. Don't add a signature.
 
 "mechanical" is true only when the commits do exactly what @{me}'s comment asked, as it was
 asked: no pushback, no different approach, nothing asked left open. Explaining a separate
 question from someone else in the thread doesn't make it false.
 
+"response" is how the author answered, one of: "done" (the commits do it, replied to or
+not), "agreed_pending" (they agreed, but no commit does it yet), "deferred" (moved to a
+follow-up ticket), "pushback" (declined or argued), "question" (they asked something
+back), "partial" (part of it is done), "different" (the code change differs from what was
+asked), "ack" (only thanks or agreement, nothing asked still open), "none" (nothing that
+answers it yet). Judge the code change, not the timing: a change made sooner than asked,
+as described, is "done".
+
 Output ONLY a JSON object, no prose, no code fences:
 {{"verdict": "addressed" | "partly" | "not_addressed",
   "mechanical": true | false,
+  "response": "done" | "agreed_pending" | "deferred" | "pushback" | "question" | "partial" | "different" | "ack" | "none",
   "evidence": [{{"file": "...", "line": 0, "sha": "<full or short sha of the fixing commit>", "note": "..."}}],
   "reply": "..."}}
 """
@@ -157,7 +238,7 @@ Output ONLY a JSON object, no prose, no code fences:
 
 MENTION_PROMPT = """@{actor} mentioned @{me} on a pull request. Draft @{me}'s answer.
 
-PR: avetta/{repo}#{number} — {title}
+PR: {org}/{repo}#{number} — {title}
 PR author: @{author}
 Where: {where}
 Their comment ({url}):
@@ -179,7 +260,7 @@ Output ONLY a JSON object, no prose, no code fences:
 
 ANSWER_PROMPT = """@{actor} left a {kind} on @{me}'s own pull request. Draft @{me}'s reply.
 
-PR: avetta/{repo}#{number} — {title}
+PR: {org}/{repo}#{number} — {title}
 Where: {where}
 Their comment ({url}):
 ---
@@ -200,17 +281,40 @@ Reply rules: address @{actor} by handle, plain English, at most 4 sentences. Gro
 claim in the code or the PR and never invent facts. No bare acceptance-criteria labels.
 Don't add a signature.
 
+Also rate the comment for @{me}'s glance at the menu:
+- "category": what kind of point it is: "bug" (wrong behavior), "design" (structure or
+  approach), "convention" (a repo or team standard), "readability", "test_gap",
+  "question", or "nit".
+- "effort": how much of @{me} it needs, 1 to 5. 1 = a mechanical change anyone could
+  make unattended; 2 = small, needs a glance; 3 = needs judgment in the code; 4 = a design
+  or multi-file change; 5 = needs @{me}'s own decision or a conversation.
+
 Output ONLY a JSON object, no prose, no code fences:
 {{"stance": "answer" | "agree" | "push_back" | "needs_you",
+  "category": "bug" | "design" | "convention" | "readability" | "test_gap" | "question" | "nit",
+  "effort": 1,
   "summary": "<one line: what they asked or told @{me}>",
   "note": "<one line for @{me}: why this stance, or what to decide>",
   "reply": "..."}}
 """
 
+ANSWER_CATEGORIES = ("bug", "design", "convention", "readability", "test_gap", "question", "nit")
+
 STANCES = ("answer", "agree", "push_back", "needs_you")
 # What each stance means, in the menu and on the page of drafted replies.
 STANCE_WORDS = {"answer": "answers it", "agree": "agrees to change it",
                 "push_back": "pushes back", "needs_you": "needs your call"}
+
+
+def org_of(pr: dict | None = None) -> str:
+    """The PR's GitHub owner: from its url, else the configured org."""
+    m = re.match(r"https://github\.com/([^/]+)/", (pr or {}).get("url") or "")
+    if m:
+        return m.group(1)
+    try:
+        return settings.load().get("org") or "avetta"
+    except Exception:  # noqa: BLE001
+        return "avetta"
 
 
 def job_id(thread_id: str, arm_id: int) -> str:
@@ -385,6 +489,47 @@ def enqueue_change_request(event: dict) -> str | None:
     return jid
 
 
+def settle_job_id(pr_id: str, head: str, key: str = "") -> str:
+    """A settle check's id: one per PR head and response key ("" for a check that a
+    re-request started)."""
+    return hashlib.sha1(f"settle:{pr_id}:{head}:{key}".encode()).hexdigest()[:12]
+
+
+def settle_job(pr: dict, head: str, now: str, event: dict | None = None) -> dict:
+    """A queued settle check of the PR at `head` (watcher/settle.py check): every ask
+    of yours, how the author answered, what else changed, and whether to re-approve.
+    `event` is the "asks" event that started it; None when a re-request (or a repo that
+    wants the latest push approved) did."""
+    e = event or {}
+    return {"id": settle_job_id(pr["id"], head, e.get("response_key") or ""),
+            "status": "queued", "trigger": "settle", "created_at": now,
+            "actor": pr.get("author") or "", "head": head, "pr": pr,
+            "triggers": e.get("triggers") or ["rerequest"],
+            "response_key": e.get("response_key") or "",
+            "arm_commit": e.get("arm_commit") or "", "responses": e.get("responses") or [],
+            "url": e.get("url") or pr.get("url"), "first_line": e.get("first_line") or "",
+            "blocking": bool(e.get("blocking")), "thread_id": None, "root_id": None,
+            "my_comment": ""}
+
+
+def enqueue_settle(job: dict, jobs: list[dict] | None = None) -> str | None:
+    """Queue a settle check; None when it already exists, or when it's a re-request's
+    check and the PR's head already has one. Older checks on the PR are cleared: the
+    newest one covers everything since."""
+    if job_path(job["id"]).exists():
+        return None
+    jobs = all_jobs() if jobs is None else jobs
+    same = [j for j in jobs if j.get("trigger") == "settle"
+            and (j.get("pr") or {}).get("id") == job["pr"]["id"]]
+    if not job["response_key"] and any(j.get("head") == job["head"] for j in same):
+        return None
+    for j in same:
+        if j.get("status") in CLEARABLE:
+            clear(j["id"], "a newer check replaced it")
+    save_job(job)
+    return job["id"]
+
+
 CLEARABLE = ("queued", "ready", "failed")
 
 
@@ -445,6 +590,10 @@ def cleared_jobs(pr: dict, jobs: list[dict], me: str) -> list[tuple[str, str]]:
             why = _cr_cleared(job, pr, jobs, me, reviewed)
             if why:
                 out.append((job["id"], why))
+            continue
+        if job.get("trigger") == "settle":
+            if reviewed or job.get("head") != pr.get("head"):
+                out.append((job["id"], reviewed or "the PR moved past the checked commit"))
             continue
         t = threads.get(job.get("thread_id"))
         if job.get("trigger") == "mention":
@@ -512,11 +661,15 @@ def start_queued(cfg: dict) -> tuple[int, bool]:
         return 0, True
     started = 0
     for job in queued:
+        # Its stderr (git and Python errors) goes to a log beside the job, which a
+        # failed job's `error` can point at; stdout stays quiet.
+        err = open(JOBS_DIR / f"{job['id']}.stderr.log", "w")
         proc = subprocess.Popen(
             [sys.executable, "-m", "watcher", "followup-run", job["id"]],
             cwd=settings.REPO_DIR, start_new_session=True, env=_env(),
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err,
         )
+        err.close()
         job.update(status="running", pid=proc.pid, started_at=int(time.time()))
         save_job(job)
         started += 1
@@ -531,19 +684,58 @@ def _git(clone: Path, *args: str, check: bool = False) -> subprocess.CompletedPr
                           timeout=300, check=check)
 
 
+def _fetch(clone: Path, ref: str) -> subprocess.CompletedProcess:
+    """`git fetch` of one ref into the clone, holding the clone's fetch lock: two jobs on
+    the same repo (follow-ups often start in the same second) otherwise fetch at once and
+    one can come back without the commit it needed."""
+    import fcntl
+    lock = clone / ".git" / "pr-digest-fetch.lock"
+    try:
+        f = open(lock, "a")
+    except OSError:   # no .git folder (no clone): let git report it
+        return _git(clone, "fetch", "-q", "--no-write-fetch-head", "origin", ref)
+    with f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        return _git(clone, "fetch", "-q", "--no-write-fetch-head", "origin", ref)
+
+
+def _has_commit(clone: Path, sha: str) -> bool:
+    return _git(clone, "cat-file", "-e", f"{sha}^{{commit}}").returncode == 0
+
+
+def _git_out(clone: Path, *args: str) -> str:
+    """stdout of a git command that must succeed; a failure raises instead of reading as
+    empty output."""
+    proc = _git(clone, *args)
+    if proc.returncode != 0:
+        raise RuntimeError(f"git {args[0]} failed in {clone}: {proc.stderr.strip()[:200]}")
+    return proc.stdout
+
+
 def collect_range(clone: Path, number: int, arm: str, head: str, path: str | None) -> dict:
     """Commits and diffs between your comment's commit and the current head. With no
-    `path`, `file_diff` is the whole diff."""
-    _git(clone, "fetch", "-q", "--no-write-fetch-head", "origin", f"pull/{number}/head")
-    if _git(clone, "cat-file", "-e", f"{arm}^{{commit}}").returncode != 0:
-        _git(clone, "fetch", "-q", "--no-write-fetch-head", "origin", arm)
-    rebased = _git(clone, "merge-base", "--is-ancestor", arm, head).returncode != 0
+    `path`, `file_diff` is the whole diff.
+
+    Raises RuntimeError when either commit can't be read or a git command fails. Without
+    that, a missing head reads as "rebased" (the ancestry check fails) and its diff as
+    empty, and the model concludes nothing changed."""
+    fetched = _fetch(clone, f"pull/{number}/head")
+    for sha in (arm, head):
+        if not _has_commit(clone, sha):
+            _fetch(clone, sha)
+        if not _has_commit(clone, sha):
+            raise RuntimeError(f"couldn't fetch {sha[:8]} into {clone}: "
+                               f"{fetched.stderr.strip()[:200] or 'commit not on origin'}")
+    ancestry = _git(clone, "merge-base", "--is-ancestor", arm, head)
+    if ancestry.returncode not in (0, 1):   # 1 means not an ancestor; anything else is an error
+        raise RuntimeError(f"git merge-base failed in {clone}: {ancestry.stderr.strip()[:200]}")
+    rebased = ancestry.returncode == 1
     if rebased:
         commits = "(the branch was rebased or force-pushed since the comment; showing the tree diff)"
     else:
-        commits = _git(clone, "log", "--first-parent", "--format=%h %an: %s", f"{arm}..{head}").stdout.strip()
-    file_diff = _git(clone, "diff", arm, head, *(["--", path] if path else [])).stdout
-    stat = _git(clone, "diff", "--stat", arm, head).stdout.strip()
+        commits = _git_out(clone, "log", "--first-parent", "--format=%h %an: %s", f"{arm}..{head}").strip()
+    file_diff = _git_out(clone, "diff", arm, head, *(["--", path] if path else []))
+    stat = _git_out(clone, "diff", "--stat", arm, head).strip()
     return {"rebased": rebased, "commits": commits or "(none)",
             "file_diff": file_diff[:DIFF_LIMIT] or "(no change to this file)",
             "stat": stat[-4000:] or "(no files changed)"}
@@ -558,7 +750,7 @@ def build_prompt(job: dict, rng: dict, clone: Path, me: str) -> str:
     }[job["trigger"]]
     thread = "\n".join(f"- @{c['author']}: {c['body'][:1500]}" for c in job["thread"])
     return PROMPT.format(
-        me=me, trigger_text=trigger_text, repo=pr["repo"], number=pr["number"], title=pr["title"],
+        org=org_of(pr), me=me, trigger_text=trigger_text, repo=pr["repo"], number=pr["number"], title=pr["title"],
         author=pr["author"], path=job["path"],
         line_suffix=f":{job['line']}" if job.get("line") else "",
         comment_url=job.get("my_comment_url") or "", my_comment=job["my_comment"],
@@ -585,7 +777,7 @@ def build_cr_prompt(job: dict, rng: dict, clone: Path, me: str) -> str:
     responses = "\n".join(f"- ({r.get('trigger')}, {r.get('url') or ''}) {(r.get('body') or '')[:2000]}"
                           for r in said) or "(none; the author only pushed commits)"
     return CR_PROMPT.format(
-        me=me, trigger_text=trigger_text, repo=pr["repo"], number=pr["number"],
+        org=org_of(pr), me=me, trigger_text=trigger_text, repo=pr["repo"], number=pr["number"],
         title=pr["title"], author=pr["author"], comment_url=job.get("my_comment_url") or "",
         my_comment=job.get("my_comment") or "(no body; see the inline comments)",
         inline=inline, responses=responses, arm_short=(job.get("arm_commit") or "")[:8],
@@ -603,18 +795,26 @@ def parse_result(text: str) -> dict:
     data = json.loads(text[start:end + 1])
     if data.get("verdict") not in VERDICTS:
         raise ValueError(f"bad verdict: {data.get('verdict')!r}")
-    if not str(data.get("reply") or "").strip():
-        raise ValueError("empty reply")
     data["evidence"] = [e for e in data.get("evidence") or [] if isinstance(e, dict)]
     data["mechanical"] = data.get("mechanical") is True
+    if data.get("response") not in RESPONSES:
+        data["response"] = {"addressed": "done" if data["mechanical"] else "different",
+                            "partly": "partial"}.get(data["verdict"], "none")
+    data["reply"] = str(data.get("reply") or "").strip()
+    if data["verdict"] == "addressed" and data["mechanical"]:
+        # Done exactly as asked: the approval answers it, so no reply is drafted.
+        data["reply"] = ""
+    elif not data["reply"] and data["verdict"] != "addressed":
+        raise ValueError("empty reply on a comment that isn't addressed")
     return data
 
 
-# --- automatic re-approval ------------------------------------------------------------
+# --- re-approval: the body, the rails, and the settle check --------------------------
 
 
-def reapproval_body(repo: str, shas: list[str]) -> str:
-    links = [f"[{s[:7]}](https://github.com/avetta/{repo}/commit/{s})" for s in shas]
+def reapproval_body(repo: str, shas: list[str], org: str | None = None) -> str:
+    org = org or org_of()
+    links = [f"[{s[:7]}](https://github.com/{org}/{repo}/commit/{s})" for s in shas]
     if len(links) == 1:
         lead = f"the author's commit {links[0]} addresses"
     else:
@@ -705,58 +905,14 @@ def reapproval_blockers(snap: dict, job: dict, jobs: list[dict], me: str) -> lis
     return why
 
 
-def reapproval_plan(job: dict, result: dict, cfg: dict, clone: Path,
-                    snapshot=None, jobs=None) -> tuple[list[str] | None, str]:
-    """(fix commit shas to cite, reason). shas is None when you must decide yourself.
-
-    The follow-up must find that the author did exactly what your comment asked, the
-    response must come from the author, reapproval_blockers must find nothing on a
-    fresh snapshot of the PR, and a fixing commit must sit between your comment and
-    the head. `snapshot` and `jobs` stand in for the GitHub fetch and the job store.
-    """
-    pr = job["pr"]
-    if not cfg["watcher"].get("auto_reapprove", False):
-        return None, "auto re-approval is off"
-    if result["verdict"] != "addressed" or not result["mechanical"]:
-        return None, "not a mechanical fix"
-    if job["actor"] != pr["author"]:
-        return None, "the response came from someone other than the PR author"
-    if snapshot is None:
-        from watcher import gh
-        try:
-            snapshot = gh.details({pr["id"]: "others"}, set(cfg["watcher"]["bots"]),
-                                  gh.token()).get(pr["id"])
-        except (gh.GhError, gh.gh_prs.DigestError):
-            snapshot = None
-        if snapshot is None:
-            return None, "couldn't read the PR"
-    why = reapproval_blockers(snapshot, job, all_jobs() if jobs is None else jobs, cfg["me"])
-    if why:
-        return None, "; ".join(why)
-    shas = []
-    for e in result["evidence"]:
-        sha = str(e.get("sha") or "").strip()
-        if not sha:
-            continue
-        full = _git(clone, "rev-parse", "--verify", f"{sha}^{{commit}}").stdout.strip()
-        if (full and full not in shas
-                and _git(clone, "merge-base", "--is-ancestor", job["arm_commit"], full).returncode == 0
-                and _git(clone, "merge-base", "--is-ancestor", full, job["head"]).returncode == 0
-                and full != job["arm_commit"]):
-            shas.append(full)
-    if not shas:
-        return None, "no fixing commit between your comment and the head"
-    return shas, "every comment of yours is addressed and nothing blocking is left"
-
-
 def reapprove(job: dict, shas: list[str]) -> str | None:
     """Post the APPROVE review on the job's head. Returns its URL, or None on failure."""
     pr = job["pr"]
     payload = JOBS_DIR / f"{job['id']}.reapprove.json"
     payload.write_text(json.dumps({"commit_id": job["head"], "event": "APPROVE",
-                                   "body": reapproval_body(pr["repo"], shas)}))
+                                   "body": reapproval_body(pr["repo"], shas, org_of(pr))}))
     proc = subprocess.run(["gh", "api", "-X", "POST",
-                           f"repos/avetta/{pr['repo']}/pulls/{pr['number']}/reviews",
+                           f"repos/{org_of(pr)}/{pr['repo']}/pulls/{pr['number']}/reviews",
                            "--input", str(payload), "--jq", ".html_url"],
                           capture_output=True, text=True)
     return proc.stdout.strip() if proc.returncode == 0 else None
@@ -773,11 +929,11 @@ def build_mention_prompt(job: dict, clone: Path, me: str) -> str:
             f"- @{c['author']}: {c['body'][:1500]}" for c in job["thread"])
     clone_text = "(no local clone of this repo; answer from the comment and the thread)"
     if (clone / ".git").exists():
-        _git(clone, "fetch", "-q", "--no-write-fetch-head", "origin", f"pull/{pr['number']}/head")
+        _fetch(clone, f"pull/{pr['number']}/head")
         clone_text = (f"The clone is at {clone}; the PR head is {str(job.get('head') or '')[:12]}. "
                       f"You may read with `git -C {clone} show|log|diff` at that commit.")
     return MENTION_PROMPT.format(
-        actor=job["actor"], me=me, repo=pr["repo"], number=pr["number"], title=pr["title"],
+        org=org_of(pr), actor=job["actor"], me=me, repo=pr["repo"], number=pr["number"], title=pr["title"],
         author=pr["author"], where=where, url=job.get("url") or "", body=job.get("body") or "",
         thread=thread, clone_text=clone_text)
 
@@ -793,11 +949,11 @@ def build_answer_prompt(job: dict, clone: Path, me: str) -> str:
             f"- @{c['author']}: {c['body'][:1500]}" for c in job["thread"])
     clone_text = "(no local clone of this repo; answer from the comment and the thread)"
     if (clone / ".git").exists():
-        _git(clone, "fetch", "-q", "--no-write-fetch-head", "origin", f"pull/{pr['number']}/head")
+        _fetch(clone, f"pull/{pr['number']}/head")
         clone_text = (f"The clone is at {clone}; the PR head is {str(job.get('head') or '')[:12]}. "
                       f"You may read with `git -C {clone} show|log|diff` at that commit.")
     return ANSWER_PROMPT.format(
-        actor=job["actor"], me=me, kind=comment_kind.WORDS.get(job.get("kind"), "comment").lower(),
+        org=org_of(pr), actor=job["actor"], me=me, kind=comment_kind.WORDS.get(job.get("kind"), "comment").lower(),
         repo=pr["repo"], number=pr["number"], title=pr["title"], where=where,
         url=job.get("url") or "", body=job.get("body") or "", thread=thread, clone_text=clone_text)
 
@@ -810,9 +966,12 @@ def parse_answer_result(text: str) -> dict:
     if not str(data.get("reply") or "").strip():
         raise ValueError("empty reply")
     stance = data.get("stance") if data.get("stance") in STANCES else "needs_you"
+    effort = data.get("effort")
     return {"verdict": stance, "mechanical": False, "evidence": [],
             "summary": str(data.get("summary") or "").strip(),
-            "note": str(data.get("note") or "").strip(), "reply": data["reply"]}
+            "note": str(data.get("note") or "").strip(), "reply": data["reply"],
+            "category": data.get("category") if data.get("category") in ANSWER_CATEGORIES else "",
+            "effort": effort if isinstance(effort, int) and 1 <= effort <= 5 else None}
 
 
 def answer_report(job: dict, result: dict) -> str:
@@ -823,11 +982,13 @@ def answer_report(job: dict, result: dict) -> str:
         f"# Reply to @{job['actor']}: {render.subtitle(pr)}", "", f"🔗 {pr['url']}",
         f"Their comment{where}: {job.get('url') or ''}", "",
         f"**@{job['actor']}:** {result.get('summary') or ''}", "", quoted, "",
-        f"**Claude's draft {STANCE_WORDS.get(result['verdict'], result['verdict'])}.** "
+        f"**Claude {STANCE_WORDS.get(result['verdict'], result['verdict'])}.** "
         f"{result.get('note') or ''}", "",
-        "## Drafted reply", "", with_footer(result["reply"]), "",
-        "Post it from the menu (My PRs → this PR → Post this reply), or work through the "
-        f"comments with Claude: {respond_link(pr['url'])}", ""])
+        *([f"**Rated:** {result['category'].replace('_', ' ')} · effort {result['effort']} "
+           "(1 mechanical … 5 needs your call)", ""]
+          if result.get("category") and result.get("effort") else []),
+        "## Suggested reply", "", with_footer(result["reply"]), "",
+        f"Work through the comments with Claude: {respond_link(pr['url'])}", ""])
 
 
 def respond_link(pr_url: str) -> str:
@@ -879,13 +1040,19 @@ def report_markdown(job: dict, result: dict) -> str:
     ]
     for e in result["evidence"]:
         lines.append(f"- `{e.get('file')}:{e.get('line')}` @ {str(e.get('sha') or '')[:8]} — {e.get('note')}")
-    lines += ["", "## Drafted reply", "", with_footer(result["reply"]), ""]
+    if result["reply"]:
+        lines += ["", "## Drafted reply", "", with_footer(result["reply"]), ""]
+    else:
+        lines += ["", "## No reply", "",
+                  "Done as asked, so there's nothing to say in the thread: approving answers it.", ""]
     return "\n".join(lines)
 
 
 def run(jid: str, cfg: dict | None = None) -> int:
     cfg = cfg or settings.load()
     job = load_job(jid)
+    if job.get("trigger") == "settle":
+        return run_settle(job, cfg)
     pr = job["pr"]
     clone = settings.path_of(cfg["repos_root"]) / pr["repo"]
     reports = settings.path_of(cfg["watcher"]["reports_dir"])
@@ -939,121 +1106,372 @@ def run(jid: str, cfg: dict | None = None) -> int:
     stem.with_suffix(".md").write_text(
         (answer_report if answer else mention_report if mention else report_markdown)(job, result))
     reply_path = stem.with_name(stem.name + ".reply.md")
-    reply_path.write_text(with_footer(result["reply"]) + "\n")
+    if result["reply"]:
+        reply_path.write_text(with_footer(result["reply"]) + "\n")
+    else:
+        reply_path.unlink(missing_ok=True)
     stem.with_suffix(".json").write_text(json.dumps({**result, "job": jid}, indent=2) + "\n")
     job.update(status="ready", verdict=result["verdict"], mechanical=result["mechanical"],
                report=str(stem.with_suffix(".md")),
-               reply_file=str(reply_path), cost_usd=envelope.get("total_cost_usd"),
-               finished_at=int(time.time()))
+               reply_file=str(reply_path) if result["reply"] else None,
+               cost_usd=envelope.get("total_cost_usd"), finished_at=int(time.time()))
     if answer:
-        job["note"] = result.get("note") or ""
-    if mention or answer or cr:
-        save_job(job)
-        return 0
-    shas, why = reapproval_plan(job, result, cfg, clone)
-    _settle_reapproval(job, shas, why)
+        job.update(note=result.get("note") or "", category=result.get("category") or "",
+                   effort=result.get("effort"))
+    if not (mention or answer):
+        job["response"] = result.get("response") or "none"
+        if settle_mode(cfg) != "off":
+            job["needs_you"] = response_needs_you(job["response"])
+    save_job(job)
     return 0
 
 
-def _settle_reapproval(job: dict, shas: list[str] | None, why: str) -> None:
-    """Post the re-approval when the plan found fixing commits, record why otherwise,
-    and save the job either way."""
-    job["reapproval"] = why
-    if shas:
-        url = reapprove(job, shas)
-        if url:
-            job.update(status="reapproved", posted_url=url, reapproved_at=int(time.time()))
+def resolve_shas(clone: Path, base: str, head: str, shas: list[str]) -> list[str]:
+    """Full shas of the cited commits that sit after `base` and at or before `head`."""
+    out = []
+    for sha in shas:
+        full = _git(clone, "rev-parse", "--verify", f"{sha}^{{commit}}").stdout.strip()
+        if (full and full not in out and full != base
+                and _git(clone, "merge-base", "--is-ancestor", base, full).returncode == 0
+                and _git(clone, "merge-base", "--is-ancestor", full, head).returncode == 0):
+            out.append(full)
+    return out
+
+
+def settle_report(job: dict, r: dict, mode: str) -> str:
+    """The settle check as a page: where the PR stands, each ask with its verdict, what
+    changed beyond them, and what the watcher did or would do."""
+    pr = job["pr"]
+    result = r.get("result") or {}
+    lines = [f"# Your comments: {render.subtitle(pr)}", "", f"🔗 {pr['url']}",
+             f"Range {r.get('base', '')[:8]}..{job['head'][:8]}", ""]
+    if result.get("summary"):
+        lines += [f"**Claude:** {result['summary']}", ""]
+    if job.get("status") == "reapproved":
+        lines += [f"**Re-approved:** {job.get('posted_url') or ''}", ""]
+    elif job.get("would") == "re-approve":
+        lines += ["**Would have re-approved** (auto_settle is shadow, so nothing was posted). "
+                  "It would post:", "", job.get("would_post") or "", ""]
+    elif r.get("decision") == "hold":
+        lines += ["**Not re-approving:** " + "; ".join(r.get("why") or []), ""]
+    if r.get("needs"):
+        lines += ["## Needs you", ""] + [f"- {n}" for n in r["needs"]] + [""]
+    lines += ["## Your comments", ""]
+    for a in r.get("asks") or []:
+        v = (result.get("asks") or {}).get(a["id"]) or {}
+        what = ("asks nothing" if v and not v.get("asks")
+                else (v.get("response") or "no verdict").replace("_", " "))
+        exact = " exactly as asked" if v.get("exactly") else ""
+        lines.append(f"- **{a['id']}** ({a['where']}, {a['url']}): {what}{exact}"
+                     + (f", {v['evidence']}" if v.get("evidence") else "")
+                     + (f". {v['note']}" if v.get("note") else ""))
+    beyond = result.get("beyond") or []
+    if beyond:
+        lines += ["", "## Other changes since then", ""]
+        lines += [f"- {b.get('what') or ''} [{', '.join(b.get('files') or [])}]"
+                  + (f" ({b['why']})" if b.get("why") else "")
+                  + (f" — serves {b['for']}" if b.get("for") else "") for b in beyond]
+    return "\n".join(lines) + "\n"
+
+
+def run_settle(job: dict, cfg: dict, snapshot: dict | None = None,
+               last_push_required: bool | None = None) -> int:
+    """Run one settle check (watcher/settle.py check) on a fresh snapshot and act on it
+    by `settle_mode`: "on" posts the re-approval (reapproval_body, citing the fixing
+    commits); "shadow" records what it would post (`would`, `would_post`) and posts
+    nothing. Either way the job keeps `needs` (what needs your judgment, which colors the
+    row) and `reapproval` (why it's held)."""
+    from triage import mine
+    from watcher import gh, settle
+    pr, me, mode = job["pr"], cfg["me"], settle_mode(cfg)
+    if snapshot is None:
+        try:
+            snapshot = gh.details({pr["id"]: "others"}, set(cfg["watcher"]["bots"]),
+                                  gh.token()).get(pr["id"])
+        except (gh.GhError, gh.gh_prs.DigestError) as exc:
+            job.update(status="failed", error=f"couldn't read the PR: {exc}"[:300])
             save_job(job)
-            import names
-            who = names.book(fetch=True).get(job["actor"], job["actor"])
-            notify.banner(f"✅ Re-approved: {who} did what you asked", render.subtitle(job["pr"]),
-                          f"Fixed in {', '.join(s[:7] for s in shas)}", href=url)
-            return
-        job["reapproval"] = "posting the approval failed; decide yourself"
+            return 1
+    if snapshot is None or snapshot.get("state") != "OPEN":
+        job.update(status="dismissed", error="the PR isn't open")
+        save_job(job)
+        return 1
+    if snapshot["head"] != job["head"]:
+        job.update(status="cleared", cleared_why="the PR moved; a newer check covers it")
+        save_job(job)
+        return 0
+    if last_push_required is None:
+        last_push_required = mine.last_push_required(cfg["org"], snapshot["repo"],
+                                                     snapshot.get("base_ref") or "main")
+    approval = settle.approval_candidate(snapshot, me, last_push_required)
+    base = (approval or {}).get("commit") or job.get("arm_commit") or snapshot["head"]
+    r = settle.check(snapshot, cfg, base, approval)
+    if r.get("error"):
+        job.update(status="failed", error=r["error"])
+        save_job(job)
+        return 1
+    settle_outcome(job, r, cfg)
+    return 0
+
+
+def settle_outcome(job: dict, r: dict, cfg: dict) -> None:
+    """Record a settle check's outcome `r` (watcher/settle.py check) on the job, act on
+    it by mode, and write its page (`report`) and saved verdicts (<report>.json)."""
+    from watcher import settle
+    pr, mode = job["pr"], settle_mode(cfg)
+    reports = settings.path_of(cfg["watcher"]["reports_dir"])
+    reports.mkdir(parents=True, exist_ok=True)
+    stem = reports / f"{pr['repo']}-{pr['number']}-settle-{job['id']}"
+    base = r.get("base") or job.get("base") or ""
+    for k in ("would", "would_post", "would_shas"):
+        job.pop(k, None)
+    job.update(status="ready", decision=r["decision"], needs=r["needs"],
+               needs_you=bool(r["needs"]), base=base, rebased=r["rebased"],
+               summary=((r.get("result") or {}).get("summary") or ""),
+               reapproval="; ".join(r["why"]) if r["decision"] == "hold" else "",
+               verdict="addressed" if r["decision"] == "approve" else "checked",
+               mechanical=r["decision"] == "approve", report=str(stem.with_suffix(".md")),
+               reply_file=None, finished_at=int(time.time()), mode=mode)
+    stem.with_suffix(".json").write_text(json.dumps({**r, "job": job["id"]}, indent=2) + "\n")
+    if r["decision"] == "approve":
+        clone = settings.path_of(cfg["repos_root"]) / pr["repo"]
+        shas = resolve_shas(clone, base, job["head"], settle.evidence_shas(r["asks"], r["result"]))
+        if not shas:
+            job.update(decision="hold", reapproval="no fixing commit to cite", verdict="checked",
+                       mechanical=False)
+        elif mode == "on" and cfg["watcher"].get("auto_reapprove", False):
+            url = reapprove(job, shas)
+            if url:
+                job.update(status="reapproved", posted_url=url, reapproved_at=int(time.time()))
+                import names
+                who = names.book(fetch=True).get(job["actor"], job["actor"])
+                notify.banner(f"✅ Re-approved: {who} did what you asked", render.subtitle(pr),
+                              f"Fixed in {', '.join(x[:7] for x in shas)}", href=url)
+            else:
+                job.update(decision="hold", reapproval="posting the approval failed; decide yourself")
+        else:
+            job.update(would="re-approve", would_post=reapproval_body(pr["repo"], shas),
+                       would_shas=shas)
+    stem.with_suffix(".md").write_text(settle_report(job, r, mode))
     save_job(job)
+    shadow_log_settle(job, mode, cfg)
 
 
-# Reasons that say re-approval isn't in play for the PR at all, so re-checking is pointless.
-NOT_IN_PLAY = ("auto re-approval is off", "not a mechanical fix",
-               "the response came from someone other than the PR author",
-               "your latest decision on the PR isn't an approval",
-               "you already approved the current head")
+def shadow_log_settle(job: dict, mode: str, cfg: dict) -> None:
+    """In shadow mode, log the settle check's would-be re-approval, or its hold, in the
+    shadow ledger (watcher/shadow.py) for comparison with what you then do."""
+    from watcher import shadow
+    if mode != "shadow" or not shadow.enabled(cfg):
+        return
+    pr, head = job["pr"], job["head"]
+    if job.get("would") == "re-approve":
+        shadow.predict("reapprove", f"reapprove:{pr['id']}:{head}", pr, {
+            "head": head, "link": job.get("report") or pr.get("url"),
+            "would": f"re-approve at {head[:7]}: {job.get('summary') or ''}".strip(),
+            "would_post": job.get("would_post") or ""})
+    elif job.get("decision") == "hold":
+        shadow.predict("hold_reapprove", f"hold_reapprove:{pr['id']}:{head}", pr, {
+            "head": head, "link": job.get("report") or pr.get("url"),
+            "reason": job.get("reapproval") or "",
+            "would": f"leave it to you: {job.get('reapproval') or 'held'}"})
 
 
-def held_reapproval(snap: dict, jobs: list[dict]) -> dict | None:
-    """The job whose re-approval to re-check on this snapshot: the PR's latest finished
-    follow-up that found the fix done as asked, on the head the PR still has, and was
-    held for a reason that can change. None when there is none. Pure."""
-    held = [j for j in jobs if (j.get("pr") or {}).get("id") == snap["id"]
-            and j.get("trigger") != "mention" and _addressed(j) and j.get("status") == "ready"
-            and j.get("head") == snap.get("head")
-            and j.get("reapproval") and j["reapproval"] not in NOT_IN_PLAY]
-    return max(held, key=lambda j: j.get("finished_at") or 0) if held else None
+def held_settles(snap: dict, jobs: list[dict]) -> list[dict]:
+    """The PR's finished settle checks on the head it still has that hold only for a
+    reason that can change by itself (another reviewer's change request or blocking
+    comment): re-checking those needs no new Claude run. Pure."""
+    rails = ("change request", "blocking comment")
+    return [j for j in jobs if j.get("trigger") == "settle" and j.get("status") == "ready"
+            and (j.get("pr") or {}).get("id") == snap["id"] and j.get("head") == snap.get("head")
+            and j.get("decision") == "hold" and j.get("reapproval")
+            and all(any(w in part for w in rails) for part in j["reapproval"].split("; "))]
 
 
-def recheck_reapprovals(snapshots: list[dict], jobs: list[dict], cfg: dict,
-                        dry_run: bool = False) -> list[tuple[str, str]]:
-    """Re-run the re-approval check on held follow-ups, against this tick's fresh
-    snapshots of others' PRs, so a re-approval held by someone else's change request or
-    blocking comment goes through once they're answered. Returns (job id, outcome)."""
-    if not cfg["watcher"].get("auto_reapprove", False):
+def recheck_settles(snapshots: list[dict], jobs: list[dict], cfg: dict,
+                    dry_run: bool = False) -> list[tuple[str, str]]:
+    """Re-route held settle checks against this tick's fresh snapshots, from their saved
+    verdicts, so a check held only by someone else's change request goes through once
+    it's answered. Returns (job id, outcome)."""
+    from watcher import settle
+    if settle_mode(cfg) == "off":
         return []
     out = []
     for snap in snapshots:
-        job = held_reapproval(snap, jobs)
-        if job is None:
-            continue
-        try:
-            result = json.loads(Path(job["report"]).with_suffix(".json").read_text())
-        except (OSError, ValueError, KeyError):
-            continue
-        clone = settings.path_of(cfg["repos_root"]) / job["pr"]["repo"]
-        shas, why = reapproval_plan(job, result, cfg, clone, snapshot=snap, jobs=jobs)
-        if dry_run:
-            out.append((job["id"], "would re-approve" if shas else why))
-        elif shas or why != job["reapproval"]:
-            _settle_reapproval(job, shas, why)
-            out.append((job["id"], "re-approved" if job["status"] == "reapproved" else why))
+        for job in held_settles(snap, jobs):
+            try:
+                saved = json.loads(Path(job["report"]).with_suffix(".json").read_text())
+            except (OSError, ValueError, KeyError):
+                continue
+            asks = settle.my_asks(snap, cfg["me"])
+            if [a["id"] for a in asks] != [a["id"] for a in saved.get("asks") or []]:
+                continue
+            decision, why = settle.route_approval(snap, cfg["me"], asks, saved.get("result"),
+                                                  bool(job.get("rebased")), False)
+            if decision == "hold" and "; ".join(why) == job["reapproval"]:
+                continue
+            outcome = "approve" if decision == "approve" else "; ".join(why)
+            if not dry_run:
+                settle_outcome(job, {**saved, "asks": asks, "decision": decision, "why": why},
+                               cfg)
+            out.append((job["id"], outcome))
     return out
+
+
+# --- Acknowledgements on your own PRs -----------------------------------------------------
+
+ACKS_PATH = JOBS_DIR.parent / "acks.json"
+
+
+def load_acks(path: Path | None = None) -> dict[str, dict]:
+    try:
+        data = json.loads((path or ACKS_PATH).read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def mark_ack(key: str, ack: dict | None = None, path: Path | None = None, **fields) -> None:
+    """Record or update one acknowledgement (keyed by its reply's url): `ack` is
+    triage/priority.py split_acks's item, `fields` such as resolved_at or dismissed_at."""
+    path = path or ACKS_PATH
+    data = load_acks(path)
+    data[key] = {**(data.get(key) or {}), **(ack or {}), **fields}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
+    os.replace(tmp, path)
+
+
+def prune_acks(open_urls: set[str], path: Path | None = None) -> None:
+    """Forget the records of PRs no longer open."""
+    path = path or ACKS_PATH
+    data = load_acks(path)
+    kept = {k: a for k, a in data.items() if (a.get("pr_url") or "").rstrip("/") in open_urls}
+    if kept != data:
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(kept, indent=1, sort_keys=True) + "\n")
+        os.replace(tmp, path)
+
+
+def dismiss_ack(key: str, when: int | None = None, path: Path | None = None) -> None:
+    """Take an acknowledgement off the menu's Done for you section."""
+    mark_ack(key, path=path, dismissed_at=int(when if when is not None else time.time()))
+
+
+def resolve_thread(thread_id: str) -> bool:
+    """Resolve a review thread through GraphQL. Only the "on" mode calls this."""
+    proc = subprocess.run(["gh", "api", "graphql", "-f",
+                           "query=mutation($id:ID!){resolveReviewThread(input:{threadId:$id})"
+                           "{thread{isResolved}}}", "-F", f"id={thread_id}"],
+                          capture_output=True, text=True, env=_env())
+    return proc.returncode == 0
 
 
 # --- Your actions from the menu --------------------------------------------------------
 
 
-def reply_endpoint(repo: str, number: int, root_id: int | None, org: str = "avetta") -> str:
+def reply_endpoint(repo: str, number: int, root_id: int | None, org: str | None = None) -> str:
     """The REST endpoint a reply posts to: a reply in the inline thread whose first
     comment is `root_id`, or a top-level PR comment when there's no thread."""
+    org = org or org_of()
     if root_id:
         return f"repos/{org}/{repo}/pulls/{number}/comments/{root_id}/replies"
     return f"repos/{org}/{repo}/issues/{number}/comments"
 
 
-def post(jid: str) -> int:
-    """Post the reply file's exact text as a threaded reply. Only the menu calls this."""
+@contextmanager
+def post_lock(key: str):
+    """Held around every post a page click starts (a reply, an approval, a review): a
+    double click runs two handlers, and the second must wait and then see the first's
+    result instead of posting again."""
+    import fcntl
+    folder = settings.STATE_DIR / "locks"
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / f"{re.sub(r'[^A-Za-z0-9_.#-]', '_', key)}.lock", "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def postable_text(job: dict) -> str:
+    """The exact text `post` sends for a job: its reply file, with the footer added
+    when the file lacks it."""
+    text = Path(job["reply_file"]).read_text()
+    return text if text.rstrip().endswith(FOOTER) else with_footer(text) + "\n"
+
+
+def text_sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def unsendable(job: dict) -> str:
+    """Why the draft page offers no Send for this job; '' when it does. A reply on your
+    own PR that agrees to a change would promise work nobody has done, so it goes out
+    from a Claude session together with the change instead."""
+    if job.get("status") == "posted":
+        return "already posted"
+    if job.get("status") != "ready":
+        return f"the draft is {job.get('status')}"
+    if not job.get("reply_file") or not Path(job["reply_file"]).is_file():
+        return "there's no reply to send"
+    if job.get("trigger") == "answer" and job.get("verdict") == "agree":
+        return "the change isn't made yet: make it in Claude, and reply with it"
+    return ""
+
+
+def job_for_report(report: Path) -> dict | None:
+    """The job whose report is `report`, if any."""
+    target = str(report.resolve())
+    return next((j for j in all_jobs()
+                 if j.get("report") and str(Path(j["report"]).resolve()) == target), None)
+
+
+def post(jid: str, expect_sha: str = "") -> int:
+    """Post the reply file's exact text as a threaded reply. The draft page's Send
+    calls this with `expect_sha`, the hash of the text the page showed, and nothing
+    posts unless the reply still hashes to it. Runs under the job's post lock."""
+    with post_lock(f"reply-{jid}"):
+        return _post(jid, expect_sha)
+
+
+def _post(jid: str, expect_sha: str = "") -> int:
     job = load_job(jid)
-    if job["status"] != "ready":
-        print(f"job {jid} is {job['status']}, not ready", file=sys.stderr)
+    why = unsendable(job) if expect_sha else ""
+    if job["status"] != "ready" or not job.get("reply_file") or why:
+        msg = why or (f"job {jid} is {job['status']}, not ready" if job["status"] != "ready"
+                      else f"job {jid} has no reply to post")
+        print(msg, file=sys.stderr)
+        if expect_sha:
+            notify.banner("⚠️ Reply not sent", render.subtitle(job["pr"]), msg,
+                          href=job.get("posted_url") or None)
         return 1
     pr = job["pr"]
-    state = subprocess.run(["gh", "pr", "view", str(pr["number"]), "--repo", f"avetta/{pr['repo']}",
+    text = postable_text(job)
+    digest = text_sha(text)
+    if expect_sha and digest != expect_sha:
+        notify.banner("⚠️ Reply not sent", render.subtitle(pr),
+                      "The reply changed after the page opened. Reopen the page to see it.")
+        return 1
+    state = subprocess.run(["gh", "pr", "view", str(pr["number"]), "--repo", f"{org_of(pr)}/{pr['repo']}",
                             "--json", "state", "-q", ".state"], capture_output=True, text=True).stdout.strip()
     if state != "OPEN":
         job.update(status="dismissed", error=f"PR is {state or 'unreadable'}; nothing posted")
         save_job(job)
         return 1
     reply_file = Path(job["reply_file"])
-    text = reply_file.read_text()
-    if not text.rstrip().endswith(FOOTER):
-        reply_file.write_text(with_footer(text) + "\n")
-        text = reply_file.read_text()
-    digest = hashlib.sha256(text.encode()).hexdigest()
+    if reply_file.read_text() != text:
+        reply_file.write_text(text)
     if job.get("posted_sha256") == digest:
         return 0
-    endpoint = reply_endpoint(pr["repo"], pr["number"], job.get("root_id"))
+    endpoint = reply_endpoint(pr["repo"], pr["number"], job.get("root_id"), org_of(pr))
+    # Post from a private copy of the hashed text: gh reads `body=@file` itself, and the
+    # reply file could change between the hash check and that read.
+    sent = JOBS_DIR / f"{jid}.sending.md"
+    sent.write_text(text)
     proc = subprocess.run(
-        ["gh", "api", "-X", "POST", endpoint, "-F", f"body=@{reply_file}", "--jq", ".html_url"],
+        ["gh", "api", "-X", "POST", endpoint, "-F", f"body=@{sent}", "--jq", ".html_url"],
         capture_output=True, text=True,
     )
+    sent.unlink(missing_ok=True)
     if proc.returncode != 0:
         job.update(error=f"post failed: {proc.stderr.strip()[:200]}")
         save_job(job)
@@ -1066,11 +1484,18 @@ def post(jid: str) -> int:
     return 0
 
 
-def approve(pr_id: str, head: str, cfg: dict) -> int:
-    """Post your approval of someone else's PR from the menu's "Approve" (the click is
-    your approval of approval.body's exact text). Re-reads the PR first and posts only
-    when watcher/approval.py still finds it ready on `head`, the commit the menu showed;
-    then clears the PR's follow-ups, since the approval answers them."""
+def approve(pr_id: str, head: str, cfg: dict, expect_verb: str = "") -> int:
+    """Post your approval of someone else's PR from its follow-up page's "Approve" (the
+    click is your approval of approval.body's exact text). Re-reads the PR first and
+    posts only when watcher/approval.py still finds it ready on `head`, the commit the
+    page showed, with the verb the page showed (`expect_verb`: "approve" or "reapprove",
+    which changes the text); then clears the PR's follow-ups, since the approval answers
+    them. Runs under the PR's post lock, so a double click approves once."""
+    with post_lock(f"approve-{pr_id}"):
+        return _approve(pr_id, head, cfg, expect_verb)
+
+
+def _approve(pr_id: str, head: str, cfg: dict, expect_verb: str = "") -> int:
     from watcher import approval, gh
     try:
         snap = gh.details({pr_id: "others"}, set(cfg["watcher"]["bots"]), gh.token()).get(pr_id)
@@ -1084,6 +1509,8 @@ def approve(pr_id: str, head: str, cfg: dict) -> int:
     st = approval.status(approval.needs(snap, cfg["me"]), jobs)
     why = ("the author pushed since the menu showed it; check again" if snap["head"] != head
            else "" if st and st["ready"] else (st or {}).get("why") or "there's nothing to approve")
+    if not why and expect_verb and st["verb"] != expect_verb:
+        why = "the approval's wording changed since the page showed it; reopen it"
     if why:
         notify.banner("⚠️ Not approved", render.subtitle(snap), why)
         return 1

@@ -68,6 +68,7 @@ class Fake:
                  validate_rc=0, behind=False, merge_rc=0, remote_head=H, push_rc=0,
                  reply_rc=0):
         self.assessment = assessment or {"mechanical": True, "agrees": True, "confidence": 0.95,
+                                         "effort": 1, "category": "readability",
                                          "files": ["src/total.py"],
                                          "plan": "Rename t to total.", "reason": "Clearer."}
         self.edit = edit or {"changed": True, "summary": "renamed `t` to `total`"}
@@ -169,6 +170,28 @@ class CandidatesTest(unittest.TestCase):
         self.assertEqual([t["kind"] for t in got], ["nit", "suggestion", "suggestion"])
         self.assertEqual(autofix.candidates(threads, ["nit"])[0]["kind"], "nit")
 
+    def test_an_unlabeled_comment_qualifies_only_when_it_proposes_a_code_change(self):
+        helper = ("Small one: we have a helper for exactly this. "
+                  "`AdminErrorHandling.validationBadRequestException` gives the 400, and it "
+                  "lets you drop the `GeneralError` imports.")
+        threads = [opened(body=helper), opened(body="Looks off to me."),
+                   opened(body="Why is this a Set and not a List?"),
+                   opened(body="Could we use `toLower` here instead of `String.toLower`?"),
+                   opened(body="**Blocking:** this drops `rows` on retry; use a `Ref`.")]
+        got = autofix.candidates(threads, ["nit", "suggestion", "comment", "question"])
+        self.assertEqual([t["kind"] for t in got], ["comment", "question"])
+        self.assertEqual(got[0]["body"], helper)
+        self.assertEqual(autofix.candidates(threads, ["nit", "suggestion"]), [])
+        self.assertEqual([t["kind"] for t in autofix.candidates(threads, ["comment"])],
+                         ["comment"])
+
+    def test_proposes_change(self):
+        self.assertTrue(autofix.proposes_change("```suggestion\nval x = 1\n```"))
+        self.assertTrue(autofix.proposes_change("Rename `t` to `total`."))
+        self.assertFalse(autofix.proposes_change("Rename this, it's unclear."))      # no code
+        self.assertFalse(autofix.proposes_change("`foo` reads well."))                 # no ask
+        self.assertFalse(autofix.proposes_change(""))
+
 
 class OpenedThreadsTest(unittest.TestCase):
     def pr(self, threads, kind="mine"):
@@ -269,8 +292,17 @@ class PureChecksTest(Base):
 
     def test_decide(self):
         a = autofix.parse_assessment('{"mechanical": true, "agrees": true, "confidence": 0.95, '
+                                     '"effort": 1, "category": "readability", '
                                      '"plan": "Rename it.", "reason": "Clear."}')
         self.assertIsNone(autofix.decide(a, 0.9))
+        self.assertEqual((a["effort"], a["category"], a["delete"]), (1, "readability", []))
+        self.assertIn("effort 2 of 5, above the 1", autofix.decide({**a, "effort": 2}, 0.9))
+        self.assertIsNone(autofix.decide({**a, "effort": 2}, 0.9, max_effort=2))
+        self.assertEqual(autofix.decide({**a, "effort": None}, 0.9),
+                         "the assessment gave no effort rating")
+        odd = autofix.parse_assessment('{"confidence": 0.5, "effort": 7, "category": "vibes"}')
+        self.assertEqual((odd["effort"], odd["category"]), (None, ""))
+        self.assertIsNone(autofix.parse_assessment('{"confidence": 0.5, "effort": true}')["effort"])
         self.assertTrue(autofix.decide({**a, "agrees": False}, 0.9).startswith("Claude disagrees"))
         self.assertTrue(autofix.decide({**a, "mechanical": False}, 0.9).startswith("it isn't a mechanical"))
         self.assertIn("only 85% sure", autofix.decide({**a, "confidence": 0.85}, 0.9))
@@ -602,6 +634,146 @@ class PipelineTest(Base):
             rc, job = self.run_fix(fake)
         self.assertEqual((rc, job["reason"]), (1, "another auto-fix is running on this PR"))
         self.assertEqual(fake.calls, [])
+
+
+class AssessmentRulesTest(Base):
+    """Effort and category on the job, deletions, and Playwright failures the fix didn't
+    cause."""
+
+    def test_effort_and_category_are_kept_on_the_job(self):
+        _, job = self.run_fix(Fake())
+        self.assertEqual(job["status"], "done")
+        self.assertEqual((job["effort"], job["category"]), (1, "readability"))
+        self.assertIn("effort 1, readability", next(
+            st["detail"] for st in job["steps"] if st["step"] == "assess"))
+
+    def test_effort_above_max_stops_before_any_edit(self):
+        fake = Fake(assessment={"mechanical": True, "agrees": True, "confidence": 0.95,
+                                "effort": 3, "category": "design", "files": ["src/total.py"],
+                                "plan": "Restructure it.", "reason": "Needs judgment."})
+        rc, job = self.run_fix(fake)
+        self.assertEqual((rc, job["stopped_at"], job["effort"]), (1, "assess", 3))
+        self.assertIn("effort 3 of 5", job["reason"])
+        self.assertFalse(any(a.startswith("Edit(") for c in fake.calls for a in c))
+
+    def delete_fake(self, delete, files=(), numstat="0\t120\ttests/UtilsTest.elm\n"):
+        wt = self.tmp / "worktrees" / "api-7"
+        (wt / ".git").mkdir(parents=True, exist_ok=True)
+        (wt / "tests").mkdir(exist_ok=True)
+        (wt / "tests" / "UtilsTest.elm").write_text("module UtilsTest\n")
+        return Fake(assessment={"mechanical": True, "agrees": True, "confidence": 0.95,
+                                "effort": 1, "category": "nit", "files": list(files),
+                                "delete": delete, "plan": "Delete the test module.",
+                                "reason": "It tests nothing."}, numstat=numstat)
+
+    def test_a_delete_only_fix_uses_git_rm_and_skips_the_edit(self):
+        fake = self.delete_fake(["tests/UtilsTest.elm"])
+        _, job = self.run_fix(fake, dry_run=True)
+        self.assertEqual(job["status"], "dry_run")
+        self.assertIn(["git", "rm", "-q", "--", "tests/UtilsTest.elm"], fake.calls)
+        self.assertFalse(any(a.startswith("Edit(") for c in fake.calls for a in c))
+        self.assertEqual(job["summary"], "deleted `tests/UtilsTest.elm`")
+        # 120 deleted lines don't count against max_lines
+        self.assertTrue(next(st for st in job["steps"] if st["step"] == "scope")["ok"])
+
+    def test_a_delete_outside_the_repo_or_of_a_missing_file_escalates(self):
+        for delete, why in ((["../etc/passwd"], "outside the repo"),
+                            (["tests/Missing.elm"], "isn't there")):
+            with self.subTest(delete=delete):
+                fake = self.delete_fake(delete)
+                rc, job = self.run_fix(fake)
+                self.assertEqual((rc, job["stopped_at"]), (1, "delete"))
+                self.assertIn(why, job["reason"])
+                self.assertFalse(any(c[:2] == ["git", "rm"] for c in fake.calls))
+
+    def test_scope_ignores_a_deleted_files_size(self):
+        changed = {"a.elm": 3, "Old.elm": 300}
+        self.assertIsNone(autofix.scope_problem(changed, {"a.elm", "Old.elm"}, 40, {"Old.elm"}))
+        self.assertIn("303 lines", autofix.scope_problem(changed, {"a.elm", "Old.elm"}, 302))
+        self.assertIn("beyond the comment",
+                      autofix.scope_problem(changed, {"a.elm"}, 40, {"Old.elm"}))
+
+    def mise_fake(self, changed):
+        wt = self.tmp / "worktrees" / "api-7"
+        (wt / ".git").mkdir(parents=True, exist_ok=True)
+        (wt / ".mise.toml").write_text("[tools]\njava = 'corretto-21'\n")
+        envs = []
+
+        class MiseFake(Fake):
+            def local(self, argv, **kw):
+                if argv[0] == "/bin/sh":
+                    envs.append(kw.get("env") or {})
+                if argv[:3] == ["git", "diff", "--quiet"]:
+                    self.calls.append(list(argv))
+                    return proc(argv, 1 if changed else 0)
+                return super().local(argv, **kw)
+        return MiseFake(), envs, wt
+
+    def test_an_unchanged_mise_config_is_trusted_for_the_validate_command_only(self):
+        fake, envs, wt = self.mise_fake(changed=False)
+        _, job = self.run_fix(fake)
+        self.assertEqual(job["status"], "done")
+        self.assertEqual(envs[0]["MISE_TRUSTED_CONFIG_PATHS"], str(wt.resolve()))
+        self.assertIn(["git", "diff", "--quiet", "refs/remotes/origin/main", "HEAD", "--",
+                       ".mise.toml"], fake.calls)
+
+    def test_a_pr_that_changes_the_mise_config_escalates(self):
+        fake, envs, _ = self.mise_fake(changed=True)
+        rc, job = self.run_fix(fake)
+        self.assertEqual((rc, job["stopped_at"]), (1, "validate"))
+        self.assertIn("changes .mise.toml", job["reason"])
+        self.assertEqual(envs, [])
+
+    def test_an_unlabeled_comment_without_a_code_change_clears_at_preconditions(self):
+        self.cfg["autofix"]["categories"] = ["nit", "suggestion", "comment"]
+        vague = snap(threads=[thread("T1", comment(11, REV, "Looks off to me."))])
+        job = self.job(kind="comment")
+        self.assertEqual(autofix.preconditions(job, vague, [], self.cfg, lambda pid: False),
+                         ("clear", "the comment doesn't propose a concrete code change"))
+        concrete = snap(threads=[thread("T1", comment(11, REV, "Use `total` instead of `t`."))])
+        self.assertEqual(autofix.preconditions(job, concrete, [], self.cfg,
+                                               lambda pid: False)[0], "go")
+
+    def elm_fake(self, rerun_rc):
+        self.cfg["autofix"]["validate"] = {}
+        self.cfg["workspace"] = str(self.tmp / "ws")
+        agents = self.tmp / "ws" / ".claude" / "agents"
+        agents.mkdir(parents=True, exist_ok=True)
+        for name in ("elm-validation", "elm-conventions-review"):
+            (agents / f"{name}.md").write_text(
+                f"---\nname: {name}\ndescription: d\ntools: Bash, Read\n---\n\nDo it.\n")
+        wt = self.tmp / "worktrees" / "api-7"
+        (wt / "node_modules").mkdir(parents=True, exist_ok=True)
+        (wt / ".git").mkdir(exist_ok=True)
+        (wt / "elm.json").write_text("{}")
+        (wt / "package.json").write_text("{}")
+        gate = {"validation": "fail", "conventions": "not_run", "must_fix": [],
+                "summary": "playwright: 1 failed", "failure": "detail.spec.ts:40 timed out",
+                "failed_specs": ["tests/e2e/detail.spec.ts", "../outside.spec.ts"]}
+
+        class ElmFake(Fake):
+            def local(self, argv, **kw):
+                if argv[0] == "claude" and "--agents" in argv:
+                    self.calls.append(list(argv))
+                    return proc(argv, out=json.dumps({"result": json.dumps(gate)}))
+                return super().local(argv, **kw)
+        return ElmFake(validate_rc=rerun_rc)
+
+    def test_a_spec_that_fails_without_the_fix_too_is_not_blamed_on_it(self):
+        fake = self.elm_fake(rerun_rc=1)
+        rc, job = self.run_fix(fake)
+        self.assertEqual((rc, job["stopped_at"]), (1, "validate"))
+        self.assertIn("already fail without the fix (tests/e2e/detail.spec.ts)", job["reason"])
+        sh = [c[2] for c in fake.calls if c[0] == "/bin/sh"]
+        self.assertEqual(sh, ["CI=true npx playwright test tests/e2e/detail.spec.ts"])
+        stash = [c[2] for c in fake.calls if c[:2] == ["git", "stash"]]
+        self.assertEqual(stash, ["push", "pop"])
+        self.assertEqual(job["specs_without_fix"]["exit"], 1)
+
+    def test_a_spec_that_passes_without_the_fix_is_the_fixs_failure(self):
+        rc, job = self.run_fix(self.elm_fake(rerun_rc=0))
+        self.assertEqual(rc, 1)
+        self.assertEqual(job["reason"], "the Elm gate failed: detail.spec.ts:40 timed out")
 
 
 class CommandTest(Base):

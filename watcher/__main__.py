@@ -139,10 +139,10 @@ def _parse_since(text: str) -> timedelta:
     return {"h": timedelta(hours=n), "m": timedelta(minutes=n), "d": timedelta(days=n)}[unit]
 
 
-def _paths_changed(tok: str):
+def _paths_changed(tok: str, org: str = "avetta"):
     def changed(repo: str, base: str, head: str) -> set[str] | None:
         try:
-            data = gh_prs._get(f"{gh_prs.API_ROOT}/repos/avetta/{repo}/compare/{base}...{head}", tok)
+            data = gh_prs._get(f"{gh_prs.API_ROOT}/repos/{org}/{repo}/compare/{base}...{head}", tok)
         except gh_prs.DigestError:
             return None
         return {f["filename"] for f in data.get("files") or []}
@@ -184,11 +184,14 @@ def pr_priority(pr: dict, cfg: dict, jobs: list[dict],
         except (mine_triage.GhError, KeyError, ValueError, TypeError):
             return None, ""
         fixes = [j for j in autofix.all_jobs() if (j.get("pr") or {}).get("id") == pr["id"]]
+        acks = []
+        if followup.settle_mode(cfg) != "off":
+            row, acks = priority.split_acks(row, cfg["me"])
         p = priority.mine(row, nick, cfg["watcher"]["required_approvals"],
                           stale_after_days=cfg["priority"]["stale_after_days"], autofix=fixes)
         if groups is not None:
             groups[pr["id"]] = {"group": p["group"], "reason": p["reason"],
-                                "asks": followup.answer_asks(row)}
+                                "asks": followup.answer_asks(row), "acks": acks}
         return p["color"], p["reason"]
     pr_jobs = [j for j in jobs if (j.get("pr") or {}).get("id") == pr["id"]]
     f = priority.followup(pr_jobs, nick, author=pr["author"],
@@ -214,19 +217,131 @@ def _event_job(e: dict, now: str) -> dict:
 
 
 def event_jobs(events: list[dict], jobs: list[dict], now: str) -> list[dict]:
-    """Jobs for this tick's thread, mention and change-request events that aren't
-    queued yet."""
+    """Jobs for this tick's thread, mention, change-request and asks events that aren't
+    queued yet (an asks event's job is its settle check)."""
     known = {j["id"] for j in jobs}
-    return [_event_job(e, now) for e in events
-            if e["type"] in JOB_EVENTS and followup.event_job_id(e) not in known]
+    out = [_event_job(e, now) for e in events
+           if e["type"] in JOB_EVENTS and followup.event_job_id(e) not in known]
+    out += [j for j in (followup.settle_job(e["pr"], e["head"], now, e) for e in events
+                        if e["type"] == "asks") if j["id"] not in known]
+    return out
+
+
+def settle_checks(detail: dict[str, dict], st: dict, cfg: dict, now: str) -> list[dict]:
+    """Settle checks to start this tick (watcher/settle.py approval_candidate): others'
+    PRs you approved on an older commit whose head has no check yet, where your review
+    was re-requested since or the repo wants the latest push approved. Which repos want
+    that is read once a day per repo and base (`st["push_rules"]`)."""
+    from triage import mine as mine_triage_
+    from watcher import settle
+    me = cfg["me"]
+    rules = st.setdefault("push_rules", {})
+    have: dict[str, set] = {}
+    for j in followup.all_jobs():
+        if j.get("trigger") == "settle":
+            have.setdefault((j.get("pr") or {}).get("id"), set()).add(j.get("head"))
+    out = []
+    for pr in detail.values():
+        if pr["kind"] != "others" or pr["head"] in have.get(pr["id"], set()):
+            continue
+        d = settle.my_decision(pr, me)
+        if not d or d["state"] != "APPROVED" or d.get("commit") in (None, "", pr["head"]):
+            continue
+        strict = False
+        if not ev.pending_rerequest(pr, me):
+            key = f"{pr['repo']}/{pr.get('base_ref') or 'main'}"
+            cached = rules.get(key)
+            if not cached or time.time() - cached[1] > 86400:
+                cached = [mine_triage_.last_push_required(cfg["org"], pr["repo"],
+                                                          pr.get("base_ref") or "main"),
+                          int(time.time())]
+                rules[key] = cached
+            strict = bool(cached[0])
+        if settle.approval_candidate(pr, me, strict):
+            out.append(followup.settle_job(ev._pr_ref(pr), pr["head"], now))
+    return out
+
+
+def shadow_pass(cfg: dict, groups: dict, detail: dict, mode: str, tok: str) -> None:
+    """The shadow ledger's tick (watcher/shadow.py): log this tick's acknowledgements as
+    would-be clears (shadow mode), read every PR with an open prediction, record what
+    you did about it, and rewrite the report. Never fails the tick."""
+    from watcher import shadow
+    if not shadow.enabled(cfg):
+        return
+    me, org = cfg["me"], cfg["org"]
+    try:
+        if mode == "shadow":
+            for pid, g in groups.items():
+                pr = detail.get(pid) or {}
+                for a in g.get("acks") or []:
+                    shadow.predict("ack", f"ack:{a['url']}", {
+                        "id": pid, "repo": pr.get("repo"), "number": pr.get("number"),
+                        "url": a["pr_url"], "title": a.get("title")}, {
+                        "thread_id": a.get("thread_id"), "link": a.get("url"),
+                        "ack_at": a.get("at"),
+                        "would": f"treat {a.get('author')}'s “{shadow._clip(a.get('body'), 60)}” "
+                                 "as answered and resolve the thread"})
+        open_ = shadow.load_open()
+        if open_:
+            mine = ("autofix", "hold_autofix", "ack")
+            kinds = {p["pr"]["id"]: "mine" if p["kind"] in mine else "others"
+                     for p in open_.values() if (p.get("pr") or {}).get("id")}
+            snaps = gh.details(kinds, set(cfg["watcher"]["bots"]), tok)
+            done = shadow.reconcile(
+                snaps, me, commits=lambda pred: your_files(pred, snaps, tok, me, org))
+            for key, outcome, what in done:
+                print(f"{_iso(datetime.now(timezone.utc))} shadow: {key} → {outcome}: {what}",
+                      flush=True)
+        shadow.write_report()
+    except Exception as exc:  # noqa: BLE001 — the ledger must never break a tick
+        print(f"{_iso(datetime.now(timezone.utc))} shadow ledger skipped: {str(exc)[:200]}",
+              flush=True)
+
+
+def your_files(pred: dict, snaps: dict, tok: str, me: str, org: str) -> set[str] | None:
+    """The files your own commits (not merges) changed on the prediction's PR between
+    the head it was made at and now; None when GitHub can't say."""
+    snap = snaps.get(pred["pr"]["id"]) or {}
+    base, head = pred.get("base"), snap.get("head")
+    if not base or not head or base == head:
+        return set()
+    root = f"{gh_prs.API_ROOT}/repos/{org}/{snap['repo']}"
+    try:
+        cmp = gh_prs._get(f"{root}/compare/{base}...{head}", tok)
+        files = set()
+        for c in cmp.get("commits") or []:
+            if (c.get("author") or {}).get("login") != me or len(c.get("parents") or []) > 1:
+                continue
+            one = gh_prs._get(f"{root}/commits/{c['sha']}", tok)
+            files |= {f["filename"] for f in one.get("files") or []}
+        return files
+    except gh_prs.DigestError:
+        return None
+
+
+def settle_acks(acks: list[dict], mode: str, open_urls: set[str]) -> None:
+    """Acknowledgement-only replies on your PRs (triage/priority.py split_acks): the
+    "on" mode resolves each one's thread and records it; shadow records nothing, since
+    the menu shows them from the rows. Records of closed PRs are forgotten."""
+    if mode == "on":
+        for a in acks:
+            if a.get("thread_id") and followup.resolve_thread(a["thread_id"]):
+                followup.mark_ack(a["url"], a, resolved_at=int(time.time()))
+                print(f"{_iso(datetime.now(timezone.utc))} resolved {a['author']}'s "
+                      f"acknowledgement: {a['url']}", flush=True)
+    followup.prune_acks(open_urls)
 
 
 def notifications(detail: dict[str, dict], events: list[dict], jobs: list[dict],
                   notified: dict[str, dict], cleared: dict[str, str], now: str,
-                  classify, seed: bool = False) -> list[tuple[dict, str, str, list[dict]]]:
+                  classify, seed: bool = False,
+                  refresh: list | None = None) -> list[tuple[dict, str, str, list[dict]]]:
     """The tick's notifications, [(pr, color, reason, events)], updating `notified`
-    (PR id -> {"color", "at", "url"}) in place. `classify(pr, jobs)` gives a PR's
-    (color, reason). `seed` records every PR's color without notifying."""
+    (PR id -> {"color", "at", "url", "reason"}) in place. `classify(pr, jobs)` gives a
+    PR's (color, reason). `seed` records every PR's color without notifying. A PR still
+    colored whose color dropped or whose reason changed goes on `refresh` (pr, color,
+    reason, events), for its popup to be replaced quietly in its new color and words."""
     by_pr: dict[str, list[dict]] = {}
     for e in events:
         by_pr.setdefault(e["pr"]["id"], []).append(e)
@@ -246,11 +361,20 @@ def notifications(detail: dict[str, dict], events: list[dict], jobs: list[dict],
             continue
         before = (prior or {}).get("color")
         if seed or (pev and priority.rank(color) > priority.rank(before)):
-            notified[pid] = {"color": color, "at": now, "url": pr["url"]}
+            notified[pid] = {"color": color, "at": now, "url": pr["url"], "reason": reason}
             if not seed:
                 out.append((pr, color, reason, pev))
         elif prior and priority.rank(color) < priority.rank(before):
             prior["color"] = color      # so a later rise notifies again
+            prior["reason"] = reason
+            if refresh is not None:
+                refresh.append((pr, color, reason, pev))
+        elif prior and prior.get("reason") and reason != prior["reason"]:
+            prior["reason"] = reason
+            if refresh is not None:
+                refresh.append((pr, color, reason, pev))
+        elif prior:
+            prior.setdefault("reason", reason)
     return out
 
 
@@ -315,8 +439,9 @@ def hold_for_drafts(notes: list[tuple[dict, str, str, list[dict]]], pending: dic
 
 
 def _report_page(pr: dict, ready: list[dict], cfg: dict) -> str:
-    """Claude's drafted replies for a PR as one rendered page (file:// URL). Several
-    reports are joined into <repo>-<n>-responses.md in the reports folder first."""
+    """Claude's drafted replies for a PR as a prdigest://open link (review/view_draft.py
+    open_url), whose handler checks the PR is still open before rendering the page.
+    Several reports are joined into <repo>-<n>-responses.md in the reports folder first."""
     from review import view_draft
     ready = sorted(ready, key=lambda j: (j.get("trigger") != "mention", not j.get("blocking")))
     if len(ready) == 1:
@@ -327,7 +452,7 @@ def _report_page(pr: dict, ready: list[dict], cfg: dict) -> str:
         for j in ready:
             parts += ["---", "", Path(j["report"]).read_text(errors="replace"), ""]
         md.write_text("\n".join(parts))
-    return view_draft.render(md).as_uri()
+    return view_draft.open_url(pr["url"], md)
 
 
 def notification_href(pr: dict, pr_jobs: list[dict], cfg: dict, dry_run: bool) -> str:
@@ -348,12 +473,14 @@ def notification_href(pr: dict, pr_jobs: list[dict], cfg: dict, dry_run: bool) -
     return first or pr["url"]
 
 
-def deliver(notes: list[tuple], cfg: dict, dry_run: bool) -> None:
+def deliver(notes: list[tuple], cfg: dict, dry_run: bool, quiet: bool = False) -> None:
     """One popup per PR, red first, in its color's style and with its sound
     (watcher/popups.py send, which records it so it can be withdrawn once resolved);
     past max_notifs_per_tick, one summary banner. `notes` are (pr, color, reason,
-    events, pr_jobs)."""
+    events, pr_jobs). `quiet` replaces popups already out with new text: no sound."""
     nick = names.book(fetch=True)
+    if quiet:
+        cfg = {**cfg, "notify": {**cfg["notify"], "sounds": False}}
     shown = [{**render.render_pr(pr, color, reason, evs, nick,
                                  notification_href(pr, js, cfg, dry_run)), "pr": pr}
              for pr, color, reason, evs, js in notes]
@@ -455,8 +582,9 @@ def tick(cfg: dict, dry_run: bool = False, since: str | None = None) -> int:
     else:
         last_ok = st.get("last_ok_at")
         cutoff = _iso(datetime.fromisoformat(last_ok.replace("Z", "+00:00")) - FIRST_SIGHT_GRACE) if last_ok else None
-    ctx = ev.Ctx(me=me, seeding=seeding, cutoff=cutoff, paths_changed=_paths_changed(tok),
-                 real_work=_real_work(tok, cfg["org"], me))
+    mode = followup.settle_mode(cfg)
+    ctx = ev.Ctx(me=me, seeding=seeding, cutoff=cutoff, paths_changed=_paths_changed(tok, cfg["org"]),
+                 real_work=_real_work(tok, cfg["org"], me), track_asks=mode != "off")
 
     events, prs = [], dict(prev)
     for pid, pr in detail.items():
@@ -504,14 +632,29 @@ def tick(cfg: dict, dry_run: bool = False, since: str | None = None) -> int:
                 followup.enqueue_mention(e)
             elif e["type"] == "change_request":
                 followup.enqueue_change_request(e)
+            elif e["type"] == "asks":
+                followup.enqueue_settle(followup.settle_job(e["pr"], e["head"], now_iso, e))
+    checks = settle_checks(detail, st, cfg, now_iso) if mode != "off" else []
+    if not dry_run:
+        for job in checks:
+            followup.enqueue_settle(job)
     jobs = [j for j in followup.all_jobs() if j["id"] not in gone_jobs]
-    rechecked = followup.recheck_reapprovals(
+    rechecked = followup.recheck_settles(
         [pr for pr in detail.values() if pr["kind"] == "others"], jobs, cfg, dry_run)
     notified = {} if replay else st.get("notified", {})
     groups_now: dict[str, dict] = {}
+    refreshed: list[tuple] = []
     notes = notifications(detail, events, jobs, notified, state.load_cleared(), now_iso,
                           lambda pr, js: pr_priority(pr, cfg, js, groups_now),
-                          seed=seeding or seed_colors)
+                          seed=seeding or seed_colors, refresh=refreshed)
+    out_now = popups.load()
+    refresh = [(pr, color, reason, evs,
+                [j for j in jobs if (j.get("pr") or {}).get("id") == pr["id"]])
+               for pr, color, reason, evs in refreshed
+               if popups.group_for(popups.PR, pr["repo"], pr["number"]) in out_now
+               and not any(j.get("status") in UNFINISHED for j in jobs
+                           if (j.get("pr") or {}).get("id") == pr["id"])]
+    acks_found = [a for g in groups_now.values() for a in g.get("acks") or []]
     new_answers, stale = plan_answers(detail, groups_now, jobs, autofix.all_jobs(), now_iso)
     if not dry_run:
         for jid, why in stale:
@@ -527,6 +670,8 @@ def tick(cfg: dict, dry_run: bool = False, since: str | None = None) -> int:
                             still_colored=set(notified),
                             needs={pid: v.get("approval") for pid, v in prs.items()})
     deliver(ready, cfg, dry_run)
+    if refresh and not dry_run:
+        deliver(refresh, cfg, dry_run, quiet=True)
     owed_urls = set(st["owed"]) if isinstance(st.get("owed"), dict) else None
     settled = {} if replay else settle_popups(popups.load(), set(detail), set(notified), closed,
                                               me, tok, cfg, owed=owed_urls)
@@ -552,8 +697,16 @@ def tick(cfg: dict, dry_run: bool = False, since: str | None = None) -> int:
         for job in new_answers:
             print(f"-- would draft a reply to {job['actor']}'s {job['kind']} on "
                   f"{job['pr']['repo']}#{job['pr']['number']} ({job.get('url')})")
+        for job in checks:
+            print(f"-- would start a settle check (auto_settle {mode}) on "
+                  f"{job['pr']['repo']}#{job['pr']['number']} at {job['head'][:8]}")
         for jid, outcome in rechecked:
-            print(f"-- re-approval re-check for follow-up {jid}: {outcome}")
+            print(f"-- settle re-check {jid}: {outcome}")
+        for a in acks_found:
+            verb = "would resolve" if mode == "on" else "shadow: would clear and resolve"
+            print(f"-- {verb} {a['author']}'s acknowledgement on {a['pr_url']} ({a['url']})")
+        for pr, color, reason, evs, js in refresh:
+            print(f"-- would quietly update the popup for {pr['repo']}#{pr['number']}: {reason}")
         for jid, why in fixes_answered:
             print(f"-- would clear auto-fix {jid}: {why}")
         for pr, t in to_fix:
@@ -575,6 +728,11 @@ def tick(cfg: dict, dry_run: bool = False, since: str | None = None) -> int:
         st["last_sweep_at"] = now
     if seeding:
         st["seeded_at"] = _iso(server_now)
+    settle_acks(acks_found, mode, {p["url"].rstrip("/") for p in detail.values()
+                                    if p["kind"] == "mine"} | {
+        (v.get("url") or "").rstrip("/") for v in found["prs"].values()})
+    shadow_pass(cfg, groups_now, detail, mode, tok)
+    popups.prune()
     started, logged_out = followup.start_queued(cfg)
     _, fixes_logged_out = autofix.start_queued(cfg)
     logged_out = logged_out or fixes_logged_out
@@ -797,7 +955,7 @@ SETTLE_WAIT = 120   # seconds `settle` waits for a running tick to finish
 
 
 def settle(cfg: dict, wait: float = SETTLE_WAIT, sleep=time.sleep) -> int:
-    """One tick right after a menu action (Approve, Post this reply, Dismiss), so the
+    """One tick right after a menu or page action (Approve, Send reply, Dismiss), so the
     popup for what you just did is withdrawn, and the menu row updated, within seconds
     instead of at the next scheduled tick. The tick does the deciding: it re-reads the
     PR, clears the follow-ups you answered, and withdraws the popup only when nothing
@@ -957,12 +1115,25 @@ def main(argv: list[str] | None = None) -> int:
     nt.add_argument("--withdraw-after", type=int, default=0, metavar="SECONDS",
                     help="withdraw both test popups this many seconds later")
     sub.add_parser("alert-app")
+    sub.add_parser("shadow-report", help="what the automation would have done vs what you did")
     sub.add_parser("install")
-    for name in ("post", "dismiss", "followup-run"):
+    for name in ("dismiss", "followup-run"):
         sub.add_parser(name).add_argument("job")
+    po = sub.add_parser("post", help="post a drafted reply (the draft page's Send reply)")
+    po.add_argument("job")
+    po.add_argument("--expect", default="", metavar="SHA256",
+                    help="post only if the reply's text still hashes to this")
     ap = sub.add_parser("approve", help="approve someone else's PR (the menu's Approve)")
     ap.add_argument("pr", help="the PR's GraphQL node id")
     ap.add_argument("head", help="the head commit the menu showed as ready")
+    ap.add_argument("--verb", default="", choices=("", "approve", "reapprove"),
+                    help="post only if the approval's verb is still this (the page's)")
+    au = sub.add_parser("autosettle", help="which responses would settle without you "
+                        "(watcher/settle.py); read-only, --dry-run only")
+    au.add_argument("--dry-run", action="store_true", help="required: the live mode isn't built")
+    au.add_argument("--only", help="evaluate this PR url only")
+    au.add_argument("--out", help="write the markdown report here instead of printing it")
+    au.add_argument("--no-claude", action="store_true", help="skip every Claude run")
     d = sub.add_parser("drafts")
     d.add_argument("--dry-run", action="store_true", help="say what it would do; change nothing")
     d.add_argument("--limit", type=int, help="start at most this many drafts or updates")
@@ -986,17 +1157,25 @@ def main(argv: list[str] | None = None) -> int:
         return tick(cfg, args.dry_run, args.since)
     if args.cmd == "status":
         return status(cfg)
+    if args.cmd == "autosettle":
+        from watcher import settle as autosettle
+        return autosettle.main(args, cfg)
     if args.cmd == "settle":
         return settle(cfg)
     if args.cmd == "notify-test":
         return notify_test(cfg, args.withdraw_after)
+    if args.cmd == "shadow-report":
+        from watcher import shadow
+        out = shadow.write_report()
+        print(out.read_text())
+        print(f"(written to {out})")
+        return 0
     if args.cmd == "alert-app":
         return alert_app(cfg)
     if args.cmd == "install":
         return install(cfg)
     if args.cmd == "post":
-        # One job id, or several joined by commas ("Post the drafted replies").
-        rc = max(followup.post(jid) for jid in args.job.split(",") if jid)
+        rc = followup.post(args.job, args.expect)
         _refresh_menu(cfg)
         settle_soon()
         return rc
@@ -1007,7 +1186,7 @@ def main(argv: list[str] | None = None) -> int:
         settle_soon()
         return rc
     if args.cmd == "approve":
-        rc = followup.approve(args.pr, args.head, cfg)
+        rc = followup.approve(args.pr, args.head, cfg, args.verb)
         _refresh_menu(cfg)
         settle_soon()
         return rc

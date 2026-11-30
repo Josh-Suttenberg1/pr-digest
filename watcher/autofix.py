@@ -1,8 +1,12 @@
-"""Automatic fixes for the nits and suggestions reviewers leave on your own PRs.
+"""Automatic fixes for the comments reviewers leave on your own PRs.
 
 When a tick sees a human open a review thread on one of your PRs with a comment whose
 kind (triage/comment_kind.py) is in `[autofix] categories`, it queues one job for that
-thread (`enqueue`). A job is one JSON file, state/watcher/jobs/autofix/<job id>.json.
+thread (`enqueue`). A labeled nit or suggestion always qualifies; an unlabeled comment
+or a question ("comment", "question" in the categories) qualifies only when it proposes
+a concrete code change (`proposes_change`), a cheap check made before any Claude run.
+Whatever the label, the assessment decides: Claude rates the change's `effort` (1 to 5)
+and only effort up to `[autofix] max_effort` goes on to the edit. A job is one JSON file, state/watcher/jobs/autofix/<job id>.json.
 The id comes from (thread id, comment id), so a comment never queues twice. Helper
 files are named <job id>.<suffix>.* and `all_jobs()` skips them; the folder sits below
 the follow-up jobs folder, so followup.all_jobs() never sees these.
@@ -30,10 +34,16 @@ Every step's outcome is appended to the job's `steps`, so a stop says where it w
                  (`sbt_tasks`), `[autofix.validate]` overrides both, and a repo of any
                  other type escalates.
   assess         headless claude with Read, Grep and Glob only returns strict JSON;
-                 `mechanical` and `agrees` must be literally true and `confidence` at
-                 least `min_confidence` (`parse_assessment`, `decide`).
+                 `mechanical` and `agrees` must be literally true, `confidence` at
+                 least `min_confidence`, and `effort` at most `max_effort`
+                 (`parse_assessment`, `decide`). It also names a `category` (bug,
+                 design, convention, readability, test_gap, question, nit) and any files
+                 the fix deletes (`delete`); effort and category are kept on the job.
+  delete         the files the assessment deletes, removed with `git rm` in code,
+                 since the edit step has no tool that deletes.
   edit           headless claude with Read, Grep, Glob and Edit/Write scoped to the
                  worktree (no Bash, no git) makes the change from the prompt template.
+                 A fix that only deletes files skips it.
   scope          the diff touches only the thread's file and the files the assessment
                  named, changes at most `max_lines` lines, and isn't empty
                  (`scope_problem`). Checked again after validation, since a formatter
@@ -42,7 +52,10 @@ Every step's outcome is appended to the job's `steps`, so a stop says where it w
                  then one headless claude that runs the elm-validation agent and then
                  the elm-conventions-review agent (passed with --agents, since a clone
                  outside the workspace's tree doesn't load its project agents); a
-                 conventions must-fix escalates, since only you can waive one.
+                 conventions must-fix escalates, since only you can waive one. When
+                 Playwright specs fail, they run again on the PR without the fix
+                 (`_specs_fail_without_fix`); if they fail there too, the stop reason
+                 says the PR's own specs already fail, so the fix isn't blamed.
   -- a dry run stops here, before anything is committed --
   commit         one commit for the comment, `Address <reviewer>'s <kind>: <summary>`.
   merge          origin/<base> merged in when the branch is behind; a conflict aborts
@@ -74,6 +87,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -104,7 +118,10 @@ PROTECTED = ("main", "master")
 TAIL = 3000
 DIFF_LIMIT = 20_000
 PLACEHOLDERS = ("me", "org", "pr_url", "comment", "path", "line", "plan", "reviewer",
-                "kind", "files")
+                "kind", "files", "deleted")
+CATEGORIES = ("bug", "design", "convention", "readability", "test_gap", "question", "nit")
+# Kinds that qualify only when the comment proposes a concrete code change.
+UNLABELED = ("comment", "question")
 
 ASSESS_PROMPT = """A reviewer left a comment on @{me}'s pull request. Before anything is
 changed, decide whether it can be fixed automatically. Change nothing yourself.
@@ -131,13 +148,23 @@ Decide:
   it, is correct and is what @{reviewer} meant.
 - "files": every file the fix changes or creates, relative to the repo root (normally
   just {path}). A fix may touch other files when the comment itself asks for it; name
-  them all, since the fix is held to exactly this list.
+  them all, since the fix is held to exactly this list. Leave out files it deletes.
+- "delete": every file the fix deletes entirely, relative to the repo root; [] when
+  none. Only when the comment asks for the file to go.
+- "effort": an integer from 1 to 5 for how much of @{me}'s own judgment the change
+  needs. 1: mechanical, fully determined by the comment, safe to make with nobody
+  looking. 2: small, but worth a glance. 3: needs judgment about the code. 4: a design
+  change or one across several files. 5: needs @{me}'s decision about intent or
+  product, or a conversation with @{reviewer}.
+- "category": what kind of comment it is, one of "bug" (wrong behavior), "design",
+  "convention" (a repo or team standard), "readability", "test_gap", "question", "nit".
 - "plan": the exact edit, concretely, in one to three sentences.
 - "reason": one sentence on your judgment, for @{me} to read when you say no.
 
 Output ONLY a JSON object, no prose, no code fences:
 {{"mechanical": true | false, "agrees": true | false, "confidence": 0.0,
-  "files": ["..."], "plan": "...", "reason": "..."}}
+  "effort": 1, "category": "...", "files": ["..."], "delete": [],
+  "plan": "...", "reason": "..."}}
 """
 
 ELM_GATE_PROMPT = """This folder ({wt}) is a clone of the {repo} repo. Its staged, uncommitted
@@ -157,7 +184,8 @@ Then output ONLY a JSON object, no prose, no code fences:
 {{"validation": "pass" | "fail", "conventions": "pass" | "fail" | "not_run",
   "must_fix": ["<path:line — rule — what to change>"],
   "summary": "<one line per gate: hooks, format, build, elm-review, tests with the count, playwright, conventions>",
-  "failure": "<when something failed: the failing gate's error, quoted>"}}
+  "failure": "<when something failed: the failing gate's error, quoted>",
+  "failed_specs": ["<repo-relative path of each Playwright spec file that failed; [] when none>"]}}
 """
 
 # What the Elm gate's session may run. The agents' own steps are these npm scripts and
@@ -227,14 +255,39 @@ def _iso_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+# A code span or fenced block: the comment names code.
+_CODE = re.compile(r"`[^`\n]+`|```")
+# Words that ask for a change to the code.
+_CHANGE_VERBS = re.compile(
+    r"\b(use|using|rename|drop|remove|delete|replace|switch|move|extract|inline|add|"
+    r"prefer|should be|instead of|change|swap|simplify|lowercase|uppercase|make it|"
+    r"we have a helper|there's a helper|already exists|import)\b", re.IGNORECASE)
+
+
+def proposes_change(body: str) -> bool:
+    """Whether a comment proposes a concrete code change: a ```suggestion block, or code
+    it names together with a word asking for a change. Pure and cheap, so an unlabeled
+    comment costs an assessment only when it might be fixable."""
+    body = body or ""
+    if "```suggestion" in body:
+        return True
+    return bool(_CODE.search(body) and _CHANGE_VERBS.search(body))
+
+
 def candidates(opened: list[dict], categories) -> list[dict]:
     """The threads from events.opened_threads whose opening comment's kind is in
-    `categories`, each with its `kind`. Pure."""
+    `categories`, each with its `kind`. An unlabeled comment or question (UNLABELED)
+    also has to propose a concrete code change (`proposes_change`). Blocking comments
+    qualify only if "blocking" is listed, which it isn't by default. Pure."""
     out = []
     for t in opened:
-        k = comment_kind.kind(t.get("body") or "")
-        if k in categories:
-            out.append({**t, "kind": k})
+        body = t.get("body") or ""
+        k = comment_kind.kind(body)
+        if k not in categories:
+            continue
+        if k in UNLABELED and not proposes_change(body):
+            continue
+        out.append({**t, "kind": k})
     return out
 
 
@@ -360,6 +413,8 @@ def preconditions(job: dict, snap: dict | None, jobs: list[dict], cfg: dict,
     kind = comment_kind.kind(root.get("body") or "")
     if kind not in cfg["autofix"]["categories"]:
         return "clear", f"the comment reads as a {kind}, which isn't in [autofix] categories"
+    if kind in UNLABELED and not proposes_change(root.get("body") or ""):
+        return "clear", f"the {kind} doesn't propose a concrete code change"
     if snap.get("head") != expected_head(job, jobs):
         return "escalate", "the PR moved since the comment"
     if job.get("comment_commit") and job["comment_commit"] != job["pr"]["head"]:
@@ -388,19 +443,30 @@ def parse_assessment(text: str) -> dict:
     if isinstance(conf, bool) or not isinstance(conf, (int, float)) or not 0 <= conf <= 1:
         raise ValueError(f"bad confidence: {conf!r}")
     files = [f.strip() for f in data.get("files") or [] if isinstance(f, str) and f.strip()]
+    delete = [f.strip() for f in data.get("delete") or [] if isinstance(f, str) and f.strip()]
+    effort = data.get("effort")
+    if isinstance(effort, bool) or not isinstance(effort, int) or not 1 <= effort <= 5:
+        effort = None
+    category = data.get("category") if data.get("category") in CATEGORIES else ""
     return {"mechanical": data.get("mechanical") is True, "agrees": data.get("agrees") is True,
-            "confidence": float(conf), "files": files,
+            "confidence": float(conf), "effort": effort, "category": category,
+            "files": files, "delete": delete,
             "plan": str(data.get("plan") or "").strip(),
             "reason": str(data.get("reason") or "").strip()}
 
 
-def decide(a: dict, min_confidence: float) -> str | None:
+def decide(a: dict, min_confidence: float, max_effort: int = 1) -> str | None:
     """Why the assessment stops the fix, or None when it can go ahead. Pure."""
     why = f": {a['reason']}" if a.get("reason") else ""
     if not a["agrees"]:
         return f"Claude disagrees with the comment{why}"
     if not a["mechanical"]:
         return f"it isn't a mechanical change{why}"
+    if a.get("effort") is None:
+        return "the assessment gave no effort rating"
+    if a["effort"] > max_effort:
+        return (f"Claude rates it effort {a['effort']} of 5, above the {max_effort} "
+                f"auto-fix takes{why}")
     if a["confidence"] < min_confidence:
         return (f"Claude is only {a['confidence']:.0%} sure, below the "
                 f"{min_confidence:.0%} needed{why}")
@@ -435,7 +501,9 @@ def parse_elm_gate(text: str) -> dict:
             ("pass", "fail", "not_run") else "fail",
             "must_fix": [str(m) for m in data.get("must_fix") or [] if str(m).strip()],
             "summary": str(data.get("summary") or "").strip(),
-            "failure": str(data.get("failure") or "").strip()}
+            "failure": str(data.get("failure") or "").strip(),
+            "failed_specs": [str(f).strip() for f in data.get("failed_specs") or []
+                             if str(f).strip()]}
 
 
 def safe_files(files: list[str]) -> list[str]:
@@ -456,17 +524,21 @@ def parse_numstat(text: str) -> dict[str, int | None]:
     return out
 
 
-def scope_problem(changed: dict[str, int | None], allowed: set[str], max_lines: int) -> str | None:
-    """Why the edit reaches further than the comment, or None when it's in scope. Pure."""
+def scope_problem(changed: dict[str, int | None], allowed: set[str], max_lines: int,
+                  deleted: set[str] = frozenset()) -> str | None:
+    """Why the edit reaches further than the comment, or None when it's in scope. Files
+    the assessment deletes (`deleted`, also in `allowed`) don't count toward `max_lines`:
+    a deletion's size says nothing about the change's risk. Pure."""
     if not changed:
         return "the edit changed nothing"
     outside = sorted(set(changed) - allowed)
     if outside:
         more = f" and {len(outside) - 3} more" if len(outside) > 3 else ""
         return f"the fix reaches beyond the comment: it also changes {', '.join(outside[:3])}{more}"
-    if any(n is None for n in changed.values()):
+    kept = {p: n for p, n in changed.items() if p not in deleted}
+    if any(n is None for n in kept.values()):
         return "the edit changed a binary file"
-    total = sum(changed.values())
+    total = sum(kept.values())
     if total > max_lines:
         return f"the fix changes {total} lines, more than the {max_lines} allowed"
     return None
@@ -850,18 +922,22 @@ class Fix:
 
         a = self._assess(thread)
         job["assessment"] = a
-        stop = decide(a, float(af["min_confidence"]))
+        job["effort"], job["category"] = a.get("effort"), a.get("category") or ""
+        stop = decide(a, float(af["min_confidence"]), int(af.get("max_effort", 1)))
         if stop:
             self.escalate("assess", stop)
-        self.step("assess", True, f"{a['confidence']:.0%} sure: {a['plan']}")
+        self.step("assess", True, f"{a['confidence']:.0%} sure, effort {a['effort']}, "
+                                  f"{a['category'] or 'uncategorized'}: {a['plan']}")
 
-        summary = self._edit(a)
+        deleted = self._delete(a)
+        summary = self._edit(a, deleted)
         job["summary"] = summary
-        allowed = {job["path"], *safe_files(a["files"])}
-        self._scope("scope", allowed)
+        allowed = {job["path"], *safe_files(a["files"]), *deleted}
+        job["files"] = sorted(allowed)
+        self._scope("scope", allowed, deleted)
 
         self._validate("validate")
-        self._scope("scope-after-validate", allowed)
+        self._scope("scope-after-validate", allowed, deleted)
         message = commit_message(job, summary)
         if self.dry_run:
             job["would_commit"] = message
@@ -931,13 +1007,15 @@ class Fix:
         return "\nLater in the thread:\n" + "\n".join(
             f"- @{c['author']}: {c['body'][:1500]}" for c in rest) + "\n"
 
-    def _values(self, plan: str = "", files: list[str] = ()) -> dict[str, str]:
+    def _values(self, plan: str = "", files: list[str] = (),
+                deleted: list[str] = ()) -> dict[str, str]:
         job = self.job
         return {"me": self.cfg["me"], "org": self.org, "pr_url": self.pr["url"],
                 "comment": job["body"], "path": job["path"],
                 "line": str(job.get("line") or "none (a comment on the whole file)"),
                 "plan": plan, "reviewer": job["reviewer"], "kind": job["kind"],
-                "files": ", ".join(files) or job["path"]}
+                "files": ", ".join(files) or job["path"],
+                "deleted": ", ".join(deleted) or "none"}
 
     def _assess(self, thread: dict) -> dict:
         job = self.job
@@ -958,9 +1036,31 @@ class Fix:
         path = settings.path_of(custom) if custom else PROMPT_FILE
         return path.read_text()
 
-    def _edit(self, a: dict) -> str:
-        files = safe_files(a["files"])
-        prompt = fill_template(self._template(), self._values(a["plan"], files))
+    def _delete(self, a: dict) -> list[str]:
+        """`git rm` each file the assessment deletes. Only repo-relative paths that exist
+        in the worktree; anything else escalates, since the plan then doesn't match the
+        code."""
+        wanted = a.get("delete") or []
+        if not wanted:
+            return []
+        safe = safe_files(wanted)
+        if len(safe) != len(wanted):
+            self.escalate("delete", "the assessment names a file outside the repo to delete",
+                          ", ".join(wanted))
+        missing = [f for f in safe if not (self.wt / f).is_file()]
+        if missing:
+            self.escalate("delete", f"the file to delete isn't there: {', '.join(missing)}")
+        self.git("rm", "-q", "--", *safe)
+        self.step("delete", True, ", ".join(safe))
+        return safe
+
+    def _edit(self, a: dict, deleted: list[str] = ()) -> str:
+        files = [f for f in safe_files(a["files"]) if f not in deleted]
+        if deleted and not files:
+            summary = "deleted " + ", ".join(f"`{f}`" for f in deleted)
+            self.step("edit", True, f"nothing to edit: {summary}")
+            return summary
+        prompt = fill_template(self._template(), self._values(a["plan"], files, deleted))
         wt = str(self.wt.resolve())
         text = self.claude("edit", prompt,
                            ["Read", "Grep", "Glob", f"Edit(/{wt}/**)", f"Write(/{wt}/**)"],
@@ -970,6 +1070,10 @@ class Fix:
             result = parse_edit(text)
         except ValueError as exc:
             self.escalate("edit", f"couldn't read Claude's edit result: {exc}", _tail(text))
+        if not result["changed"] and deleted:
+            summary = result["summary"] or "deleted " + ", ".join(f"`{f}`" for f in deleted)
+            self.step("edit", True, f"nothing more to edit: {summary}")
+            return summary
         if not result["changed"]:
             self.escalate("edit", "Claude didn't make the change"
                           + (f": {result['reason']}" if result["reason"] else ""))
@@ -977,11 +1081,12 @@ class Fix:
         self.step("edit", True, summary)
         return summary
 
-    def _scope(self, step: str, allowed: set[str]) -> None:
+    def _scope(self, step: str, allowed: set[str], deleted=()) -> None:
         self.git("add", "-A")
         changed = parse_numstat(self.git("diff", "--cached", "--numstat", "--no-renames").stdout)
         self.job["changed"] = changed
-        problem = scope_problem(changed, allowed, int(self.cfg["autofix"]["max_lines"]))
+        problem = scope_problem(changed, allowed, int(self.cfg["autofix"]["max_lines"]),
+                                set(deleted))
         if problem:
             self.escalate(step, problem, ", ".join(sorted(changed)))
         self.step(step, True, ", ".join(f"{p} ({n})" for p, n in sorted(changed.items())))
@@ -996,15 +1101,36 @@ class Fix:
         self.job.setdefault("validate_seconds", {})[step] = took
         self.step(step, True, f"{detail} ({took}s)")
 
-    def _sh(self, step: str, cmd: str, timeout: int) -> subprocess.CompletedProcess:
+    def _sh(self, step: str, cmd: str, timeout: int,
+            env: dict | None = None) -> subprocess.CompletedProcess:
         try:
             return self.tools.run(["/bin/sh", "-c", cmd], cwd=str(self.wt), capture_output=True,
-                                  text=True, timeout=timeout, env=self.env)
+                                  text=True, timeout=timeout, env=env or self.env)
         except subprocess.TimeoutExpired:
             self.escalate(step, f"`{cmd}` timed out after {timeout}s")
 
+    def _command_env(self, step: str) -> dict:
+        """The validate command's environment. A repo with a committed `.mise.toml` (sbt
+        runs through mise there) gets it trusted for this command alone, and only when
+        the PR leaves it exactly as on the base branch: a config the team reviewed, not
+        one the branch could have changed. A PR that changes it escalates. Your clone's
+        gitignored .env is copied in when the fix's clone has none, as for the Elm gate."""
+        env = dict(self.env)
+        local_env = settings.path_of(self.cfg["repos_root"]) / self.pr["repo"] / ".env"
+        if not (self.wt / ".env").exists() and local_env.is_file():
+            shutil.copyfile(local_env, self.wt / ".env")
+        if (self.wt / ".mise.toml").is_file():
+            same = self.git("diff", "--quiet", f"refs/remotes/origin/{self.base}", "HEAD",
+                            "--", ".mise.toml", check=False).returncode == 0
+            if not same:
+                self.escalate(step, f"the PR changes .mise.toml from {self.base}'s, which "
+                                    "auto-fix won't trust")
+            env["MISE_TRUSTED_CONFIG_PATHS"] = str(self.wt.resolve())
+        return env
+
     def _validate_command(self, step: str, cmd: str) -> str:
-        proc = self._sh(step, cmd, int(self.cfg["autofix"]["validate_timeout"]))
+        proc = self._sh(step, cmd, int(self.cfg["autofix"]["validate_timeout"]),
+                        self._command_env(step))
         output = (proc.stdout or "") + (proc.stderr or "")
         self.job["validate_tail"] = _tail(output)
         if proc.returncode != 0:
@@ -1044,6 +1170,11 @@ class Fix:
             self.escalate(step, f"couldn't read the Elm gate's result: {exc}", _tail(text))
         self.job["elm_gate"] = gate
         if gate["validation"] != "pass":
+            specs = safe_files([f for f in gate["failed_specs"] if ".spec." in f])
+            if specs and self._specs_fail_without_fix(step, specs):
+                self.escalate(step, "the PR's own Playwright specs already fail without the "
+                              f"fix ({', '.join(specs)}), so the fix wasn't validated",
+                              gate["failure"] or gate["summary"])
             self.escalate(step, f"the Elm gate failed: {gate['failure'] or gate['summary']}",
                           gate["summary"])
         if gate["conventions"] != "pass":
@@ -1051,6 +1182,26 @@ class Fix:
                           f"must-fix: {(gate['must_fix'] or [gate['failure']])[0]}",
                           "\n".join(gate["must_fix"]))
         return f"Elm gate passed: {gate['summary']}"
+
+    def _specs_fail_without_fix(self, step: str, specs: list[str]) -> bool:
+        """Run `specs` again on the PR as it is, with the fix stashed away, and say whether
+        they fail there too. The fix is put back either way. False when the rerun can't
+        tell (the stash or the run errors)."""
+        if self.git("stash", "push", "-q", check=False).returncode != 0:
+            return False
+        try:
+            cmd = "CI=true npx playwright test " + " ".join(shlex.quote(s) for s in specs)
+            with self._elm_lock():
+                proc = self._sh(step, cmd, int(self.cfg["autofix"]["validate_timeout"]))
+            output = (proc.stdout or "") + (proc.stderr or "")
+            self.job["specs_without_fix"] = {"specs": specs, "exit": proc.returncode,
+                                             "tail": _tail(output)}
+            failed = proc.returncode != 0
+            self.step(f"{step}-without-fix", True,
+                      f"{'fail' if failed else 'pass'} without the fix: {', '.join(specs)}")
+            return failed
+        finally:
+            self.git("stash", "pop", "-q", "--index", check=False)
 
     @contextlib.contextmanager
     def _elm_lock(self):
@@ -1176,9 +1327,33 @@ class Fix:
         if s.status == "cleared":
             job["cleared"] = s.reason
         self.save()
+        if self.persist and self.dry_run:
+            self._shadow_log(s)
         if s.status == "escalated" and self.persist and not self.dry_run:
             self._alert(s.reason)
         return 1 if s.status == "escalated" else 0
+
+    def _shadow_log(self, s: Stop) -> None:
+        """In dry run, log what this fix would have done (or why it held back) in the
+        shadow ledger (watcher/shadow.py), to compare with what you then do."""
+        from watcher import shadow
+        if not shadow.enabled(self.cfg) or s.status not in ("dry_run", "escalated"):
+            return
+        if s.status == "escalated" and s.step not in ("assess", "delete", "edit", "scope",
+                                                      "validate", "scope-after-validate"):
+            return   # a stop for a stale thread or a moved head is no judgment call
+        job = self.job
+        base = {"thread_id": job.get("thread_id"), "path": job.get("path"),
+                "files": job.get("files") or [job.get("path")], "link": job.get("comment_url"),
+                "base": (job.get("pr") or {}).get("head") or job.get("comment_commit"),
+                "effort": job.get("effort"), "category": job.get("category")}
+        if s.status == "dry_run":
+            shadow.predict("autofix", f"autofix:{job['id']}", job["pr"], {
+                **base, "would": f"commit “{job.get('summary') or ''}” "
+                                 f"({', '.join(job.get('files') or [])}), reply Done and resolve"})
+        else:
+            shadow.predict("hold_autofix", f"hold_autofix:{job['id']}", job["pr"], {
+                **base, "reason": s.reason, "would": f"leave it to you: {s.reason}"})
 
     def _alert(self, reason: str) -> None:
         import session

@@ -19,6 +19,8 @@ section until it's been seen:
     (`seen_at`) and withdraws its banner from Notification Center.
   - Any render SEEN_FOR seconds or more after that drops the item, so it's normally gone
     the next time the menu opens.
+  - An item never seen is dropped MAX_AGE after it arrived (its banner withdrawn), so
+    news nobody opened the menu for can't pile up.
 
 FYIs never count in the menu-bar title and never pop up as alerts. The menu and the
 watcher both write the file, so every read-modify-write holds an flock on fyi.lock.
@@ -42,6 +44,7 @@ import settings  # noqa: E402
 
 PATH = settings.STATE_DIR / "watcher" / "fyi.json"
 SEEN_FOR = 10
+MAX_AGE = 7 * 24 * 3600
 APPROVED, READY, NOT_OWED = "approved", "ready", "not_owed"
 # What a menu render reports when it comes from opening the menu (SwiftBar 2.1.1+).
 MENU_OPEN = "MenuOpen"
@@ -118,8 +121,11 @@ def on_render(reason: str, now: float | None = None, path: Path | None = None,
         data = load(path)
         gone = [i for i, it in data.items()
                 if it.get("seen_at") and now - it["seen_at"] >= SEEN_FOR]
-        for i in gone:
+        stale = [i for i, it in data.items()
+                 if not it.get("seen_at") and now - (it.get("at") or now) >= MAX_AGE]
+        for i in gone + stale:
             data.pop(i)
+        gone += stale
         seen_now = []
         if reason == MENU_OPEN:
             for i, it in data.items():
@@ -128,13 +134,14 @@ def on_render(reason: str, now: float | None = None, path: Path | None = None,
                     seen_now.append(i)
         if gone or seen_now:
             _save(data, path)
-    if seen_now:
+    if seen_now or stale:
         if withdraw is None:
             from watcher import popups
 
             def withdraw(groups):
-                popups.withdraw({g: "seen in the menu" for g in groups})
-        withdraw([f"fyi-{i}" for i in seen_now])
+                popups.withdraw({g: "seen in the menu" if g[4:] in seen_now else
+                                 f"unseen for {MAX_AGE // 86400} days" for g in groups})
+        withdraw([f"fyi-{i}" for i in seen_now + stale])
     return sorted(data.values(), key=lambda it: it.get("at") or 0)
 
 

@@ -106,9 +106,10 @@ if you want them, Claude reviews and automatic re-approval. macOS only.
 | `repos_root` | Only if your clones live somewhere other than the workspace. |
 | `[review] reviewer_agent` | Your review agent's name. `""` turns reviews off. |
 | `[review] verifier_agent` | An agent that checks the reviewer's findings before you see them. `""` skips it. |
-| `[triage] team` | Your teammates' GitHub logins. Their PRs count as review requests to you even when GitHub doesn't request you: a row under Needs you and a popup, like any request. Only PRs whose title carries a key from `team_tickets` (`["WS", "CONN"]`; `[]` counts every PR). |
+| `[triage] team` | Your teammates' GitHub logins. Their PRs count as review requests to you even when GitHub doesn't request you: a row under Requires action and a popup, like any request. Only PRs whose title carries a key from `team_tickets` (`["WS", "CONN"]`; `[]` counts every PR). |
 | `[review] auto_draft` | Off by default. When on, every review you owe gets a draft without being asked, and the draft updates itself when the author pushes (see "Automatic review drafts"). |
-| `[watcher] auto_reapprove` | Off by default. When on, it re-approves a PR you approved once the author has done everything your comments asked and no blocking comment or change request from anyone is left unanswered. The follow-up's menu entry says what's holding it otherwise. |
+| `[watcher] auto_reapprove` | Off by default. When on, and `auto_settle` is `"on"`, it re-approves a PR you approved once the author has done everything your comments asked, nothing else changed in their commits, and no blocking comment or change request from anyone is left unanswered. The follow-up's page says what's holding it otherwise. |
+| `[watcher] auto_settle` | `"shadow"` by default: responses that need nothing from you (a fix done exactly as asked, a "thanks", an agreement not pushed yet) get no dot and no popup, and Done for you says what it would have done ("Would have re-approved", "Would have cleared"), posting nothing. `"on"` also posts the re-approval and resolves threads a reviewer only acknowledged. `"off"`: every response comes to you as before. |
 | `[notify] sounds` | `false` makes every notification silent. |
 
 Everything else has a default in `settings.py`.
@@ -158,17 +159,27 @@ author". `·` separates the parts, and `:` only attaches detail to its own part.
 *Extras* are the draft's state, who else is on it, or Claude's verdict. The age is
 the time since the event the row names; Ready, GitHub-draft and Nothing-needed rows
 have none. A row with no dot keeps a dot's width of blank, so every ticket key lines
-up. The dropdown has two sections, and each PR appears in exactly one:
+up. The dropdown has two parts, and each PR appears in exactly one row:
 
-1. **My PRs** — every open PR you author, under three sub-headers:
-   - **Needs you:** 🔴 for a change request you haven't re-requested, or any comment
+- **Requires action:** every row with a 🔴, 🟡 or 🟢 dot, your PRs under **My PRs**,
+  then everyone else's under **Other PRs**. A row is here if and only if it has a dot,
+  so this part and the menu-bar count always agree.
+- **Notifications:** everything else, as one flat list with no sub-headers: a PR of
+  yours that lost its dot (dismissed, or Claude still drafting the replies), then
+  waits, then Ready PRs; then FYIs (⚪), Done for you (✅), and two collapsed submenus,
+  your GitHub drafts and **Nothing needed (N)**.
+
+What each kind of row means:
+
+1. **Your PRs:**
+   - **Comments to answer** (Requires action): 🔴 for a change request you haven't re-requested, or any comment
      to answer that isn't a nit or a suggestion (`Mykal requested changes: 1
      question · 1 of 2 approvals · 1d`). 🟡 when only nits and suggestions wait
      (`Woods left 3 suggestions, 5 nits · 2 of 2 approvals · today`).
-   - **Waiting on others:** who you're waiting on and since when, for a review or a
+   - **Waiting on others** (a notification): who you're waiting on and since when, for a review or a
      re-review (`Waiting on Mykal to re-review · 1 of 2 approvals · 5d`). 🟡 once the wait passes
-     `[priority] stale_after_days`, as a cue to nudge them.
-   - **Ready:** the required approvals, nothing to answer and no change request
+     `[priority] stale_after_days`, as a cue to nudge them, which moves it to Requires action.
+   - **Ready** (a notification): the required approvals, nothing to answer and no change request
      standing. In a repo whose rules require an approval of the latest push (ui), a
      PR with none on its head commit says `Ready · re-approve the latest push before
      merge`, still with no dot.
@@ -178,37 +189,46 @@ up. The dropdown has two sections, and each PR appears in exactly one:
    reviewed, every comment to answer by kind (Blocking / Suggestion / Question / Nit,
    linked to its thread), and **Go through these with Claude**. GitHub drafts with
    nothing to answer collapse into one submenu.
-2. **Other PRs** — everyone else's open PRs you're involved in:
-   - **Needs you:** follow-ups, mentions and reviews you owe, most severe first.
+2. **Everyone else's PRs** you're involved in:
+   - **Follow-ups, mentions and reviews you owe** (Requires action), most severe first.
      - A follow-up is one of your reviews someone responded to, or an @mention. 🔴 for
        a mention, a re-request, or an answer to (or code change under) one of your
        blocking comments; 🟡 when only non-blocking ones got responses. The watcher
-       drafts a reply to each response and each mention, and the submenu lists them
-       with their drafted replies (Post / Edit first / Read Claude's follow-up /
-       Dismiss), then **Post the drafted replies** and the review draft's actions.
+       drafts a reply to each response and each mention, and the submenu lists them,
+       each linked to its thread, then **Read Claude's follow-up** and **Open in
+       Claude**. The menu posts nothing: the follow-up's page shows each drafted
+       reply's exact text with **Send this reply**, and, when Claude found everything
+       your review asked for addressed, **Approve** or **Re-approve** with the exact
+       approval text.
      - A review you owe is a PR you haven't reviewed yet (or whose review of yours was
        dismissed): one that requests you, or a teammate's (`[triage] team`) that
        doesn't: `Dwight opened it · 0 of 2 approvals · 7d`, aged from when the PR was
        opened (or last marked ready for review). Its color counts from when it landed
        on you. 🟡 when stalled: waiting more than `[priority] stale_after_days`,
        under the required approvals, and at most `max_engaged_for_stale` others
-       engaged. 🟢 otherwise. Each row has its review draft's status and actions.
+       engaged. 🟢 otherwise. Each row has its review draft's status and actions: **Read
+       draft**, **Open in Claude**, and **Re-run review** only when the draft is for an
+       older commit or the last run failed (a current draft is kept up to date by the
+       auto-drafter, which also retries a run that failed for a transient reason, such
+       as the API or network dropping, up to twice).
        With `[review] auto_draft` on, the row says the draft's state (`Dwight opened
        it · draft ready · 1 of 2 approvals · 5d`, who approved is in the submenu), its tooltip
-       says what the draft cost, and it appears only once the draft is ready.
-   - **Waiting on others:** PRs you left comments or a change request on whose author
+       says what the draft cost, and it gets its dot only once the draft is ready.
+   - **Waiting on the author** (a notification): PRs you left comments or a change request on whose author
      hasn't responded to them yet (`Waiting on Dwight to answer you`), with how long
      since your review. No dot.
    - **Nothing needed (N):** a collapsed submenu with the rest (parked, already
      approved, GitHub drafts), each with the reason in words. ⚪, never counted, never
-     notified.
+     notified. A PR you approved offers no review draft there: the auto-drafter stops
+     updating a draft once you approve, so it could only be out of date, and Open in
+     Claude starts from the PR itself.
 
 The menu-bar title counts 🔴 and 🟡 only; 🟢 new review requests show in the menu but
 don't count. Every row about a PR's reviews ends with its approval tally.
 
-PRs for the same Jira ticket show as one row in either section: sub-tasks under
+PRs for the same Jira ticket show as one row in either part: sub-tasks under
 their parent (an epic never groups its children), and PRs in several repos that share
-a ticket key. The row takes its most urgent PR's dot and sub-header and counts its PRs
+a ticket key. The row takes its most urgent PR's dot, which decides its part, and counts its PRs
 by state (`WS-5769 · 2 PRs: 2 needs you · Record rejections on the parent form`); its
 submenu lists each PR, with its repo, and that PR's own submenu. Parents are looked
 up with `acli` and cached for a week (`[jira]` in the config; `cli = ""` turns the
@@ -225,7 +245,7 @@ draft, once you register the `prdigest://` link handler: run `url-handler/instal
 (`--remove` to undo).
 
 Each refresh also writes `output/status/`: an `index.md` and one file per PR stating
-its section, its priority, the reason, and the facts behind it, so a Claude session can start from
+its section, its menu part, its priority, the reason, and the facts behind it, so a Claude session can start from
 them. The menu's Open in Claude items point the session at that file.
 
 **Notifications** come only for PRs that turn red or yellow, one per PR. The title
@@ -250,16 +270,60 @@ if the drafts don't come within 30 minutes it goes out linking to the comment on
 GitHub. A re-request on its own opens the PR. Every notification the
 watcher sends is logged to `~/.cache/pr-digest/watcher.log`.
 
-**Comments on your PRs come with drafted replies.** Each comment newly waiting on you
+**Comments on your PRs come with Claude's take.** Each comment newly waiting on you
 (an open thread whose last word isn't yours, a top-level comment, or a change request's
-body) gets a reply drafted by Claude from the PR's code (`[models] followup`), unless an
-auto-fix is working on it. The draft takes a stance: it answers a question, agrees to a
-change (said as a plan, never as done), pushes back with the reason, or says it needs
-your call and what to decide. The PR's row shows "Claude is drafting replies" with no
-dot until they're written; then the dot and the popup arrive together, and the popup
-opens the drafts as a page. In the menu each comment shows its draft under it, with
-Post this reply, Edit first and Dismiss, and the PR has Post the drafted replies.
-Nothing posts until you click.
+body) gets read by Claude against the PR's code (`[models] followup`), unless an auto-fix
+is working on it. Claude takes a stance: it answers a question, agrees to a change,
+pushes back with the reason, or says it needs your call and what to decide, and writes a
+suggested reply. The PR's row shows "Claude is drafting replies" with no dot until
+they're written; then the dot and the popup arrive together, and the popup opens a
+Claude session on the PR. In the menu each comment's line ends with Claude's stance
+("Claude agrees to change it"), "Read Claude's take" opens the write-up, and "Go through
+these with Claude" starts a session that already has every take. The menu never posts a
+reply. The write-up's page has **Send this reply**, which posts exactly the text it shows,
+except when Claude agrees to a change: a reply promising a change nobody has made goes
+out from the Claude session, together with the change.
+
+**Auto-fix: the mechanical comments on your PRs** (`[autofix]`, `dry_run` on by
+default: it stops before the commit). It takes a labeled nit or suggestion, or an
+unlabeled comment that proposes a concrete code change (a suggestion block, or code it
+names with a word like "use", "rename" or "drop"); blocking comments never qualify.
+Claude rates each one's category (bug, design, convention, readability, test gap,
+question, nit) and effort from 1 (mechanical) to 5 (needs your call), and only effort up
+to `max_effort` (default 1), with Claude agreeing and at least `min_confidence` sure,
+goes on to the change. It can delete a file when the comment asks. The comment's menu
+line leads with that rating ("Convention · effort 1 · …"). If the PR's own Playwright
+specs already fail without the fix, the stop says so instead of blaming the fix
+(`watcher/autofix.py`).
+
+**Routine responses settle themselves** (`[watcher] auto_settle`, shadow by default).
+Each response is classified: done, agreed but not pushed yet, deferred, pushback, a
+question back, partly done, done differently, or a plain acknowledgement. Only pushback,
+questions, partial or different fixes, deferrals and changes you didn't ask for reach
+you as a dot and a popup. On someone else's PR your top-level comments count as asks
+too: the author's answer to them, an @mention of you that answers them, or a push after
+them starts a check of the whole PR (watcher/settle.py), and so does a re-request on a
+PR you approved on an older commit. The check judges every ask of yours against the
+author's commits since your approval, and lists anything else those commits changed.
+When everything is done exactly as asked, nothing else changed, and no other reviewer's
+change request or blocking comment is open, it re-approves; in shadow mode it shows
+"Would have re-approved" under Done for you instead, with Claude's page and the exact
+text it would post. On your own PRs a reviewer's "thanks" or "sounds good" after your
+answer stops counting as a comment to answer ("Would have cleared"; "on" resolves the
+thread). A popup whose PR keeps needing you but for a different reason is replaced
+quietly with the new text, and records of popups older than 14 days are forgotten.
+
+**The shadow log: would it have done what you did?** (`[watcher] shadow_log`, on.) While
+auto-settle runs in shadow and auto-fix in dry run, every decision they make is logged
+as a prediction: a re-approval, an auto-fix (the files and commit it would make), clearing
+a reviewer's "thanks", and each time either held back and left it to you. Every tick the
+watcher reads those PRs and records what you actually did, by hand or through a Claude
+session, and whether it matched: match, partial, mismatch, missed (you did what it held
+back from), agreed (you also left it), or inconclusive (the PR moved or closed first, or a
+week passed). It lives in `output/shadow/` (git-ignored): `ledger.jsonl` (append-only),
+`open.json` (still waiting) and `report.md`, which `bin/watcher shadow-report` rewrites
+and the menu's footer line ("Shadow log: 3 same as you · 1 different · 2 waiting") opens.
+Read it before turning `auto_settle` on or `[autofix] dry_run` off (`watcher/shadow.py`).
 
 **Red stays, the rest slide away.** A red notification is an alert that stays on
 screen, sent through the PR Digest Alerts app; yellow and green are banners that slide
@@ -281,7 +345,7 @@ or with praise only ("LGTM 🚀"; anything that might ask for something keeps it
 handling, and Claude judges the unclear ones with `[models] fyi`); one of your PRs
 became Ready; or a review you owed is no longer needed because the PR merged or closed
 or you were removed as a reviewer. Each gets one slide-away banner with no sound and a
-⚪ row in the menu's FYI section. Opening the menu marks the rows seen and takes their
+⚪ row under Notifications. Opening the menu marks the rows seen and takes their
 banners out of Notification Center; they're gone the next time you open it (at least
 10 seconds later). They're stored in `state/watcher/fyi.json` (`watcher/fyi.py`) and
 never count in the title.
@@ -293,10 +357,12 @@ With `[review] auto_draft = true`, the watcher's tick also runs `review/auto_dra
 - **Every review you owe gets a draft,** in the order the review list ranks them, with
   no limit on how many run at once. A PR that already has the required approvals gets
   none, unless its author is in `[triage] pod`.
-- **The row and the notification wait for the draft.** Nothing shows while it's being
-  written. Then the row appears with `draft ready` and one notification opens the draft
-  as a page. If the draft fails, or isn't ready after `fallback_minutes` (45), the row
-  and notification come anyway with `draft failed` or `no draft`.
+- **The dot and the notification wait for the draft.** While it's being written the
+  PR is an undotted row under Notifications (`Claude is drafting your review`), and its
+  submenu shows the run. Then the row moves to Requires action with `draft ready`, and
+  one notification opens the draft as a page. If the draft fails, or isn't ready after
+  `fallback_minutes` (45), the dot and notification come anyway with `draft failed` or
+  `no draft`.
 - **New commits update the draft.** A merge from the base branch that changes nothing in
   the PR's own diff leaves the draft current. Other new commits mark it `draft outdated`
   and, once the author has stopped pushing for `quiet_minutes` (10), an update review
@@ -454,3 +520,24 @@ The tool exits non-zero with a clear message on:
 | `.env.example` | Template — copy to `.env`. |
 | `docs/` | README screenshots. |
 | `digests/`, `state/`, `output/` | Generated output, menu and watcher state, draft pages (git-ignored). |
+
+## Pages and the prdigest:// links
+
+The menu never posts. Anything that posts lives on a page that shows the exact text
+first: **Send this reply** for a drafted reply, **Approve** / **Re-approve** for a
+follow-up ready to approve, and **Post review** on a coworker's review draft.
+
+**Posting a review from its draft.** A review draft is written for you, so its page
+first offers **Prepare comments to post**: one Claude run (`[models] followup`, about a
+minute) rewrites each finding as the comment the author reads and reopens the page. Each
+comment then shows its exact text with a checkbox; pick a verdict (it suggests Request
+changes when a blocking comment is ticked) and **Post review** posts one review of just
+the ticked comments, inline where GitHub can anchor them and in the body otherwise. It
+refuses if the PR moved since the draft or the prepared comments changed. A draft of
+your own PR has no panel (`review/post_review.py`). Their `prdigest://` links are checked before anything
+posts. A send link carries the hash of the shown text, and nothing posts if the reply
+changed since. Every posting link is also signed for its exact target (an HMAC keyed by
+`state/page_token`; delete that file to void every link already rendered), approve
+re-reads the PR and approves only if it's still ready on the commit and wording the page
+showed, and a double click posts once. Pages escape any HTML quoted from a comment and
+allow no network and no script but their own. See `review/view_draft.py`.

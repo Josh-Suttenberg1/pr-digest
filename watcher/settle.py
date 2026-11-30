@@ -1,0 +1,591 @@
+"""Which responses to your review comments could settle without you: a read-only dry run.
+
+    bin/watcher autosettle --dry-run [--only <PR url>] [--out <file.md>] [--no-claude]
+
+Nothing here posts, resolves, pushes or commits. It reads every open PR the watcher
+tracks and sorts it into four groups:
+
+  Would auto-approve   someone else's PR you approved on an older commit, where every
+                       ask of yours is done exactly as asked, nothing else changed in the
+                       author's commits since your approval, and the re-approval rails
+                       (followup.reapproval_blockers) all hold.
+  Would auto-implement a comment waiting on you on your own PR that the auto-fix
+                       assessment (watcher/autofix.py ASSESS_PROMPT, `decide`) would fix:
+                       Claude agrees, the change is mechanical, and it's at least
+                       `[autofix] min_confidence` sure.
+  Would clear          a reviewer's acknowledgement-only reply on your own PR ("thanks",
+                       "sounds good"): nothing to answer.
+  Needs you            everything else, each with why.
+
+On others' PRs an ask is any unresolved review thread with a comment of yours, and any
+top-level comment or review body of yours; Claude says which ones ask for something.
+One headless Claude run per PR (`APPROVE_PROMPT`) classifies each ask's response as
+done / agreed_pending / deferred / pushback / question / partial / different / ack /
+none, and lists every change in the author's commits since your approval that isn't one
+of your asks or a direct test or doc for one. Commits from the base branch are left out
+of that diff (`author_commits`), so a main merge alone never holds a PR.
+
+A deferred ask counts as handled only when it isn't blocking and its note names a ticket
+key. A PR whose branch was rebased since your approval is held: the new commits can't be
+told apart from the old ones.
+
+On your own PRs the assessment runs in a throwaway worktree at the PR's head under
+state/settle-worktrees/, removed afterwards. An auto-fix job that already assessed the
+same comment (watcher/autofix.py `assessment`) is reused instead of a new run.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import settings  # noqa: E402
+from watcher import followup  # noqa: E402
+
+RESPONSES = followup.RESPONSES
+DIFF_LIMIT = 80_000
+WORKERS = 3
+WORKTREES = settings.STATE_DIR / "settle-worktrees"
+TICKET_KEY = re.compile(r"\b(?:CONN|WS)-\d+\b")
+def is_ack(body: str) -> bool:
+    """A reply that only thanks or agrees, asking nothing (triage/priority.py is_ack)."""
+    from triage import priority
+    return priority.is_ack(body)
+
+
+# --- others' PRs: your asks and whether they settled ---------------------------------
+
+
+def my_decision(snap: dict, me: str) -> dict | None:
+    """Your latest APPROVED / CHANGES_REQUESTED / DISMISSED review, or None."""
+    decisions = [r for r in snap["reviews"] if r["author"] == me
+                 and r["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED")]
+    return decisions[-1] if decisions else None
+
+
+def approval_candidate(snap: dict, me: str, last_push_required: bool = False) -> dict | None:
+    """Your approval when the PR is someone else's, open, your latest decision is an
+    approval given on an older commit, and a re-approval would mean something: your
+    review was requested again since, or the repo only counts an approval of the latest
+    push (`last_push_required`, triage/mine.py). Otherwise your approval still stands and
+    re-approving would only be noise. None when it isn't a candidate."""
+    from watcher import events
+    if snap.get("kind") == "mine" or snap.get("author") == me or snap.get("state") != "OPEN":
+        return None
+    d = my_decision(snap, me)
+    if not d or d["state"] != "APPROVED" or not d.get("commit") or d["commit"] == snap["head"]:
+        return None
+    return d if events.pending_rerequest(snap, me) or last_push_required else None
+
+
+def top_level_asks(snap: dict, me: str) -> list[dict]:
+    """Your top-level PR comments and review bodies (watcher/events.py top_level_asks)."""
+    from watcher import events
+    return events.top_level_asks(snap, me)
+
+
+def my_asks(snap: dict, me: str) -> list[dict]:
+    """Every ask of yours on the PR, each with an id the prompt and the result share:
+    I<n> for an unresolved thread with your comment, T<n> for a top-level comment or
+    review body."""
+    asks = []
+    for t in snap["threads"]:
+        mine = [c for c in t["comments"] if c["author"] == me]
+        if t["resolved"] or not mine:
+            continue
+        last = mine[-1]
+        later = t["comments"][t["comments"].index(last) + 1:]
+        asks.append({"id": f"I{len(asks) + 1}", "where": "inline", "thread_id": t["id"],
+                     "arm_id": last["id"], "path": t.get("path") or "",
+                     "line": t.get("line") or t.get("original_line"), "url": last.get("url") or "",
+                     "at": last.get("created_at") or "", "body": last["body"],
+                     "later": [{"author": c["author"], "body": c["body"]} for c in later
+                               if not c["is_bot"]]})
+    n = 0
+    for a in top_level_asks(snap, me):
+        n += 1
+        asks.append({"id": f"T{n}", "where": "top-level", **a, "later": []})
+    return asks
+
+
+def others_since(snap: dict, me: str, since: str) -> list[dict]:
+    """Top-level comments and review bodies by others (not bots) since `since`."""
+    items = [{"author": c["author"], "at": c.get("created_at") or "", "url": c.get("url") or "",
+              "body": c["body"]} for c in snap["issue_comments"]
+             if c["author"] != me and not c["is_bot"] and (c.get("created_at") or "") > since]
+    items += [{"author": r["author"], "at": r.get("submitted_at") or "", "url": r.get("url") or "",
+               "body": r.get("body") or ""} for r in snap["reviews"]
+              if r["author"] != me and not r["is_bot"] and (r.get("body") or "").strip()
+              and (r.get("submitted_at") or "") > since]
+    return sorted(items, key=lambda i: i["at"])
+
+
+APPROVE_PROMPT = """@{me} {reviewed} a coworker's pull request at commit {approved_short}. The
+author has responded since. Decide, for each of @{me}'s comments below, whether it asks for
+something and how the author responded, then check whether the author's new commits
+change anything @{me} didn't ask for. Change nothing yourself.
+
+PR: avetta/{repo}#{number} — {title}
+PR author: @{author}
+
+@{me}'s comments:
+{asks}
+
+Top-level comments and review bodies from others since then, in order:
+{others}
+
+The author's commits since then ({approved_short}..{head_short}), with merges and the
+base branch's own commits left out:
+{commits}
+
+Their diff (may be cut off):
+```diff
+{diff}
+```
+
+The clone is at {clone}. You may read more with `git -C {clone} show|log|diff`.
+
+For each comment, by its id:
+- "asks": true when it asks the author to change or answer something; false for an FYI,
+  praise, or a note that only accompanies an approval.
+- "response": one of "done" (the commits do it, replied to or not), "agreed_pending" (the
+  author agreed, but no commit does it yet), "deferred" (moved to a follow-up; put the
+  ticket key in "note"), "pushback" (declined or argued), "question" (the author asked
+  something back), "partial" (part of it is done), "different" (the code change itself
+  differs from what was asked), "ack" (only thanks or agreement, with nothing asked still
+  open), "none" (no response yet). For a comment that asks for nothing, use "none".
+  Judge the code change, not the timing: a change @{me} said could wait for a follow-up,
+  made in this PR as described, is "done".
+- "exactly": true only when "response" is "done" and the commits do exactly what was
+  asked, as it was asked.
+- "evidence": the fixing commit's short sha and file:line, or "".
+- "note": one plain line for @{me}.
+
+Then "beyond": every change in the author's commits above that is neither one of
+@{me}'s asks nor a test or doc written directly for one. Include changes made for another
+reviewer's comment, naming that reviewer in "why". Leave out formatting that comes with
+an ask's own edit. An empty list means the commits only do what @{me} asked. When you
+list a change that does serve one of @{me}'s asks after all, put that ask's id in "for";
+otherwise "for" is "".
+
+Output ONLY a JSON object, no prose, no code fences:
+{{"asks": [{{"id": "I1", "asks": true, "response": "done", "exactly": true,
+            "evidence": "abc1234 Foo.scala:12", "note": "..."}}],
+  "beyond": [{{"files": ["..."], "what": "...", "why": "...", "for": ""}}],
+  "summary": "<one line: where this PR stands for @{me}>"}}
+"""
+
+
+def _ask_text(a: dict) -> str:
+    where = (f"inline on {a['path']}" + (f":{a['line']}" if a.get("line") else "")
+             if a["where"] == "inline" else "a top-level comment or review body")
+    later = "".join(f"\n  later in the thread, @{c['author']}: {c['body'][:1500]}"
+                    for c in a.get("later") or [])
+    return f"[{a['id']}] {where} ({a['url']}), {a['at']}:\n---\n{a['body'][:3000]}\n---{later}"
+
+
+def author_commits(clone: Path, number: int, base_ref: str, arm: str, head: str) -> dict:
+    """The author's own commits between your approved commit and the head, without
+    merges or the base branch's commits: {"rebased", "commits", "diff"}. Raises
+    RuntimeError when the commits can't be read."""
+    followup._git(clone, "fetch", "-q", "--no-write-fetch-head", "origin", f"pull/{number}/head")
+    followup._git(clone, "fetch", "-q", "origin", base_ref)
+    for sha in (arm, head):
+        if not followup._has_commit(clone, sha):
+            followup._git(clone, "fetch", "-q", "--no-write-fetch-head", "origin", sha)
+        if not followup._has_commit(clone, sha):
+            raise RuntimeError(f"couldn't fetch {sha[:8]} into {clone}")
+    rebased = followup._git(clone, "merge-base", "--is-ancestor", arm, head).returncode == 1
+    if rebased:
+        return {"rebased": True, "commits": "", "diff": ""}
+    rng = [f"{arm}..{head}", "--no-merges", "--not", f"origin/{base_ref}"]
+    commits = followup._git_out(clone, "log", "--format=%h %an: %s", "--stat=120", *rng).strip()
+    diff = followup._git_out(clone, "log", "-p", "--format=commit %h %an: %s", *rng)
+    return {"rebased": False, "commits": commits, "diff": diff}
+
+
+def parse_approve_result(text: str, ids: list[str]) -> dict:
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        raise ValueError("no JSON object in the result")
+    data = json.loads(text[start:end + 1])
+    asks = {}
+    for a in data.get("asks") or []:
+        if isinstance(a, dict) and a.get("id") in ids:
+            response = a.get("response") if a.get("response") in RESPONSES else "none"
+            asks[a["id"]] = {"asks": a.get("asks") is not False, "response": response,
+                             "exactly": a.get("exactly") is True and response == "done",
+                             "evidence": str(a.get("evidence") or ""),
+                             "note": str(a.get("note") or "").strip()}
+    missing = [i for i in ids if i not in asks]
+    if missing:
+        raise ValueError(f"no verdict for {', '.join(missing)}")
+    beyond = [b for b in data.get("beyond") or [] if isinstance(b, dict)]
+    return {"asks": asks, "beyond": beyond, "summary": str(data.get("summary") or "").strip()}
+
+
+def ask_settled(ask: dict, verdict: dict) -> bool:
+    """Whether an ask needs nothing more from you: it asked for nothing, was done
+    exactly as asked, or (when not blocking) was deferred to a named ticket."""
+    from triage import comment_kind, priority
+    if not verdict["asks"]:
+        return True
+    if verdict["response"] == "done" and verdict["exactly"]:
+        return True
+    if verdict["response"] == "deferred":
+        blocking = priority.is_blocking(comment_kind.kind(ask["body"]), None)
+        return not blocking and bool(TICKET_KEY.search(verdict["note"]))
+    return False
+
+
+def route_approval(snap: dict, me: str, asks: list[dict], result: dict | None,
+                   rebased: bool, no_new_commits: bool) -> tuple[str, list[str]]:
+    """("approve" | "hold", reasons). Pure. `result` is parse_approve_result's, None
+    when no Claude run was needed (no asks and no new commits of the author's)."""
+    if rebased:
+        return "hold", ["the branch was rebased since your approval, so the new commits "
+                        "can't be told apart"]
+    why = []
+    verdicts = (result or {}).get("asks") or {}
+    settled_threads = []
+    for a in asks:
+        v = verdicts.get(a["id"])
+        if v is None:
+            why.append(f"{a['id']}: no verdict")
+            continue
+        if ask_settled(a, v):
+            if a["where"] == "inline":
+                settled_threads.append(a)
+            continue
+        why.append(f"{a['id']} ({a['where']}): {v['response'].replace('_', ' ')}"
+                   + (f" ({v['note']})" if v["note"] else ""))
+    ask_ids = {a["id"] for a in asks}
+    for b in (result or {}).get("beyond") or []:
+        if str(b.get("for") or "").strip() in ask_ids:
+            continue
+        files = ", ".join(b.get("files") or []) or "?"
+        why.append(f"new change you haven't seen: {b.get('what') or ''} [{files}]"
+                   + (f" ({b['why']})" if b.get("why") else ""))
+    synthetic = {"id": "settle", "head": snap["head"]}
+    jobs = [{"id": f"settle-{a['id']}", "pr": {"id": snap["id"]}, "trigger": "moved",
+             "thread_id": a["thread_id"], "arm_id": a["arm_id"], "status": "ready",
+             "verdict": "addressed", "mechanical": True} for a in settled_threads]
+    rails = followup.reapproval_blockers(snap, synthetic, jobs, me)
+    why += [r for r in rails if not r.endswith("addressed yet")]
+    if no_new_commits and not asks:
+        why.append("no new commits of the author's since your approval")
+    return ("hold", why) if why else ("approve", [])
+
+
+def needs_you(asks: list[dict], result: dict | None, approving: bool) -> list[str]:
+    """What in a check needs your judgment, as reasons; [] when nothing does. Pure.
+    `approving` is whether a re-approval is in play (approval_candidate): then a change
+    you haven't seen needs you too. A hold that only waits on someone else (another
+    reviewer's change request, an ask the author agreed to but hasn't done) doesn't."""
+    out = []
+    verdicts = (result or {}).get("asks") or {}
+    for a in asks:
+        v = verdicts.get(a["id"])
+        if not v or ask_settled(a, v):
+            continue
+        if followup.response_needs_you(v["response"]):
+            out.append(f"{a['id']} ({a['where']}): {v['response'].replace('_', ' ')}"
+                       + (f" ({v['note']})" if v["note"] else ""))
+    if approving:
+        ids = {a["id"] for a in asks}
+        for b in (result or {}).get("beyond") or []:
+            if str(b.get("for") or "").strip() not in ids:
+                out.append(f"new change you haven't seen: {b.get('what') or ''}")
+    return out
+
+
+_SHA = re.compile(r"\b[0-9a-f]{7,40}\b")
+
+
+def evidence_shas(asks: list[dict], result: dict | None) -> list[str]:
+    """The fixing commits the settled asks cite (short or full shas), in order."""
+    out = []
+    for a in asks:
+        v = ((result or {}).get("asks") or {}).get(a["id"])
+        if v and v["asks"] and v["response"] == "done":
+            out += [m for m in _SHA.findall(v.get("evidence") or "") if m not in out]
+    return out
+
+
+# --- your own PRs ----------------------------------------------------------------------
+
+
+def route_comment(ask: dict, assessment: dict | None, af: dict) -> tuple[str, str]:
+    """("clear" | "autofix" | "josh", why) for one comment waiting on you. Pure. An
+    acknowledgement clears; everything else follows auto-fix's own rules: whether it
+    takes the comment at all (watcher/autofix.py `candidates`) and its verdict on the
+    assessment (`decide`), with `af` the `[autofix]` settings."""
+    from watcher import autofix
+    if is_ack(ask["body"]):
+        return "clear", "only an acknowledgement, nothing to answer"
+    if ask["where"] != "inline":
+        return "josh", "a top-level comment or change request: auto-fix only handles review threads"
+    if not eligible(ask, af):
+        return "josh", f"auto-fix doesn't take this {ask['kind']}"
+    if assessment is None:
+        return "josh", "not assessed"
+    if assessment.get("error"):
+        return "josh", f"couldn't assess: {assessment['error']}"
+    stop = autofix.decide(assessment, float(af.get("min_confidence") or 0.9),
+                          int(af.get("max_effort", 1)))
+    if stop:
+        return "josh", stop
+    return "autofix", assessment.get("plan") or ""
+
+
+def eligible(ask: dict, af: dict) -> bool:
+    """Whether auto-fix would pick the comment up (watcher/autofix.py `candidates`)."""
+    from watcher import autofix
+    return bool(autofix.candidates([{"body": ask["body"]}],
+                                   af.get("categories") or ["nit", "suggestion"]))
+
+
+# --- the run ---------------------------------------------------------------------------
+
+
+def _claude(prompt: str, cfg: dict, cwd: Path, allowed: list[str], timeout: int) -> str:
+    argv = ["claude", "-p", "--model", cfg["models"]["followup"], "--output-format", "json",
+            "--permission-mode", "dontAsk", "--strict-mcp-config", "--allowedTools", *allowed,
+            "--disallowedTools", "Write", "Edit", "NotebookEdit", "Bash(gh:*)", "Bash(curl:*)",
+            "Bash(git push:*)", "WebFetch", "WebSearch", "Agent"]
+    proc = subprocess.run(argv, input=prompt, capture_output=True, text=True, cwd=str(cwd),
+                          env=followup._env(), timeout=timeout)
+    envelope = json.loads(proc.stdout or "{}")
+    if envelope.get("is_error") or not envelope.get("result"):
+        raise RuntimeError(f"claude failed: {str(envelope.get('result') or proc.stderr)[:200]}")
+    return envelope["result"]
+
+
+def check(snap: dict, cfg: dict, base: str, approval: dict | None,
+          use_claude: bool = True) -> dict:
+    """One PR-level check: every ask of yours, how the author responded, and what else
+    changed in their commits since `base` (your approved commit when `approval` is the
+    approval_candidate, else the commit your latest touch saw). Returns {asks, result,
+    rebased, decision ("approve" | "hold" | "none" when no re-approval is in play), why,
+    needs}. Reads the local clone and runs Claude; writes nothing to GitHub."""
+    me = cfg["me"]
+    asks = my_asks(snap, me)
+    out = {"asks": asks, "result": None, "rebased": False, "base": base}
+    clone = settings.path_of(cfg["repos_root"]) / snap["repo"]
+    try:
+        if not (clone / ".git").exists():
+            raise RuntimeError(f"no local clone at {clone}")
+        rng = author_commits(clone, snap["number"], snap.get("base_ref") or "main", base,
+                             snap["head"])
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        return {**out, "decision": "hold", "why": [f"couldn't read the commits: {exc}"],
+                "needs": [], "error": str(exc)[:300]}
+    out["rebased"] = rng["rebased"]
+    no_new = not rng["rebased"] and not rng["commits"]
+    if not rng["rebased"] and (asks or not no_new):
+        if not use_claude:
+            return {**out, "decision": "hold", "why": ["not judged (--no-claude)"], "needs": []}
+        since = (approval or {}).get("submitted_at") or ""
+        others = others_since(snap, me, since)
+        prompt = APPROVE_PROMPT.format(
+            me=me, reviewed="approved" if approval else "last reviewed",
+            repo=snap["repo"], number=snap["number"], title=snap["title"],
+            author=snap["author"], approved_short=base[:8], head_short=snap["head"][:8],
+            asks="\n\n".join(_ask_text(a) for a in asks) or "(none)",
+            others="\n".join(f"- @{o['author']} ({o['url']}): {o['body'][:1500]}"
+                             for o in others) or "(none)",
+            commits=rng["commits"] or "(none)", diff=rng["diff"][:DIFF_LIMIT] or "(none)",
+            clone=clone)
+        try:
+            text = _claude(prompt, cfg, settings.workspace(cfg),
+                           ["Read", "Grep", "Glob", f"Bash(git -C {clone} show:*)",
+                            f"Bash(git -C {clone} log:*)", f"Bash(git -C {clone} diff:*)"],
+                           int(cfg["watcher"]["followup_timeout"]))
+            out["result"] = parse_approve_result(text, [a["id"] for a in asks])
+        except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+            return {**out, "decision": "hold", "why": [f"couldn't judge it: {exc}"],
+                    "needs": [], "error": str(exc)[:300]}
+    if approval:
+        decision, why = route_approval(snap, me, asks, out["result"], rng["rebased"], no_new)
+    else:
+        decision, why = "none", []
+    return {**out, "decision": decision, "why": why,
+            "needs": needs_you(asks, out["result"], bool(approval))}
+
+
+def evaluate_others(snap: dict, cfg: dict, use_claude: bool = True,
+                    last_push_required: bool = False) -> dict:
+    approval = approval_candidate(snap, cfg["me"], last_push_required)
+    r = check(snap, cfg, approval["commit"], approval, use_claude)
+    return {"pr": snap, "approved_at": approval["submitted_at"],
+            "approved_commit": approval["commit"], **r}
+
+
+def _reuse_assessment(ask: dict) -> dict | None:
+    from watcher import autofix
+    for j in autofix.all_jobs():
+        if j.get("thread_id") == ask.get("thread_id") and j.get("assessment") \
+                and (j.get("body") or "").strip() == (ask.get("body") or "").strip():
+            return j["assessment"]
+    return None
+
+
+def assess(row: dict, ask: dict, cfg: dict) -> dict:
+    """The auto-fix assessment for one inline comment, in a throwaway worktree at the
+    PR's head. Never edits; the worktree is removed afterwards."""
+    from watcher import autofix
+    reused = _reuse_assessment(ask)
+    if reused:
+        return {**reused, "reused": True}
+    repo, number = row["url"].rstrip("/").split("/")[-3], int(row["url"].rstrip("/").split("/")[-1])
+    clone = settings.path_of(cfg["repos_root"]) / repo
+    if not (clone / ".git").exists():
+        return {"error": f"no local clone at {clone}"}
+    wt = WORKTREES / f"{repo}-{number}-{ask['thread_id'][-8:]}"
+    try:
+        followup._git(clone, "fetch", "-q", "origin", f"pull/{number}/head")
+        head = followup._git_out(clone, "rev-parse", "FETCH_HEAD").strip()
+        WORKTREES.mkdir(parents=True, exist_ok=True)
+        if wt.exists():
+            followup._git(clone, "worktree", "remove", "--force", str(wt))
+            shutil.rmtree(wt, ignore_errors=True)
+        followup._git_out(clone, "worktree", "add", "-q", "--detach", str(wt), head)
+        rest = ask.get("thread") or []
+        thread = ("\nLater in the thread:\n" + "\n".join(
+            f"- @{c.get('author')}: {(c.get('body') or '')[:1500]}" for c in rest[1:])
+                  + "\n") if len(rest) > 1 else ""
+        prompt = autofix.ASSESS_PROMPT.format(
+            me=cfg["me"], org=cfg["org"], repo=repo, number=number, title=row.get("title") or "",
+            pr_url=row["url"], reviewer=ask["actor"], kind=ask["kind"], path=ask["path"],
+            line="see the comment", comment_url=ask["url"], comment=ask["body"], thread=thread)
+        text = _claude(prompt, cfg, wt, ["Read", "Grep", "Glob"],
+                       int(cfg["autofix"].get("assess_timeout") or 600))
+        return autofix.parse_assessment(text)
+    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+        return {"error": str(exc)[:200]}
+    finally:
+        followup._git(clone, "worktree", "remove", "--force", str(wt))
+        shutil.rmtree(wt, ignore_errors=True)
+
+
+def evaluate_mine(row: dict, cfg: dict, use_claude: bool = True) -> list[dict]:
+    a_cfg = cfg["autofix"]
+    out = []
+    for ask in followup.answer_asks(row):
+        assessment = None
+        if ask["where"] == "inline" and not is_ack(ask["body"]) and eligible(ask, a_cfg):
+            assessment = assess(row, ask, cfg) if use_claude else None
+        bucket, why = route_comment(ask, assessment, a_cfg)
+        out.append({"ask": ask, "bucket": bucket, "why": why, "assessment": assessment})
+    return out
+
+
+def run(cfg: dict, only: str = "", use_claude: bool = True) -> dict:
+    """Every bucket's entries. Reads GitHub and runs Claude; writes nothing to GitHub."""
+    from triage import mine
+    from watcher import gh
+    me, bots = cfg["me"], set(cfg["watcher"]["bots"])
+    tok = gh.token()
+    found, _ = gh.search(me, cfg["org"], tok)
+    others = {pid: v["kind"] for pid, v in found["prs"].items() if v["kind"] != "mine"}
+    snaps = gh.details(others, bots, tok) if others else {}
+    rules: dict[tuple[str, str], bool] = {}
+
+    def strict(s: dict) -> bool:
+        key = (s["repo"], s.get("base_ref") or "main")
+        if key not in rules:
+            rules[key] = mine.last_push_required(cfg["org"], *key)
+        return rules[key]
+
+    cands = [(s, strict(s)) for s in snaps.values()
+             if (not only or s["url"] == only) and approval_candidate(s, me, strict(s))]
+    rows = [r for r in mine.mine_triage(me, bots) if not only or r["url"] == only]
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        approvals = list(pool.map(lambda sc: evaluate_others(sc[0], cfg, use_claude, sc[1]),
+                                  cands))
+        mine_results = list(pool.map(lambda r: (r, evaluate_mine(r, cfg, use_claude)),
+                                     [r for r in rows if followup.answer_asks(r)]))
+    return {"approvals": approvals, "mine": mine_results}
+
+
+def _pr_head(pr_url: str, title: str) -> str:
+    from triage import priority
+    parts = pr_url.rstrip("/").split("/")
+    key = priority.ticket(title, pr_url)
+    rest = re.sub(r"^\[?(?:CONN|WS)-\d+\]?:?\s*", "", title).strip()
+    return f"**{parts[-3]}#{parts[-1]}** · {key} ({rest[:90]})\n🔗 {pr_url}"
+
+
+def report(results: dict, generated: str) -> str:
+    """The dry run as markdown, grouped by what would happen."""
+    approve, hold = [], []
+    for r in results["approvals"]:
+        pr = r["pr"]
+        head = _pr_head(pr["url"], pr["title"])
+        summary = ((r.get("result") or {}).get("summary") or "").strip()
+        per_ask = []
+        for a in r["asks"]:
+            v = ((r.get("result") or {}).get("asks") or {}).get(a["id"])
+            if v:
+                what = "asks nothing" if not v["asks"] else v["response"].replace("_", " ")
+                exact = " exactly as asked" if v["exactly"] else ""
+                per_ask.append(f"  - {a['id']} ({a['where']}, {a['url']}): {what}{exact}"
+                               + (f", {v['evidence']}" if v["evidence"] else "")
+                               + (f": {v['note']}" if v["note"] else ""))
+        block = head + (f"\n- {summary}" if summary else "") + ("\n" + "\n".join(per_ask) if per_ask else "")
+        if r["decision"] == "approve":
+            approve.append(block + "\n- Why: every ask settled, nothing else changed, rails hold.")
+        else:
+            hold.append(block + "\n- Held: " + "; ".join(r["why"]))
+    implement, clear, josh = [], [], []
+    for row, entries in results["mine"]:
+        head = _pr_head(row["url"], row.get("title") or "")
+        for e in entries:
+            a = e["ask"]
+            where = Path(a["path"]).name if a.get("path") else a["where"]
+            line = f"- {a['kind']} · {a['actor']} · {where} ({a['url']}): {e['why']}"
+            {"autofix": implement, "clear": clear, "josh": josh}[e["bucket"]].append((head, line))
+
+    def group(items: list[tuple[str, str]]) -> list[str]:
+        out, seen = [], {}
+        for head, line in items:
+            seen.setdefault(head, []).append(line)
+        for head, lines in seen.items():
+            out.append(head + "\n" + "\n".join(lines))
+        return out
+
+    parts = [f"# Auto-settle dry run, {generated}", "",
+             "Read-only: nothing was posted, resolved, pushed or committed. Built by "
+             "`bin/watcher autosettle --dry-run` (watcher/settle.py).", ""]
+    for title, blocks in (("Would auto-approve (re-approve)", approve),
+                          ("Would auto-implement (your PRs)", group(implement)),
+                          ("Would clear (acknowledgement only)", group(clear)),
+                          ("Needs Josh: others' PRs you approved, held", hold),
+                          ("Needs Josh: comments on your PRs", group(josh))):
+        parts += [f"## {title} ({len(blocks)})", ""]
+        parts += [b + "\n" for b in blocks] or ["None.", ""]
+    return "\n".join(parts)
+
+
+def main(args, cfg: dict) -> int:
+    if not args.dry_run:
+        print("autosettle only runs as --dry-run: the live mode isn't built", file=sys.stderr)
+        return 2
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    now = datetime.now(ZoneInfo("America/Denver"))
+    results = run(cfg, args.only or "", not args.no_claude)
+    text = report(results, now.strftime("%b %-d %H:%M %Z"))
+    if args.out:
+        Path(args.out).expanduser().write_text(text)
+        print(f"wrote {args.out}")
+    else:
+        print(text)
+    return 0

@@ -19,8 +19,15 @@ is armed on your latest comment in it and fires once, on whichever comes first:
   reply     a human other than you comments after it
   outdated  GitHub marks the thread outdated (a later commit changed its lines)
             when it wasn't outdated at arm time
-  moved     the thread was already outdated when you commented, the head has moved
-            since, and the commits since touch the thread's file (ctx.paths_changed)
+  moved     the head has moved and the commits touch the thread's file
+            (ctx.paths_changed), while GitHub doesn't mark the thread outdated: either it
+            was already outdated when you commented (commits since your comment count),
+            or the fix landed on other lines of the file than the one you commented on
+            (commits since `push_base` count, and only real work: ctx.real_work)
+`push_base` is the head the thread's file was last checked at. A new arm starts it at
+the arm's head; an arm saved without one starts it at the head it's first seen with, so
+pushes from before that tick never fire. A check that finds the file untouched moves it
+to the current head, so each push is compared once.
 A thread you resolve yourself disarms silently; one resolved by someone else after
 the head moved counts as "outdated". It re-arms only when you comment again.
 
@@ -46,6 +53,14 @@ An item that @mentions you is left to its mention event. The arm is your latest
 touch on the PR (`my_last_touch`); a new review or comment of yours re-arms it, so
 only responses after that count. Each response fires once (its key: the head sha,
 ic:<id> or rv:<id>). An approval or a dismissal of your change request disarms it.
+
+When no change request of yours stands but you've left top-level comments or review
+bodies on someone else's PR (`top_level_asks`), an "asks" event fires the same way for
+the author's responses since your latest touch: a top-level comment or review body, an
+@mention of you (which then isn't a mention event: the asks follow-up answers it), or
+real commits pushed. Whether a comment actually asks for anything is the follow-up's
+call (watcher/settle.py), so an FYI never holds anything. A PR saved before asks were
+tracked records the responses already there as seen, without firing.
 """
 
 from __future__ import annotations
@@ -77,6 +92,9 @@ class Ctx:
     real_work: Callable[[str, int, str, str], bool | None] = field(
         default=lambda repo, number, base, head: None
     )
+    # Track responses to your top-level comments as "asks" events (auto_settle isn't
+    # off). Without it those @mentions stay mention events.
+    track_asks: bool = True
 
 
 def _human(item: dict, me: str) -> bool:
@@ -221,6 +239,7 @@ def _arm(thread: dict, i: int, pr: dict, me: str) -> dict:
         "arm_commit": c.get("original_commit") or c.get("commit") or "",
         "arm_head": pr["head"],
         "outdated_at_arm": thread["outdated"],
+        "push_base": pr["head"],
         "blocking": thread_blocking(thread, me),
         "fired": None,
     }
@@ -252,6 +271,7 @@ def _diff_threads(pr: dict, prev_threads: dict, first_sight: bool, ctx: Ctx
         rearm = armed is None or armed["arm_id"] != thread["comments"][mine_at]["id"]
         if rearm:
             armed = _arm(thread, mine_at, pr, ctx.me)
+        armed.setdefault("push_base", pr["head"])
         out[thread["id"]] = armed
         if armed["fired"]:
             continue
@@ -280,6 +300,15 @@ def _diff_threads(pr: dict, prev_threads: dict, first_sight: bool, ctx: Ctx
             changed = ctx.paths_changed(pr["repo"], armed["arm_commit"], pr["head"])
             if changed and thread["path"] in changed:
                 trigger = "moved"
+        elif not armed["outdated_at_arm"] and pr["head"] != armed["push_base"]:
+            base = armed["push_base"]
+            changed = (None if ctx.seeding or first_sight
+                       else ctx.paths_changed(pr["repo"], base, pr["head"]))
+            if (changed and thread["path"] in changed
+                    and ctx.real_work(pr["repo"], pr["number"], base, pr["head"]) is not False):
+                trigger = "moved"
+            elif changed is not None or ctx.seeding or first_sight:
+                armed["push_base"] = pr["head"]
         if not trigger:
             continue
         if trigger in ("outdated", "moved"):
@@ -353,7 +382,10 @@ def _mention_items(pr: dict, me: str) -> list[tuple[str, str, dict, dict | None]
             if _human(c, me) and rx.search(c.get("body") or "")]
 
 
-def _diff_mentions(pr: dict, prev: dict | None, ctx: Ctx) -> tuple[list[dict], list[str]]:
+def _diff_mentions(pr: dict, prev: dict | None, ctx: Ctx,
+                   covered: set[str] = frozenset()) -> tuple[list[dict], list[str]]:
+    """Mention events, and the seen ids to save. `covered` are mentions another event
+    answers (`asks_cover`): marked seen, never fired."""
     hits = _mention_items(pr, ctx.me)
     seen = set((prev or {}).get("mentions_seen", []))
     ids = sorted(seen | {k for _, k, _, _ in hits})
@@ -361,7 +393,8 @@ def _diff_mentions(pr: dict, prev: dict | None, ctx: Ctx) -> tuple[list[dict], l
         return [], ids
     events = []
     for where, key, c, t in hits:
-        if key in seen or (prev is None and not _after_cutoff(c.get("created_at"), ctx.cutoff)):
+        if key in seen or key in covered or (
+                prev is None and not _after_cutoff(c.get("created_at"), ctx.cutoff)):
             continue
         events.append({
             "type": "mention", "pr": _pr_ref(pr), "actor": c["author"], "where": where,
@@ -470,6 +503,109 @@ def _diff_change_request(pr: dict, prev: dict | None, ctx: Ctx
     }], arm
 
 
+# --- responses to your top-level comments on others' PRs ---------------------------
+
+
+def _strip_footer(body: str) -> str:
+    return re.sub(r"\*?\(?Drafted with Claude[^\n]*$", "", (body or "").strip()).strip()
+
+
+def top_level_asks(pr: dict, me: str) -> list[dict]:
+    """Your top-level PR comments and review bodies with text, oldest first: {at, url,
+    body}. A re-approval body ("Reapproving, …", watcher/followup.py reapproval_body)
+    isn't one."""
+    out = [{"at": c.get("created_at") or "", "url": c.get("url") or "", "body": c["body"]}
+           for c in pr["issue_comments"] if c["author"] == me and _strip_footer(c["body"])]
+    for r in pr["reviews"]:
+        body = _strip_footer(r.get("body") or "")
+        if r["author"] == me and r["state"] != "PENDING" and body and not body.startswith("Reapproving"):
+            out.append({"at": r.get("submitted_at") or "", "url": r.get("url") or "",
+                        "body": r["body"]})
+    return sorted(out, key=lambda a: a["at"])
+
+
+ASK_TRIGGERS = ("pushed", "review", "commented", "mentioned")
+
+
+def _ask_responses(pr: dict, me: str, since: str) -> list[tuple[str, str, dict]]:
+    """(trigger, key, item) for the author's top-level comments and review bodies after
+    `since`; one that @mentions you is "mentioned"."""
+    author, rx = pr["author"], mention_re(me)
+    out = []
+    for c in pr["issue_comments"]:
+        if c["author"] == author and _human(c, me) and (c.get("created_at") or "") > since:
+            t = "mentioned" if rx.search(c.get("body") or "") else "commented"
+            out.append((t, f"ic:{c['id']}", {**c, "at": c.get("created_at")}))
+    for r in pr["reviews"]:
+        if (r["author"] == author and _human(r, me) and r["state"] != "PENDING"
+                and (r.get("body") or "").strip() and (r.get("submitted_at") or "") > since):
+            t = "mentioned" if rx.search(r.get("body") or "") else "review"
+            out.append((t, f"rv:{r['id']}", {**r, "at": r.get("submitted_at")}))
+    return out
+
+
+def asks_cover(pr: dict, me: str) -> set[str]:
+    """Seen ids (ic:<id>, rv:<id>) of the author's @mentions of you that the asks event
+    handles, so `_diff_mentions` leaves them alone."""
+    if standing_change_request(pr, me) or not top_level_asks(pr, me):
+        return set()
+    return {k for t, k, _ in _ask_responses(pr, me, my_last_touch(pr, me)) if t == "mentioned"}
+
+
+def _diff_asks(pr: dict, prev: dict | None, ctx: Ctx) -> tuple[list[dict], dict | None]:
+    """The author's responses to your top-level comments since the last tick, as at most
+    one "asks" event, and the arm to save (None while a change request of yours stands,
+    which `_diff_change_request` covers, or when you've left no top-level comment)."""
+    me, author = ctx.me, pr["author"]
+    asks = top_level_asks(pr, me)
+    if not ctx.track_asks or standing_change_request(pr, me) or not asks:
+        return [], None
+    since = my_last_touch(pr, me)
+    old = (prev or {}).get("asks")
+    upgrade = prev is not None and "asks" not in prev
+    if old and old.get("since") == since:
+        arm = {**old, "fired": list(old.get("fired") or [])}
+    else:
+        mine = [r for r in pr["reviews"] if r["author"] == me and r["state"] != "PENDING"]
+        latest = max(mine, key=lambda r: r.get("submitted_at") or "", default=None)
+        live = old is not None and (not latest or (latest.get("submitted_at") or "") != since)
+        base = pr["head"] if live or not latest else (latest.get("commit") or pr["head"])
+        arm = {"since": since, "fired": [], "base": base}
+    found = _ask_responses(pr, me, since)
+    fired = set(arm["fired"])
+    head_key = f"push:{pr['head']}"
+    if pr["head"] and arm["base"] and pr["head"] != arm["base"] and head_key not in fired:
+        real = (None if ctx.seeding or upgrade
+                else ctx.real_work(pr["repo"], pr["number"], arm["base"], pr["head"]))
+        if real is False:
+            fired.add(head_key)
+        else:
+            found.append(("pushed", head_key, {"at": "", "url": f"{pr['url']}/files"}))
+    new = [(t, k, i) for t, k, i in found if k not in fired]
+    arm["fired"] = sorted(fired | {k for _, k, _ in new})
+    if ctx.seeding or upgrade:
+        return [], arm
+    if prev is None:
+        new = [(t, k, i) for t, k, i in new
+               if t == "pushed" or _after_cutoff(i.get("at"), ctx.cutoff)]
+    if not new:
+        return [], arm
+    triggers = [t for t in ASK_TRIGGERS if any(x == t for x, _, _ in new)]
+    said = [i for t, _, i in new if t != "pushed"]
+    first = said[0] if said else None
+    return [{
+        "type": "asks", "trigger": triggers[0], "triggers": triggers,
+        "pr": _pr_ref(pr), "actor": author,
+        "response_key": ",".join(sorted(k for _, k, _ in new)),
+        "arm_commit": arm["base"], "head": pr["head"], "since": since, "asks": asks,
+        "responses": [{"trigger": t, "body": i.get("body") or "", "url": i.get("url"),
+                       "at": i.get("at")} for t, _, i in new],
+        "url": (first or {}).get("url") or f"{pr['url']}/files",
+        "first_line": _first_line((first or {}).get("body") or ""),
+        "blocking": any(comment_kind.kind(a["body"]) == "blocking" for a in asks),
+    }], arm
+
+
 # --- entry point -----------------------------------------------------------------
 
 
@@ -487,11 +623,14 @@ def diff_pr(pr: dict, prev: dict | None, ctx: Ctx) -> tuple[list[dict], dict]:
     else:
         events, threads = _diff_threads(pr, (prev or {}).get("threads", {}), first_sight, ctx)
         rerequests, requests_seen = _diff_rerequests(pr, prev, ctx)
-        mentions, mentions_seen = _diff_mentions(pr, prev, ctx)
+        mentions, mentions_seen = _diff_mentions(
+            pr, prev, ctx, asks_cover(pr, ctx.me) if ctx.track_asks else set())
         answers, cr = _diff_change_request(pr, prev, ctx)
-        events += rerequests + mentions + answers
+        responses, asks = _diff_asks(pr, prev, ctx)
+        events += rerequests + mentions + answers + responses
         state = {"kind": "others", "seen": [], "threads": threads,
-                 "requests_seen": requests_seen, "mentions_seen": mentions_seen, "cr": cr}
+                 "requests_seen": requests_seen, "mentions_seen": mentions_seen, "cr": cr,
+                 "asks": asks}
     state.update({"repo": pr["repo"], "number": pr["number"], "updated_at": pr["updated_at"],
                   "head": pr["head"], "missing_ticks": 0})
     return events, state

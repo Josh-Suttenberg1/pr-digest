@@ -6,4 +6,6 @@ if [ -L "$SELF" ]; then
   case "$T" in /*) SELF="$T" ;; *) SELF="$(dirname "$SELF")/$T" ;; esac
 fi
 REPO="$(cd "$(dirname "$SELF")/.." && pwd)"
+# Callers such as the prdigest:// handler run with launchd's bare PATH, where gh is missing.
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 cd "$REPO" && exec "$REPO/.venv/bin/python" -m watcher "$@"

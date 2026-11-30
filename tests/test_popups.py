@@ -144,6 +144,21 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual((prior["since"], prior["team"]), ("2026-11-10T09:00:00Z", True))
 
 
+class PruneTest(unittest.TestCase):
+    def test_records_older_than_fourteen_days_are_forgotten(self):
+        from datetime import datetime, timezone
+        path = Path(tempfile.mkdtemp()) / "popups.json"
+        popups.record("pr-ui-1", {"kind": "pr", "pr": PR, "sent_at": "2026-11-01T00:00:00Z"}, path)
+        popups.record("pr-ui-2", {"kind": "pr", "pr": PR, "sent_at": "2026-11-20T00:00:00Z"}, path)
+        popups.record("pr-ui-3", {"kind": "pr", "pr": PR, "sent_at": "garbage"}, path)
+        now = datetime(2026, 11, 30, tzinfo=timezone.utc)
+        rec = Rec()
+        with mock.patch.object(notify, "withdraw", rec):
+            self.assertEqual(popups.prune(path=path, now=now), ["pr-ui-1"])
+        self.assertEqual(sorted(popups.load(path)), ["pr-ui-2", "pr-ui-3"])
+        self.assertEqual(rec.calls, [])          # only the record goes
+
+
 def entry(kind, pr=PR, **kw):
     return {"kind": kind, "pr": dict(pr), "color": "red", "sent_at": "2026-11-10T10:00:00Z", **kw}
 

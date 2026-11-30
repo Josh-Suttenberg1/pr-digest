@@ -107,14 +107,16 @@ class MenuRenderTest(unittest.TestCase):
                     steps=[{"step": "assess", "ok": False, "detail": "Claude disagrees"}])]
         s = menu.build_sections(data, [], nick=NICK, now=NOW, autofix_jobs=jobs)
         self.assertEqual(s["title"], "🔴1")
-        lines = self.render(menu.mine_rows, s["mine_view"], NICK, 2)
-        self.assertTrue(lines[1].startswith("🔴 ABC-123 · Claude couldn't auto-fix Woods's nit: Claude disagrees"))
+        lines = self.render(menu.action_rows, s, NICK, 2)
+        self.assertEqual([x.split(" | ")[0] for x in lines[:2]],
+                         ["Requires action", "── My PRs ──"])
+        self.assertTrue(lines[2].startswith("🔴 ABC-123 (api) · Claude couldn't auto-fix Woods's nit: Claude disagrees"))
         self.assertTrue(any("couldn’t auto-fix: Claude disagrees" in x for x in lines
                             if x.startswith("--Nit")))
         self.assertIn("--Auto-fix (1) | color=#888888", lines)
         self.assertTrue(any(x.startswith("----✗ assess") for x in lines))
 
-    def test_done_for_you_sits_before_nothing_needed_with_its_proof(self):
+    def test_done_for_you_is_a_notification_before_nothing_needed_with_its_proof(self):
         done = fix("T1", "done", done_at=at(1), commit_sha="a1b2c3d4e5", resolved=True,
                    summary="renamed t", reply_text="Done — renamed t in [a1b2c3d](x).\n\nDrafted with Claude 🤖\n",
                    reply_url=f"{URL}#discussion_r9", rerequested=True)
@@ -125,9 +127,11 @@ class MenuRenderTest(unittest.TestCase):
                                                "reason": "2 approvals"}]}}
         s = menu.build_sections(data, [], nick=NICK, now=NOW, autofix_jobs=[done])
         with unittest.mock.patch.object(menu, "_org", return_value="acme"):
-            lines = self.render(menu.others_rows, s, NICK)
+            lines = self.render(menu.note_rows, s, NICK)
         top = [x.split(" | ")[0] for x in lines if not x.startswith("--")]
-        self.assertLess(top.index("Done for you"), top.index("Nothing needed (1)"))
+        self.assertEqual(top[0], "Notifications")
+        done_at = next(i for i, x in enumerate(top) if x.startswith("✅ ABC-123"))
+        self.assertLess(done_at, top.index("Nothing needed (1)"))
         row_line = next(x for x in lines if x.startswith("✅ ABC-123"))
         self.assertIn("Fixed Woods's nit · pushed a1b2c3d, replied, resolved", row_line)
         self.assertIn("----Commit a1b2c3d | href=https://github.com/acme/api/commit/a1b2c3d4e5", lines)

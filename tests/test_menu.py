@@ -5,6 +5,7 @@ import unittest.mock
 
 import swiftbar_plugin as menu
 from triage import mine
+from triage import priority as P
 
 ME = "me-login"
 
@@ -115,6 +116,18 @@ class BuildSectionsTest(unittest.TestCase):
                          ["Waiting on dev to answer you · 0 of 2 approvals",
                           "dev opened it · 0 approvals, no change requests"])
 
+    def test_a_review_whose_draft_is_being_written_is_a_notification_not_nothing_needed(self):
+        owed_st = st(1, bucket="needs_you", waiting_since="2026-01-01T00:00:00Z")
+        data = self.data(reviews={"needs_you": [owed_st]}, legacy=[legacy(1)])
+        s = menu.build_sections(data, [], drafts={owed_st["pr_url"]: {"state": None}})
+        self.assertEqual(s["nothing"], [])
+        [e] = s["owed"]
+        self.assertTrue(e["drafting"])
+        self.assertTrue(e["reason"].startswith("Claude is drafting your review · "))
+        self.assertEqual(s["notes"], [e])
+        self.assertEqual(s["action_others"], [])
+        self.assertEqual(s["count"], 0)
+
     def test_other_prs_needs_you_mixes_follow_ups_and_reviews_by_severity(self):
         def job(pr_id, blocking):
             return {"id": f"j{pr_id}", "status": "ready", "created_at": "2026-01-01T00:00:00Z",
@@ -130,7 +143,7 @@ class BuildSectionsTest(unittest.TestCase):
                          [("1", "red"), ("2", "yellow"), ("3", "yellow"), ("4", "green")])
         self.assertEqual(s["title"], "🔴1 🟡2")
 
-    def test_other_prs_render_needs_you_waiting_then_a_collapsed_nothing_needed(self):
+    def test_others_prs_split_between_action_and_notifications(self):
         import contextlib
         import io
         data = self.data(
@@ -143,17 +156,19 @@ class BuildSectionsTest(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), \
                 unittest.mock.patch.object(menu, "_reviews_on", return_value=False):
-            menu.others_rows(s, {})
+            menu.action_rows(s, {})
+            menu.note_rows(s, {})
         top = [x.split(" | ")[0].strip("─ ") for x in out.getvalue().splitlines()
-               if not x.startswith("--")]
-        self.assertEqual(top[0], "Other PRs")
-        self.assertEqual([x for x in top if x in ("Needs you", "Waiting on others")],
-                         ["Needs you", "Waiting on others"])
+               if not x.startswith("--") and "Dismiss" not in x]
+        self.assertEqual(top[:2], ["Requires action", "Other PRs"])
+        self.assertTrue(top[2].startswith("🟢 ABC-1 (api) · "))        # the review you owe
+        self.assertEqual(top[3], "Notifications")
+        self.assertTrue(top[4].startswith(menu.NO_DOT + "ABC-2 (api) · Waiting on dev"))
         self.assertEqual(top[-1], "Nothing needed (1)")
         nested = [x for x in out.getvalue().splitlines() if x.startswith("--⚪ ABC-3")]
         self.assertEqual(len(nested), 1)        # the ⚪ row sits inside the submenu
-        self.assertTrue(any(x.startswith("----") and "Open on GitHub" in x
-                            for x in out.getvalue().splitlines()))
+        self.assertIn("href=https://github.com/acme/api/pull/3", nested[0])  # the row opens it
+        self.assertNotIn("Open on GitHub", out.getvalue())
 
     def test_a_parked_review_in_nothing_needed_can_still_start_a_review(self):
         import contextlib
@@ -165,13 +180,74 @@ class BuildSectionsTest(unittest.TestCase):
         with contextlib.redirect_stdout(out), \
                 unittest.mock.patch.object(menu, "_reviews_on", return_value=True), \
                 unittest.mock.patch.object(menu, "review_status", return_value={}):
-            menu.others_rows(s, {})
+            menu.note_rows(s, {})
         lines = out.getvalue().splitlines()
         review = [x for x in lines if "Review with Claude" in x]
         self.assertEqual(len(review), 1)
         self.assertTrue(review[0].startswith("----Review with Claude"))   # inside the row
         self.assertIn("param2=api#5", review[0])
         self.assertTrue(any(x.startswith("----Open in Claude") for x in lines))
+
+    def test_a_well_approved_pr_offers_no_review_run(self):
+        import contextlib
+        import io
+        done = st(7, bucket="needs_you", head_sha="abc1234", tier=0)
+        out = io.StringIO()
+        draft = {"draft": {"current": False, "severity": "", "counts": "", "path": "/d.md"}}
+        with contextlib.redirect_stdout(out), \
+                unittest.mock.patch.object(menu, "_reviews_on", return_value=True), \
+                unittest.mock.patch.object(menu, "review_status", return_value=draft):
+            menu.other_block({"url": done["pr_url"], "title": "t", "reason": "well approved",
+                              "st": done}, {}, depth=1)
+        lines = out.getvalue()
+        self.assertIn("----Read draft", lines)
+        self.assertIn("----Open in Claude", lines)
+        self.assertNotIn("Re-run review", lines)
+        self.assertNotIn("Review with Claude", lines)
+
+    def test_a_pr_you_approved_offers_no_review_draft(self):
+        import contextlib
+        import io
+        approved = st(6, bucket="done", reason="you approved", head_sha="abc1234")
+        s = menu.build_sections(self.data(reviews={"done": [approved]}), [])
+        draft = {"draft": {"path": "/tmp/d.md", "current": False, "severity": "", "counts": ""}}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                unittest.mock.patch.object(menu, "_reviews_on", return_value=True), \
+                unittest.mock.patch.object(menu, "review_status", return_value=draft):
+            menu.note_rows(s, {})
+        lines = out.getvalue().splitlines()
+        self.assertFalse(any("Read draft" in x or "Re-run review" in x or "--open-claude" in x
+                             for x in lines))
+        self.assertTrue(any(x.startswith("----Open in Claude") for x in lines))
+
+    def test_every_row_with_a_dot_requires_action_and_no_other_row_does(self):
+        def job(pr_id, blocking):
+            return {"id": f"j{pr_id}", "status": "ready", "created_at": "2026-01-01T00:00:00Z",
+                    "trigger": "reply", "actor": "dev", "my_comment": "x", "blocking": blocking,
+                    "pr": {"id": pr_id, "url": f"https://github.com/acme/api/pull/{pr_id}",
+                           "title": f"ABC-{pr_id}: thing", "author": "dev"}}
+        data = self.data(
+            mine=[mine_row(20, True), mine_row(21, False)],
+            reviews={"needs_you": [st(3, bucket="needs_you")],
+                     "author": [st(4, reason="you commented; no new commits", bucket="author",
+                                   my_review=["2026-01-01T00:00:00Z", "abc"])],
+                     "well_approved": [st(5, reason="2 approvals", bucket="well_approved",
+                                          approvals=["a", "b"])],
+                     "done": [st(6, bucket="done", reason="you approved")]})
+        s = menu.build_sections(data, [job(1, True), job(2, False)])
+        action = s["action_mine"] + s["action_others"]
+        self.assertTrue(action and all(P.dot(e["color"]) and e["color"] in P.COLORS
+                                       for e in action))
+        self.assertTrue(s["notes"] and not any(e["color"] in P.COLORS for e in s["notes"]))
+        self.assertFalse(any(e["color"] in P.COLORS for e in s["nothing"]))
+        shown = action + s["notes"] + s["nothing"] + s["mine_drafts"]
+        urls = [e["url"] for e in shown]
+        self.assertEqual(len(urls), len(set(urls)))            # each PR in one place
+        self.assertEqual(sorted(urls), sorted(e["url"] for e in s["mine"] + s["mine_drafts"]
+                                              + s["others_needs"] + s["others_waiting"]
+                                              + s["nothing"]))
+        self.assertEqual(s["count"], sum(1 for e in action if e["color"] in P.COUNTED))
 
     def test_my_waiting_pr_is_not_repeated_in_everything_else(self):
         data = self.data(mine=[mine_row(9, True)], legacy=[legacy(9, author=ME, repo="web")])
@@ -196,14 +272,28 @@ def gql_pr(threads=(), reviews=(), comments=(), decision=None):
 
 
 class RowTextTest(unittest.TestCase):
+    def test_the_key_names_its_repo_shortly(self):
+        def head(repo, title="ABC-5: thing"):
+            return menu.row_text({"url": f"https://github.com/avetta/{repo}/pull/5",
+                                  "title": title, "color": "red", "reason": "x"})
+        self.assertTrue(head("processservice").startswith("🔴 ABC-5 (PS) · "))
+        self.assertTrue(head("process-domain").startswith("🔴 ABC-5 (PD) · "))
+        self.assertTrue(head("adminservice").startswith("🔴 ABC-5 (Admin) · "))
+        self.assertTrue(head("scoringservice").startswith("🔴 ABC-5 (Scoring) · "))
+        self.assertTrue(head("ui").startswith("🔴 ABC-5 (UI) · "))
+        self.assertTrue(head("workerbridgeservice").startswith("🔴 ABC-5 (WB) · "))
+        self.assertTrue(head("authservice").startswith("🔴 ABC-5 (authservice) · "))
+        # no ticket in the title: the key is already repo#number
+        self.assertTrue(head("processservice", "thing").startswith("🔴 processservice#5 · "))
+
     def test_a_row_without_a_dot_keeps_a_dots_width_so_keys_line_up(self):
         url = "https://github.com/acme/api/pull/5"
         plain = menu.row_text({"url": url, "title": "ABC-5: thing", "color": None,
                                "reason": "Ready · 2 of 2 approvals"})
         dotted = menu.row_text({"url": url, "title": "ABC-5: thing", "color": "red",
                                 "reason": "Ready · 2 of 2 approvals"})
-        self.assertTrue(plain.startswith(menu.NO_DOT + "ABC-5 · Ready · 2 of 2 approvals"))
-        self.assertTrue(dotted.startswith("🔴 ABC-5 · Ready"))
+        self.assertTrue(plain.startswith(menu.NO_DOT + "ABC-5 (api) · Ready · 2 of 2 approvals"))
+        self.assertTrue(dotted.startswith("🔴 ABC-5 (api) · Ready"))
         self.assertTrue(menu.NO_DOT[0].strip())     # leads with a non-whitespace blank
 
 
@@ -346,6 +436,95 @@ class ReviewStatusTest(unittest.TestCase):
             finally:
                 menu.REVIEW_INDEX, menu.REVIEW_STATE = old_index, old_state
 
+    def test_an_automatic_draft_in_progress_shows_running_with_no_review_button(self):
+        import tempfile
+        from pathlib import Path
+        from review import auto_draft
+        job = {"key": "api#1", "status": "running", "pid": 1, "kind": "full",
+               "started_at": 0}
+        lines = []
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(menu, "REVIEW_INDEX", Path(tmp)), \
+                unittest.mock.patch.object(menu, "REVIEW_STATE", Path(tmp)), \
+                unittest.mock.patch.object(auto_draft, "load_job", return_value=job), \
+                unittest.mock.patch.object(auto_draft, "_alive", return_value=True), \
+                unittest.mock.patch.object(menu, "_reviews_on", return_value=True), \
+                unittest.mock.patch.object(menu, "emit",
+                                           side_effect=lambda t, **kw: lines.append(t)):
+            self.assertTrue(menu.review_status("api#1", "abc")["running"]["auto"])
+            menu._draft_actions("api#1", "abc", "https://github.com/acme/api/pull/1")
+        self.assertTrue(lines[0].startswith("--Review running: automatic full draft"))
+        self.assertEqual(len(lines), 1)    # no Cancel, no Review with Claude
+
+    def test_re_run_review_shows_only_for_a_stale_or_failed_draft(self):
+        def items(status):
+            lines = []
+            with unittest.mock.patch.object(menu, "review_status", return_value=status), \
+                    unittest.mock.patch.object(menu, "_reviews_on", return_value=True), \
+                    unittest.mock.patch.object(menu, "emit",
+                                               side_effect=lambda t, **kw: lines.append(t)):
+                menu._draft_actions("api#1", "abc", "https://github.com/acme/api/pull/1")
+            return [x.split(" |")[0] for x in lines]
+        draft = {"current": True, "severity": "", "counts": "", "path": "/d.md"}
+        self.assertEqual(items({"draft": draft}), ["--Read draft", "--Open in Claude"])
+        self.assertIn("--Re-run review", items({"draft": {**draft, "current": False}}))
+        self.assertIn("--Re-run review", items({"draft": draft, "failed": "timeout"}))
+        self.assertEqual(items({})[0], "--Review with Claude")
+
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SettleMenuTest(unittest.TestCase):
+    """auto_settle in the menu: would-have rows in Done for you, acks off your rows."""
+
+    def render(self, fn, *args):
+        import io
+        from contextlib import redirect_stdout
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            fn(*args)
+        return buf.getvalue()
+
+    def test_would_have_reapproved_shows_its_page_and_posts_nothing(self):
+        j = {"id": "s1", "trigger": "settle", "status": "ready", "would": "re-approve",
+             "summary": "Both of your asks are done", "report": "/r/s1.md", "actor": "dev",
+             "would_post": "Reapproving, the author's commit x addresses my comment.",
+             "finished_at": 1, "pr": {"url": "https://github.com/acme/api/pull/1", "title": "ABC-1: t"}}
+        from datetime import datetime, timezone
+        [e] = P.done_for_you([], [j], {}, datetime.now(timezone.utc))
+        out = self.render(menu.done_block, e, {})
+        self.assertIn("--Would have re-approved: Both of your asks are done", out)
+        self.assertIn("--Read Claude's follow-up |", out)
+        self.assertIn("param2=f:s1", out)
+        for gone in ("param1=approve", "param1=post", "--Approve", "--Re-approve |"):
+            self.assertNotIn(gone, out)
+
+    def test_acks_leave_your_row_and_show_as_would_have_cleared(self):
+        row = {**mine_row(7, True), "threads_waiting": [
+            {"thread_id": "T1", "url": "https://github.com/acme/web/pull/7#r2", "path": "a/B.scala",
+             "last_author": "dev", "last_at": "2026-11-30T10:00:00Z", "kind": "nit",
+             "bodies": [{"author": "dev", "body": "nit"}, {"author": ME, "body": "done"},
+                        {"author": "dev", "body": "thanks!"}]}]}
+        data = {"mine": [row], "reviews": {}, "me": ME}
+        on = menu.build_sections(data, [], {}, 2, {}, settle={"mode": "shadow", "me": ME, "acks": {}})
+        [e] = on["done"]
+        self.assertEqual(e["reason"], "Would have cleared: dev's acknowledgement")
+        out = self.render(menu.done_block, e, {})
+        self.assertIn("--Would have cleared: dev · B.scala — “thanks!” and resolved the thread", out)
+        self.assertIn("param2=k:https://github.com/acme/web/pull/7#r2", out)
+        self.assertFalse(on["mine"][0]["row"]["waiting"])
+        off = menu.build_sections(data, [], {}, 2, {})
+        self.assertEqual(off["done"], [])
+        self.assertTrue(off["mine"][0]["row"]["waiting"])
+        dismissed = menu.build_sections(data, [], {}, 2, {}, settle={
+            "mode": "shadow", "me": ME,
+            "acks": {"https://github.com/acme/web/pull/7#r2": {"dismissed_at": 5}}})
+        self.assertEqual(dismissed["done"], [])
+
+    def test_a_check_in_a_follow_up_reads_plainly(self):
+        j = {"trigger": "settle", "status": "ready", "actor": "dev",
+             "needs": ["T1 (top-level): pushback (keeping the 404)"]}
+        self.assertEqual(menu._response_text(j, {}),
+                         "Your comments · dev answered · Claude: T1 (top-level): pushback (keeping the 404)")

@@ -37,6 +37,9 @@ class CommentKindTest(unittest.TestCase):
             "Why is this a Set and not a List?": "question",
             "Looks off to me.": "comment",
             "Nit picking aside, this is fine.": "comment",
+            "Nit, non-blocking: the other params are lowercase.": "nit",
+            "nit (non-blocking): rename it.": "nit",
+            "Suggestion, optional: a helper exists.": "suggestion",
             "Use this:\n```suggestion\nval x = 1\n```": "suggestion",
             "**Comment 1 · Suggestion:** rename this": "suggestion",
             "**Comment 10 · Nit:** spacing": "nit",
@@ -178,27 +181,35 @@ class YourPrsSectionTest(unittest.TestCase):
         [e] = menu.build_sections(self.data([row]), [], nick={"plaxdan": "Woods"},
                                   now=NOW)["mine"]
         self.assertEqual(menu.row_text(e),
-                         "🟡 ABC-9168 · Woods left 1 suggestion, 2 nits · 2 of 2 approvals · "
+                         "🟡 ABC-9168 (UI) · Woods left 1 suggestion, 2 nits · 2 of 2 approvals · "
                          "2d · thing 9168")
         self.assertEqual(e["why"], "Why it's yellow: 3 comments from Woods are unanswered; "
                                    "only nits and suggestions are waiting")
         waiting = mine_row(1, answered=[cr], approvals=1)
         [w] = menu.build_sections(self.data([waiting]), [], nick={"mthomas46": "Mykal"},
                                   now=NOW)["mine"]
-        self.assertEqual(menu.row_text(w), "🟡 ABC-1 · Waiting on Mykal to re-review · "
+        self.assertEqual(menu.row_text(w), "🟡 ABC-1 (UI) · Waiting on Mykal to re-review · "
                                            "1 of 2 approvals · 7d · thing 1")
 
-    def test_sub_headers_appear_once_each_above_their_rows(self):
+    def test_a_dotted_pr_requires_action_and_the_rest_are_notifications(self):
         rows = [mine_row(1, approvals=2), mine_row(2),
                 mine_row(4, waiting=True, threads=[woods_thread("question", "x")])]
         s = menu.build_sections(self.data(rows), [], now=NOW)
+        self.assertEqual([e["row"]["number"] for e in s["action_mine"]], [4])
+        # waits before ready PRs, with no sub-headers
+        self.assertEqual([(e["row"]["number"], e["group"]) for e in s["notes"]],
+                         [(2, P.WAITING), (1, P.READY)])
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            menu.mine_rows(s["mine"], {}, 2)
+            menu.action_rows(s, {}, 2)
+            menu.note_rows(s, {}, 2)
         top = [x.split(" | ")[0].strip("─ ") for x in out.getvalue().splitlines()
-               if not x.startswith("--")]
-        heads = [x for x in top if x in P.MINE_GROUPS.values()]
-        self.assertEqual(heads, ["Needs you", "Waiting on others", "Ready"])
+               if not x.startswith("--") and "Dismiss" not in x]
+        self.assertEqual(top[:2], ["Requires action", "My PRs"])
+        self.assertTrue(top[2].startswith("🔴 ABC-4 (UI) · "))
+        self.assertEqual(top[3], "Notifications")
+        self.assertEqual([x.split(" · ")[0].strip(menu.NO_DOT) for x in top[4:]],
+                         ["ABC-2 (UI)", "ABC-1 (UI)"])
 
     def test_submenu_belongs_to_the_row_not_its_dismiss_alternate(self):
         row = mine_row(9168, waiting=True, approvals=2,
@@ -208,10 +219,14 @@ class YourPrsSectionTest(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             menu.mine_block(s["mine"][0], {"plaxdan": "Woods"}, 2)
         lines = out.getvalue().splitlines()
-        self.assertTrue(lines[0].startswith("🟡 ABC-9168 · Woods left 1 suggestion"))
+        self.assertTrue(lines[0].startswith("🟡 ABC-9168 (UI) · Woods left 1 suggestion"))
         dismiss = next(i for i, x in enumerate(lines) if "alternate=true" in x)
         last_child = max(i for i, x in enumerate(lines) if x.startswith("--"))
         self.assertGreater(dismiss, last_child)
+        # The same dismiss is also the submenu's last item, visible on hover.
+        self.assertTrue(lines[last_child].startswith("--Dismiss | "))
+        self.assertEqual(lines[last_child].split(" | ", 1)[1].split("sfimage=xmark.circle ")[1],
+                         lines[dismiss].split("sfimage=xmark.circle ")[1])
         self.assertTrue(any(x.startswith("--Approvals: 2 of 2 (a1 ") for x in lines))
         self.assertTrue(any(x.startswith("--Suggestion · Woods · Types.elm — add a test")
                             for x in lines))
@@ -227,6 +242,7 @@ class YourPrsSectionTest(unittest.TestCase):
                                 directory=Path(tmp))
             text = (Path(tmp) / "ui#9168.md").read_text()
         self.assertIn("**Menu section:** My PRs", text)
+        self.assertIn("**Menu part:** Requires action", text)   # 🟡: Woods's nits
         self.assertIn("Approvals on the latest push: 1 of 2.", text)
         self.assertIn("Approvals: 1 of 2.", text)
         comments = text.split("## Comments to answer", 1)[1]
@@ -262,7 +278,7 @@ class ReapprovalHoldTest(unittest.TestCase):
                 {"status": "ready", "finished_at": 2, "reapproval": "rev's change request is still unanswered"},
                 {"status": "running"}]
         self.assertEqual(menu.reapproval_hold(jobs),
-                         "Not re-approving: rev's change request is still unanswered")
+                         "Didn't re-approve automatically: rev's change request is still unanswered")
 
     def test_nothing_when_off_or_unchecked(self):
         self.assertEqual(menu.reapproval_hold([{"status": "ready", "reapproval": "auto re-approval is off"}]), "")
@@ -343,6 +359,20 @@ class RespondLinkTest(unittest.TestCase):
         self.assertIn(PR, prompt)
         self.assertIn("output/status/ui#9168.md", prompt)
         self.assertIn("Don't change code or post anything", prompt)
+
+    def test_respond_prompt_hands_the_session_claudes_takes(self):
+        import session
+        from unittest import mock
+        from watcher import followup
+        jobs = [{"trigger": "answer", "status": "ready", "report": "/r/a.md", "pr": {"url": PR}},
+                {"trigger": "answer", "status": "running", "report": "/r/b.md", "pr": {"url": PR}},
+                {"trigger": "answer", "status": "ready", "report": "/r/c.md", "pr": {"url": PR + "0"}},
+                {"trigger": "reply", "status": "ready", "report": "/r/d.md", "pr": {"url": PR}}]
+        with mock.patch.object(followup, "all_jobs", return_value=jobs):
+            prompt = session.respond_prompt(PR)
+        self.assertIn("written its take and a suggested reply in: /r/a.md.", prompt)
+        for other in ("/r/b.md", "/r/c.md", "/r/d.md"):
+            self.assertNotIn(other, prompt)
 
 
 if __name__ == "__main__":

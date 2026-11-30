@@ -144,8 +144,14 @@ case "${1:-}" in
   --open-claude)
     key="${2:-}"; idx="$REVIEWS_DIR/$key.json"; [ -f "$idx" ] || exit 0
     draft="$(jq -r '.story // .draft' "$idx")"; tkey="$(jq -r '.key' "$idx")"
+    reviewed="$(jq -r '.head // ""' "$idx")"; live="${3:-}"
+    stale=""
+    # $3 is the PR's head as the menu saw it; a draft of an older commit says so first.
+    if [ -n "$live" ] && [ -n "$reviewed" ] && [ "${live:0:7}" != "${reviewed:0:7}" ]; then
+      stale=" The draft reviewed ${reviewed:0:7}, but the PR is now at ${live:0:7}: tell me that first, and check what changed since before relying on the draft."
+    fi
     "$REPO/.venv/bin/python" "$REPO/session.py" \
-      --prompt "Let's go over the draft review for $tkey ($key): $draft The PR's current status is in $REPO/output/status/$key.md."
+      --prompt "Let's go over the draft review for $tkey ($key): $draft The PR's current status is in $REPO/output/status/$key.md.$stale"
     exit 0 ;;
   --cancel)
     key="${2:-}"; [ -z "$key" ] && exit 0

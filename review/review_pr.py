@@ -312,6 +312,9 @@ def review(target: str, phase_file: Path | None, refresh_plugin: str | None,
         )
         final = env2["result"]
     final = strip_preamble(final)
+    _phase(phase_file, "checking the file:line references", refresh_plugin)
+    from review import refcheck
+    final = refcheck.annotate(final, cfg.get("org") or "avetta")
     (run_dir / "final.md").write_text(final)
 
     _phase(phase_file, "saving the draft", refresh_plugin)
@@ -380,6 +383,12 @@ def announce(records: list[dict], cfg: dict, send=None) -> None:
              team=bool(prior.get("team")) if prior else True)
 
 
+def failure_group(target: str) -> str:
+    """The Notification Center group of a failed review's banner, the same for every
+    run on that target, so the next successful run can take it back."""
+    return "review-failed-" + re.sub(r"[^A-Za-z0-9#-]+", "-", target).strip("-")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Review a PR with pr-reviewer + pr-review-verifier.")
     parser.add_argument("target", help="CONN-1234 / WS-1234, a PR URL, or repo#N")
@@ -394,18 +403,20 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     cfg = settings.load()
+    failed_group = failure_group(args.target)
     try:
         records = review(args.target, args.phase_file, args.refresh_plugin, args.skip_verifier, cfg,
                          reviewer_output=args.reviewer_output)
     except ReviewError as e:
         print(str(e), file=sys.stderr)
         if args.notify:
-            notify.banner("⚠️ Review failed", args.target, str(e))
+            notify.banner("⚠️ Review failed", args.target, str(e), group=failed_group)
         return e.code
     finally:
         if args.phase_file:
             args.phase_file.unlink(missing_ok=True)
 
+    notify.withdraw(failed_group)   # an earlier failure's banner is moot now
     if args.notify:
         announce(records, cfg)
     print(json.dumps({"status": "ok", "reviews": [

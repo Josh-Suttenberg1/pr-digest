@@ -115,13 +115,13 @@ class GroupedTest(unittest.TestCase):
         s = menu.build_sections(data(rows, groups), [], now=NOW)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            menu.mine_rows(s["mine_view"], {}, 2)
+            menu.note_rows(s, {}, 2)
         lines = [x.split(" | ")[0] for x in out.getvalue().splitlines()]
         top = [x for x in lines if not x.startswith("--")]
-        self.assertEqual(top[0], "── Waiting on others ──")
+        self.assertEqual(top[0], "Notifications")   # no dot on either PR
         self.assertEqual(top[1], "📘 ABC-1 the story · story · 2 sub-tasks")
-        self.assertTrue(top[2].startswith(menu.TREE_INDENT + "├ " + menu.NO_DOT + "ABC-2 api · "))
-        self.assertTrue(top[3].startswith(menu.TREE_INDENT + "└ " + menu.NO_DOT + "ABC-3 web · "))
+        self.assertTrue(top[2].startswith(menu.TREE_INDENT + "├ " + menu.NO_DOT + "ABC-2 (api) · "))
+        self.assertTrue(top[3].startswith(menu.TREE_INDENT + "└ " + menu.NO_DOT + "ABC-3 (web) · "))
         # each PR keeps its own submenu, right under its row
         self.assertTrue(lines[lines.index(top[2]) + 1].startswith("--api#1 · "))
 

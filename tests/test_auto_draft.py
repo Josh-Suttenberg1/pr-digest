@@ -93,6 +93,26 @@ class NextStepTest(unittest.TestCase):
         quiet = {**failed, "head": {"sha": NEW, "at": int(NOW - 11 * 60)}}
         self.assertEqual(A.next_step(quiet, None, NEW, NOW), "full")
 
+    def test_a_transient_failure_retries_on_the_same_head_twice(self):
+        err = "pr-reviewer failed: API Error: No response from API (waited 3m)"
+        failed = job(status="failed", run_head=HEAD, error=err, finished_at=int(NOW - 60))
+        self.assertIsNone(A.next_step(failed, None, HEAD, NOW))          # too soon
+        later = NOW + A.RETRY_AFTER_S
+        self.assertEqual(A.next_step(failed, None, HEAD, later), "full")
+        self.assertEqual(A.next_step({**failed, "retries": 1, "retries_head": HEAD}, None, HEAD, later), "full")
+        self.assertIsNone(A.next_step({**failed, "retries": 2, "retries_head": HEAD}, None, HEAD, later))
+        # retries are counted per head: an old head's count doesn't carry over
+        self.assertEqual(A.next_step({**failed, "retries": 2, "retries_head": NEW}, None, HEAD, later), "full")
+        update = {**failed, "kind": "update", "checked_head": HEAD}
+        self.assertEqual(A.next_step(update, rec(head="0" * 40), HEAD, later), "update")
+        self.assertIsNone(A.next_step(update, rec(), HEAD, later))      # the draft covers it
+        for error in ("pr-reviewer found the diff empty", "boom",
+                      "pr-reviewer timed out after 25 min", "connection to CONN-2529 failed",
+                      "fetch of pull/1503 failed"):
+            self.assertIsNone(A.next_step({**failed, "error": error}, None, HEAD, later), error)
+        self.assertTrue(A.transient("getaddrinfo ENOTFOUND api.anthropic.com"))
+        self.assertTrue(A.transient("the draft process died"))
+
     def test_new_commits_are_checked_at_once_and_updated_once_quiet(self):
         pushed = job(status="done", head={"sha": NEW, "at": int(NOW - 60)})
         self.assertEqual(A.next_step(pushed, rec(), NEW, NOW), "check")
@@ -138,9 +158,26 @@ class ClassifyTest(unittest.TestCase):
         [e] = self.classify({URL: {"state": A.NO_DRAFT}}, approvals=[], engaged=[])
         self.assertEqual(e["reason"], "dev opened it · no draft · 0 of 2 approvals · 5d")
 
-    def test_a_review_without_a_state_has_no_row(self):
-        self.assertEqual(self.classify({URL: {"state": None}}), [])
-        self.assertEqual(self.classify({}), [])
+    def test_a_review_without_a_state_is_an_undotted_drafting_row(self):
+        for drafts in ({URL: {"state": None}}, {}):
+            [e] = self.classify(drafts)
+            self.assertIsNone(e["color"])
+            self.assertTrue(e["drafting"])
+            self.assertEqual(e["reason"], "Claude is drafting your review · dev opened it · "
+                                          "1 of 2 approvals · 5d")
+            self.assertFalse(P.requires_action(e))
+
+    def test_a_drafting_review_has_no_notification_yet(self):
+        reviews = {"needs_you": [self.st()]}
+        cfg = {"watcher": {"required_approvals": 2},
+               "priority": {"stale_after_days": 2, "max_engaged_for_stale": 1},
+               "triage": {}}
+        now = datetime.fromtimestamp(NOW, timezone.utc)
+        self.assertEqual(A.classify_owed({"reviews": reviews}, cfg, [], {}, now,
+                                         {URL: {"state": None}}), [])
+        [e] = A.classify_owed({"reviews": reviews}, cfg, [], {}, now,
+                              {URL: {"state": A.READY}})
+        self.assertEqual(e["color"], P.YELLOW)   # waited 5 days
 
     def test_off_leaves_the_row_as_it_was(self):
         [e] = self.classify(None)
@@ -328,6 +365,13 @@ class TickTest(unittest.TestCase):
         self.assertEqual(self.started, [("api#3", "full"), ("api#1", "full"), ("api#2", "full")])
         self.assertEqual(notes, [])
 
+    def test_a_re_request_brings_the_draft_up_to_date_without_a_review_popup(self):
+        self.add(5, approvals=["x", "y"], rerequested_at="2026-11-10T16:00:00Z",
+                 my_review=["APPROVED", "2026-11-09T18:00:00Z", "old"])
+        notes = self.tick()
+        self.assertEqual(self.started, [("api#5", "full")])   # 2 approvals don't stop it
+        self.assertEqual(notes, [])
+
     def test_the_popup_comes_once_with_the_draft(self):
         self.add(1)
         self.tick()
@@ -419,6 +463,32 @@ class TickTest(unittest.TestCase):
         st = self.cache["reviews"]["needs_you"]
         self.assertEqual(A.states(st, A.all_jobs(), A.records_for(st), NOW)[st[0]["pr_url"]]["state"],
                          A.OUTDATED)
+
+
+
+class PruneTest(unittest.TestCase):
+    def test_a_review_off_the_list_for_a_day_is_forgotten(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            jobs = {}
+            for key, extra in (("api#1", {}), ("api#2", {}),
+                               ("api#3", {"status": "running", "pid": 1})):
+                jobs[key] = {"key": key, "status": extra.get("status", "done"),
+                             "announced_at": 1, **extra}
+                A.save_job(jobs[key], d)
+            with unittest.mock.patch.object(A, "_alive", return_value=True):
+                self.assertEqual(A.prune(jobs, {"api#1"}, NOW, log=lambda m: None, state_dir=d), [])
+                self.assertEqual(jobs["api#2"]["gone_at"], int(NOW))
+                self.assertNotIn("gone_at", jobs["api#3"])            # running: left alone
+                self.assertEqual(A.prune(jobs, {"api#1"}, NOW + A.PRUNE_AFTER_S - 1,
+                                         log=lambda m: None, state_dir=d), [])
+                self.assertEqual(A.prune(jobs, {"api#1"}, NOW + A.PRUNE_AFTER_S,
+                                         log=lambda m: None, state_dir=d), ["api#2"])
+            self.assertFalse(A.job_path("api#2", d).exists())
+            self.assertTrue(A.job_path("api#1", d).exists())
+            self.assertNotIn("api#2", jobs)
 
 
 if __name__ == "__main__":

@@ -46,14 +46,31 @@ def claude_command(prompt: str, cwd: str) -> str:
 
 def respond_prompt(pr_url: str) -> str:
     """The opening prompt for working through the review comments on one of your PRs.
-    The status file holds each comment's full text, so the session starts from it."""
+    The status file holds each comment's full text, so the session starts from it, and
+    Claude's take on each comment (watcher/followup.py answer jobs) when one is ready."""
     import status_report
+    takes = answer_reports(pr_url)
+    seen = (f" Claude has already read each comment and written its take and a suggested "
+            f"reply in: {', '.join(takes)}." if takes else "")
     return (f"Let's go through the review comments waiting on me on my PR {pr_url}. "
             f"Every comment's full text, and who approved or requested changes, is in "
             f"{status_report.path_for(pr_url)}; if its 'Status as of' time predates the "
-            f"newest comment, read the PR's comments from GitHub instead. Walk me through "
-            f"each comment with your take on it. Don't change code or post anything until "
-            f"I say.")
+            f"newest comment, read the PR's comments from GitHub instead.{seen} Walk me "
+            f"through each comment with your take on it. Don't change code or post anything "
+            f"until I say; a reply goes out only together with the change it describes.")
+
+
+def answer_reports(pr_url: str) -> list[str]:
+    """Report paths of the ready answer jobs on the PR at `pr_url`; [] when the watcher
+    can't be read."""
+    try:
+        from watcher import followup
+        jobs = followup.all_jobs()
+    except Exception:  # noqa: BLE001 — the session must open without the watcher
+        return []
+    return [j["report"] for j in jobs
+            if j.get("trigger") == "answer" and j.get("status") == "ready" and j.get("report")
+            and (j.get("pr") or {}).get("url") == pr_url]
 
 
 def respond_url(pr_url: str) -> str:

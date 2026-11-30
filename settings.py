@@ -63,6 +63,9 @@ DEFAULTS: dict = {
         # asked and no blocking comment or change request from anyone is unanswered
         # (watcher/followup.py reapproval_blockers). It posts as you, so it's off by default.
         "auto_reapprove": False,
+        # Log what auto-settle (in shadow) and auto-fix (in dry run) would have done, and
+        # whether what you then did matched, in output/shadow/ (watcher/shadow.py).
+        "shadow_log": True,
         "bots": ["copilot-pull-request-reviewer", "avettabot"],
         "reports_dir": str(OUTPUT_DIR / "followups"),
     },
@@ -105,6 +108,9 @@ DEFAULTS: dict = {
         "categories": ["nit", "suggestion"],
         # The assessment's confidence a fix needs before anything is edited.
         "min_confidence": 0.9,
+        # The most effort (1 mechanical … 5 needs your call) a fix may be rated and
+        # still go ahead unattended.
+        "max_effort": 1,
         # Lines added plus removed that one fix may change.
         "max_lines": 40,
         # The edit prompt template; "" uses watcher/autofix_prompt.md.

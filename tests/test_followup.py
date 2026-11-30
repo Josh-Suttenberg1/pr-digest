@@ -12,13 +12,45 @@ class ParseResultTests(unittest.TestCase):
         r = followup.parse_result('```json\n{"verdict": "addressed", "mechanical": true, "reply": "ok"}\n```')
         self.assertTrue(r["mechanical"])
 
-    def test_rejects_bad_verdict_and_empty_reply(self):
+    def test_rejects_bad_verdict_and_empty_reply_when_something_is_missing(self):
         with self.assertRaises(ValueError):
             followup.parse_result('{"verdict": "maybe", "reply": "x"}')
         with self.assertRaises(ValueError):
-            followup.parse_result('{"verdict": "addressed", "reply": "  "}')
+            followup.parse_result('{"verdict": "partly", "reply": "  "}')
+        with self.assertRaises(ValueError):
+            followup.parse_result('{"verdict": "not_addressed", "reply": ""}')
         with self.assertRaises(ValueError):
             followup.parse_result("no json")
+
+    def test_done_as_asked_drafts_no_reply(self):
+        r = followup.parse_result(
+            '{"verdict": "addressed", "mechanical": true, "reply": "Fixed in abc1234, thanks."}')
+        self.assertEqual(r["reply"], "")
+        r = followup.parse_result('{"verdict": "addressed", "mechanical": true, "reply": ""}')
+        self.assertEqual(r["reply"], "")
+
+    def test_addressed_another_way_keeps_a_reply_when_given(self):
+        r = followup.parse_result(
+            '{"verdict": "addressed", "mechanical": false, "reply": "@a the guard moved; fine by me."}')
+        self.assertEqual(r["reply"], "@a the guard moved; fine by me.")
+        r = followup.parse_result('{"verdict": "addressed", "mechanical": false, "reply": ""}')
+        self.assertEqual(r["reply"], "")
+
+    def test_report_without_a_reply_says_so(self):
+        job = {"pr": {"url": "u", "title": "CONN-1: t", "repo": "r", "number": 1},
+               "trigger": "pushed", "actor": "a", "arm_commit": "a" * 40, "head": "b" * 40}
+        text = followup.report_markdown(job, {"verdict": "addressed", "evidence": [], "reply": ""})
+        self.assertNotIn("## Drafted reply", text)
+        self.assertIn("## No reply", text)
+        self.assertNotIn(followup.FOOTER, text)
+
+    def test_post_refuses_a_job_without_a_reply(self):
+        from unittest import mock
+        with mock.patch.object(followup, "load_job",
+                               return_value={"id": "j", "status": "ready", "reply_file": None}), \
+                mock.patch.object(followup.subprocess, "run") as run:
+            self.assertEqual(followup.post("j"), 1)
+        run.assert_not_called()
 
 
 class ReapprovalBodyTests(unittest.TestCase):
@@ -156,64 +188,6 @@ class ReapprovalBlockersTests(unittest.TestCase):
         self.assertEqual(self.blockers(s, [job("a", "T1", 1)]),
                          ["the PR moved or closed after the follow-up ran"])
 
-    def test_off_unless_turned_on(self):
-        cfg = {"watcher": {}, "me": ME}
-        shas, why = followup.reapproval_plan(job("a", "T1", 1) | {"actor": AUTHOR,
-                                             "pr": {"id": "PR1", "author": AUTHOR}},
-                                             {"verdict": "addressed", "mechanical": True,
-                                              "evidence": []}, cfg, None)
-        self.assertEqual((shas, why), (None, "auto re-approval is off"))
-
-
-class RecheckTests(unittest.TestCase):
-    def held(self, **kw):
-        j = job("a", "T1", 1) | {"actor": AUTHOR, "arm_commit": "h0", "finished_at": 5,
-                                 "reapproval": "rev's change request is still unanswered",
-                                 "pr": {"id": "PR1", "author": AUTHOR, "repo": "ui"}}
-        return j | kw
-
-    def test_picks_the_latest_held_job_on_the_current_head(self):
-        old = self.held(id="old", finished_at=1)
-        new = self.held(id="new", finished_at=9)
-        moved = self.held(id="moved", finished_at=20, head="h1")
-        self.assertEqual(followup.held_reapproval(snap(), [old, new, moved])["id"], "new")
-
-    def test_nothing_to_recheck_when_reapproval_was_never_in_play(self):
-        for why in ("auto re-approval is off", "your latest decision on the PR isn't an approval"):
-            self.assertIsNone(followup.held_reapproval(snap(), [self.held(reapproval=why)]))
-        self.assertIsNone(followup.held_reapproval(snap(), [self.held(mechanical=False)]))
-
-    def test_goes_through_once_the_other_reviewer_is_answered(self):
-        import json
-        import tempfile
-        from pathlib import Path
-        from unittest import mock
-        with tempfile.TemporaryDirectory() as d:
-            report = Path(d) / "r.md"
-            report.with_suffix(".json").write_text(json.dumps(
-                {"verdict": "addressed", "mechanical": True, "evidence": [{"sha": "f1"}]}))
-            j = self.held(report=str(report))
-            cfg = {"me": ME, "repos_root": d, "watcher": {"auto_reapprove": True}}
-            standing = snap([thread("T1", comment(1, ME))],
-                            reviews=[review("rev", "CHANGES_REQUESTED", "2026-01-02T00:00:00Z")])
-            answered = snap([thread("T1", comment(1, ME))],
-                            reviews=[review("rev", "CHANGES_REQUESTED", "2026-01-02T00:00:00Z"),
-                                     review("rev", "APPROVED", "2026-01-03T00:00:00Z")])
-            git = mock.Mock(return_value=mock.Mock(returncode=0, stdout="f" * 40 + "\n"))
-            with mock.patch.object(followup, "_git", git):
-                self.assertEqual(followup.recheck_reapprovals([standing], [j], cfg, dry_run=True),
-                                 [("a", "rev's change request is still unanswered")])
-                self.assertEqual(followup.recheck_reapprovals([answered], [j], cfg, dry_run=True),
-                                 [("a", "would re-approve")])
-
-    def test_off_means_no_recheck(self):
-        cfg = {"me": ME, "watcher": {"auto_reapprove": False}}
-        self.assertEqual(followup.recheck_reapprovals([snap()], [self.held()], cfg, True), [])
-
-
-if __name__ == "__main__":
-    unittest.main()
-
 
 class ClosedPrTests(unittest.TestCase):
     def setUp(self):
@@ -252,3 +226,118 @@ class ClosedPrTests(unittest.TestCase):
                 {"id": "c", "status": "failed", "pr": {"id": "PR3"}},
                 {"id": "d", "status": "running", "pr": {"id": "PR4"}}]
         self.assertEqual(followup.orphaned_prs(jobs, {"PR3": {}}), {"PR1"})
+
+
+class NoReplyMenuTest(unittest.TestCase):
+    def render(self, jobs):
+        import io
+        from contextlib import redirect_stdout
+        from unittest import mock
+        import swiftbar_plugin as menu
+        e = {"url": "https://github.com/avetta/r/pull/1", "title": "t", "reason": "r",
+             "why": "w", "color": "red", "jobs": jobs, "st": None, "approval": {}}
+        out = io.StringIO()
+        with redirect_stdout(out), mock.patch.object(menu, "_org", return_value="avetta"), \
+                mock.patch.object(menu, "_draft_actions"):
+            menu.followup_block(e, {})
+        return out.getvalue()
+
+    def job(self, jid, reply_file):
+        return {"id": jid, "status": "ready", "verdict": "addressed", "mechanical": True,
+                "trigger": "pushed", "actor": "a", "path": "x.js", "line": 3,
+                "url": "https://github.com/avetta/r/pull/1#discussion_r1", "my_comment": "nit",
+                "report": f"/r/{jid}.md", "reply_file": reply_file, "pr": {"head": "h"}}
+
+    def test_done_as_asked_offers_nothing_to_send(self):
+        out = self.render([self.job("j1", None)])
+        self.assertNotIn("Claude drafted", out)
+        self.assertIn("--Read Claude's follow-up", out)
+
+    def test_the_menu_never_posts_a_reply(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            reply = Path(tmp) / "j2.reply.md"
+            reply.write_text("@a the check still misses zh_TW.\n\nDrafted with Claude 🤖\n")
+            out = self.render([self.job("j1", None), {**self.job("j2", str(reply)), "verdict": "partly"}])
+        self.assertIn("--Claude drafted a reply: send it from Read Claude's follow-up", out)
+        for gone in ("param1=post", "Post", "Edit first", "Drafted reply"):
+            self.assertNotIn(gone, out)
+        self.assertIn("x.js:3 · code changed under your comment · partly | href=https://github.com/avetta/r/pull/1#discussion_r1", out)
+
+
+class SendTests(unittest.TestCase):
+    """The draft page's Send reply: followup.post with the hash of the text it showed."""
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        self.tmp = tempfile.TemporaryDirectory()
+        self.reply = Path(self.tmp.name) / "j.reply.md"
+        self.reply.write_text("@a thanks, it's fixed in abc123.")
+        self.job = {"id": "aaaaaaaaaaaa", "status": "ready", "trigger": "reply",
+                    "reply_file": str(self.reply),
+                    "pr": {"repo": "r", "number": 1, "title": "CONN-1: t", "url": "u"}}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def post(self, expect, job=None):
+        from unittest import mock
+        job = job or self.job
+        ok = mock.Mock(returncode=0, stdout="OPEN")
+        with mock.patch.object(followup, "load_job", return_value=job), \
+                mock.patch.object(followup, "save_job"), \
+                mock.patch.object(followup.notify, "banner") as banner, \
+                mock.patch.object(followup.subprocess, "run", return_value=ok) as run:
+            rc = followup.post(job["id"], expect)
+        return rc, run, banner
+
+    def test_the_shown_text_posts_with_its_footer(self):
+        text = followup.postable_text(self.job)
+        self.assertTrue(text.rstrip().endswith(followup.FOOTER))
+        rc, run, _ = self.post(followup.text_sha(text))
+        self.assertEqual(rc, 0)
+        self.assertEqual(run.call_args_list[-1].args[0][:4], ["gh", "api", "-X", "POST"])
+        self.assertEqual(self.reply.read_text(), text)
+
+    def test_a_changed_reply_posts_nothing(self):
+        sha = followup.text_sha(followup.postable_text(self.job))
+        self.reply.write_text("@a something else")
+        rc, run, banner = self.post(sha)
+        self.assertEqual(rc, 1)
+        run.assert_not_called()
+        self.assertIn("changed after the page opened", banner.call_args.args[2])
+
+    def test_an_agreeing_reply_on_your_own_pr_never_sends(self):
+        job = {**self.job, "trigger": "answer", "verdict": "agree"}
+        self.assertIn("the change isn't made yet", followup.unsendable(job))
+        rc, run, banner = self.post(followup.text_sha(followup.postable_text(job)), job)
+        self.assertEqual(rc, 1)
+        run.assert_not_called()
+        for verdict in ("answer", "push_back", "needs_you"):
+            self.assertEqual(followup.unsendable({**job, "verdict": verdict}), "")
+
+    def test_a_posted_reply_says_so(self):
+        job = {**self.job, "status": "posted", "posted_url": "https://x"}
+        self.assertEqual(followup.unsendable(job), "already posted")
+        rc, run, banner = self.post("f" * 64, job)
+        self.assertEqual(rc, 1)
+        run.assert_not_called()
+        self.assertEqual(banner.call_args.kwargs["href"], "https://x")
+
+
+class OrgTest(unittest.TestCase):
+    def test_the_owner_comes_from_the_pr_url_then_the_config(self):
+        from unittest import mock
+        self.assertEqual(followup.org_of({"url": "https://github.com/acme/api/pull/1"}), "acme")
+        with mock.patch.object(followup.settings, "load", return_value={"org": "beta"}):
+            self.assertEqual(followup.org_of({}), "beta")
+            self.assertEqual(followup.reply_endpoint("api", 1, None), "repos/beta/api/issues/1/comments")
+        self.assertIn("https://github.com/acme/api/commit/abc",
+                      followup.reapproval_body("api", ["abc"], "acme"))
+
+
+
+if __name__ == "__main__":
+    unittest.main()

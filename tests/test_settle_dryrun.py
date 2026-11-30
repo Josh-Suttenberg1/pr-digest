@@ -1,0 +1,227 @@
+from __future__ import annotations
+
+import json
+import unittest
+
+from watcher import settle
+
+ME = "Josh-Suttenberg1"
+
+
+def c(cid, author, body, at="2026-11-25T20:00:00Z", bot=False):
+    return {"id": cid, "author": author, "is_bot": bot, "created_at": at, "url": f"u/{cid}",
+            "body": body, "commit": "aaa", "original_commit": "aaa", "review_id": None,
+            "review_state": None}
+
+
+def snap(reviews=(), threads=(), issue=(), head="h2", requests=()):
+    return {"id": "PR1", "kind": "others", "repo": "adminservice", "number": 3527,
+            "title": "CONN-3065: Return the site–supplier connection", "url": "https://g/pr/3527",
+            "state": "OPEN", "author": "dknight-avetta", "head": head, "base_ref": "main",
+            "reviews": list(reviews), "issue_comments": list(issue), "threads": list(threads),
+            "approved_by": [], "changes_requested_by": [], "review_requests": list(requests)}
+
+
+def review(author, state, commit, at="2026-11-25T20:23:00Z", body="", rid=1):
+    return {"id": rid, "state": state, "submitted_at": at, "body": body, "url": f"r/{rid}",
+            "commit": commit, "author": author, "is_bot": False}
+
+
+def thread(tid, comments, resolved=False, path="GraphService.scala"):
+    return {"id": tid, "resolved": resolved, "outdated": False, "resolved_by": None,
+            "path": path, "line": 1173, "original_line": 1173, "comments": comments}
+
+
+NIT = thread("T1", [c(11, ME, "Nit: the lead sentence (line 1169) is stale")])
+ASK = c(21, ME, "@dknight-avetta not a blocker: primeConnectionsFilter ignores connectionStatus",
+        at="2026-11-25T20:51:00Z")
+REREQ = {"id": "rq", "at": "2026-11-30T16:28:00Z", "by": "dknight-avetta", "reviewer": ME}
+
+
+def pr_3527(**kw):
+    base = dict(reviews=[review(ME, "APPROVED", "h1", body="Approving, with one doc nit inline.")],
+                threads=[NIT], issue=[ASK], requests=[REREQ])
+    base.update(kw)
+    return snap(**base)
+
+
+def verdict(response="done", exactly=True, asks=True, note=""):
+    return {"asks": asks, "response": response, "exactly": exactly and response == "done",
+            "evidence": "", "note": note}
+
+
+class AckTest(unittest.TestCase):
+    def test_acknowledgements(self):
+        for body in ("Thanks!", "sounds good, thanks @Josh-Suttenberg1", "👍", "LGTM",
+                     "Makes sense.", "got it, thanks", "Thanks!\n\n*(Drafted with Claude)*"):
+            with self.subTest(body=body):
+                self.assertTrue(settle.is_ack(body))
+
+    def test_not_acknowledgements(self):
+        for body in ("Thanks, but could you also rename it?", "Done in abc123, plus a test",
+                     "sounds good but the loop still double counts", "", "Why?"):
+            with self.subTest(body=body):
+                self.assertFalse(settle.is_ack(body))
+
+
+class CandidateTest(unittest.TestCase):
+    def test_approved_on_an_older_commit_and_rerequested(self):
+        self.assertEqual(settle.approval_candidate(pr_3527(), ME)["commit"], "h1")
+
+    def test_not_a_candidate(self):
+        cases = {
+            "approved the head": pr_3527(head="h1"),
+            "latest is a change request": pr_3527(reviews=[
+                review(ME, "APPROVED", "h1"), review(ME, "CHANGES_REQUESTED", "h1", rid=2)]),
+            "never approved": pr_3527(reviews=[]),
+            "not re-requested": pr_3527(requests=[]),
+            "re-requested before your last comment": pr_3527(requests=[
+                {**REREQ, "at": "2026-11-25T19:00:00Z"}]),
+            "your own PR": {**pr_3527(), "kind": "mine"},
+            "closed": {**pr_3527(), "state": "MERGED"},
+        }
+        for name, s in cases.items():
+            with self.subTest(name):
+                self.assertIsNone(settle.approval_candidate(s, ME))
+
+    def test_a_repo_that_wants_the_latest_push_approved_needs_no_rerequest(self):
+        self.assertIsNotNone(settle.approval_candidate(pr_3527(requests=[]), ME, True))
+
+    def test_asks_are_open_threads_and_top_level_comments(self):
+        s = pr_3527(threads=[NIT, thread("T9", [c(99, ME, "old")], resolved=True)])
+        asks = settle.my_asks(s, ME)
+        self.assertEqual([(a["id"], a["where"]) for a in asks],
+                         [("I1", "inline"), ("T1", "top-level"), ("T2", "top-level")])
+        self.assertEqual(asks[0]["arm_id"], 11)
+
+    def test_a_reapproval_body_is_not_an_ask(self):
+        s = pr_3527(reviews=[review(ME, "APPROVED", "h1", body="Reapproving, the author's commit x "
+                                    "addresses my comment.\n\nDrafted with Claude 🤖")])
+        self.assertEqual([a["where"] for a in settle.my_asks(s, ME)], ["inline", "top-level"])
+
+
+class RouteApprovalTest(unittest.TestCase):
+    def route(self, verdicts, beyond=(), s=None, rebased=False, no_new=False):
+        s = s or pr_3527()
+        asks = settle.my_asks(s, ME)
+        result = {"asks": dict(zip([a["id"] for a in asks], verdicts)), "beyond": list(beyond),
+                  "summary": ""}
+        return settle.route_approval(s, ME, asks, result, rebased, no_new)
+
+    def test_the_3527_shape_reapproves(self):
+        # The doc nit fixed with no reply, the top-level ask fixed with an @mention, and
+        # the approval body itself asking for nothing.
+        decision, why = self.route([verdict(), verdict(asks=False, response="none"), verdict()])
+        self.assertEqual((decision, why), ("approve", []))
+
+    def test_each_response_that_isnt_done_holds(self):
+        for response in ("agreed_pending", "pushback", "question", "partial", "different",
+                         "none", "ack"):
+            with self.subTest(response):
+                decision, why = self.route([verdict(), verdict(asks=False, response="none"),
+                                            verdict(response, exactly=False)])
+                self.assertEqual(decision, "hold")
+                self.assertIn("T2 (top-level)", why[0])
+
+    def test_done_but_not_exactly_holds(self):
+        decision, _ = self.route([verdict(exactly=False), verdict(asks=False), verdict()])
+        self.assertEqual(decision, "hold")
+
+    def test_deferred_counts_only_for_a_named_ticket_on_a_non_blocking_ask(self):
+        ok = self.route([verdict(), verdict(asks=False),
+                         verdict("deferred", note="moved to CONN-3101")])
+        self.assertEqual(ok[0], "approve")
+        no_key = self.route([verdict(), verdict(asks=False), verdict("deferred", note="later")])
+        self.assertEqual(no_key[0], "hold")
+        blocking = pr_3527(issue=[c(21, ME, "Blocking: the filter ignores status", at="2026-11-25T20:51:00Z")])
+        held = self.route([verdict(), verdict(asks=False), verdict("deferred", note="CONN-3101")],
+                          s=blocking)
+        self.assertEqual(held[0], "hold")
+
+    def test_a_change_beyond_your_asks_holds(self):
+        decision, why = self.route(
+            [verdict(), verdict(asks=False), verdict()],
+            beyond=[{"files": ["X.scala"], "what": "new retry loop", "why": "for Aric", "for": ""}])
+        self.assertEqual(decision, "hold")
+        self.assertIn("new retry loop", why[0])
+
+    def test_a_listed_change_that_serves_an_ask_passes(self):
+        decision, _ = self.route(
+            [verdict(), verdict(asks=False), verdict()],
+            beyond=[{"files": ["ApiController.scala"], "what": "Scaladoc for the fix",
+                     "why": "doc for T2", "for": "T2"}])
+        self.assertEqual(decision, "approve")
+
+    def test_rebased_holds(self):
+        self.assertEqual(self.route([], rebased=True)[0], "hold")
+
+    def test_another_reviewers_standing_change_request_holds(self):
+        s = pr_3527(reviews=[review(ME, "APPROVED", "h1"),
+                             review("aricWL", "CHANGES_REQUESTED", "h1", rid=5)])
+        decision, why = self.route([verdict(), verdict()], s=s)
+        self.assertEqual(decision, "hold")
+        self.assertTrue(any("change request" in w for w in why))
+
+    def test_an_unsettled_thread_is_named_once(self):
+        _, why = self.route([verdict("none", exactly=False), verdict(asks=False), verdict()])
+        self.assertEqual(len([w for w in why if "I1" in w or "addressed yet" in w]), 1)
+
+    def test_no_asks_and_no_new_commits_holds(self):
+        s = pr_3527(threads=[], issue=[], reviews=[review(ME, "APPROVED", "h1")])
+        self.assertEqual(settle.route_approval(s, ME, [], None, False, True)[0], "hold")
+
+
+class ParseTest(unittest.TestCase):
+    def test_every_ask_needs_a_verdict(self):
+        text = json.dumps({"asks": [{"id": "I1", "asks": True, "response": "done", "exactly": True}],
+                           "beyond": []})
+        with self.assertRaises(ValueError):
+            settle.parse_approve_result(text, ["I1", "T1"])
+        r = settle.parse_approve_result(text, ["I1"])
+        self.assertTrue(r["asks"]["I1"]["exactly"])
+
+    def test_unknown_response_reads_as_none_and_exactly_needs_done(self):
+        text = json.dumps({"asks": [{"id": "I1", "response": "maybe", "exactly": True}]})
+        v = settle.parse_approve_result(text, ["I1"])["asks"]["I1"]
+        self.assertEqual((v["response"], v["exactly"]), ("none", False))
+
+
+class RouteCommentTest(unittest.TestCase):
+    """Own-PR routing defers to auto-fix's own rules (watcher/autofix.py candidates,
+    decide)."""
+    AF = {"categories": ["nit", "suggestion", "comment"], "min_confidence": 0.9, "max_effort": 1}
+
+    def ask(self, body="nit: rename `x`", where="inline", kind="nit"):
+        return {"body": body, "where": where, "kind": kind}
+
+    def a(self, **kw):
+        return {"mechanical": True, "agrees": True, "confidence": 0.95, "plan": "rename x to y",
+                "effort": 1, "category": "nit", "files": [], "reason": "", **kw}
+
+    def test_acks_clear_and_top_level_comments_go_to_josh(self):
+        self.assertEqual(settle.route_comment(self.ask("Thanks!"), None, self.AF)[0], "clear")
+        self.assertEqual(settle.route_comment(self.ask(where="issue"), None, self.AF)[0], "josh")
+        self.assertEqual(settle.route_comment(self.ask(), None, self.AF)[0], "josh")
+        self.assertEqual(settle.route_comment(self.ask(), {"error": "no clone"}, self.AF)[0], "josh")
+
+    def test_eligibility_is_auto_fixs(self):
+        from unittest import mock
+        from watcher import autofix
+        with mock.patch.object(autofix, "candidates", return_value=[]):
+            self.assertEqual(settle.route_comment(self.ask(), self.a(), self.AF),
+                             ("josh", "auto-fix doesn't take this nit"))
+
+    def test_the_verdict_is_auto_fixs(self):
+        from unittest import mock
+        from watcher import autofix
+        with mock.patch.object(autofix, "decide", return_value=None) as decide:
+            self.assertEqual(settle.route_comment(self.ask(), self.a(), self.AF),
+                             ("autofix", "rename x to y"))
+        decide.assert_called_once_with(self.a(), 0.9, 1)
+        with mock.patch.object(autofix, "decide", return_value="it isn't a mechanical change"):
+            self.assertEqual(settle.route_comment(self.ask(), self.a(), self.AF),
+                             ("josh", "it isn't a mechanical change"))
+
+
+if __name__ == "__main__":
+    unittest.main()
