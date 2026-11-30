@@ -38,8 +38,9 @@ def needs(snap: dict, me: str) -> dict | None:
 
     {"pr_id", "url", "repo", "number", "head", "verb": "approve" | "reapprove",
      "change_request": your standing change request's review id, or None,
-     "threads": [{"id", "arm_id", "blocking", "where"}]}, one per unresolved thread
-    with a comment of yours, `arm_id` being your latest comment there."""
+     "threads": [{"id", "arm_id", "blocking", "where"}], one per unresolved thread
+     with a comment of yours, `arm_id` being your latest comment there,
+     "decided_at": when your latest decision was submitted, or ""}."""
     from triage import comment_kind, priority
 
     if snap.get("kind") == "mine" or snap.get("state") != "OPEN" or snap.get("author") == me:
@@ -66,7 +67,8 @@ def needs(snap: dict, me: str) -> dict | None:
     return {"pr_id": snap["id"], "url": snap["url"], "repo": snap["repo"],
             "number": snap["number"], "head": snap["head"],
             "verb": "reapprove" if latest and latest["state"] == "APPROVED" else "approve",
-            "change_request": cr, "threads": threads}
+            "change_request": cr, "threads": threads,
+            "decided_at": (latest or {}).get("submitted_at") or ""}
 
 
 WORDS = {"partly": "partly addressed", "not_addressed": "not addressed"}
@@ -90,8 +92,13 @@ def status(needs_: dict | None, jobs: list[dict]) -> dict | None:
     says in words; `label` is "Ready to approve" or "Ready to re-approve"."""
     if not needs_:
         return None
+    # A follow-up that came in before your latest decision was answered by it (an
+    # approval you or the automatic re-approval already gave), so it can't make a new one
+    # due: only responses since that decision count.
+    since = needs_.get("decided_at") or ""
     pr_jobs = [j for j in jobs if (j.get("pr") or {}).get("id") == needs_["pr_id"]
-               and j.get("trigger") not in ("mention", "answer")]
+               and j.get("trigger") not in ("mention", "answer")
+               and (not since or _stamp(j.get("created_at")) > _stamp(since))]
     if not pr_jobs:
         return None
     why: list[str] = []
@@ -137,6 +144,14 @@ def status(needs_: dict | None, jobs: list[dict]) -> dict | None:
             "pr_id": needs_["pr_id"], "repo": needs_["repo"], "why": "; ".join(why),
             "covered": covered,
             "label": label(needs_["verb"]), "what": what(covered)}
+
+
+def _stamp(iso: str | None) -> float:
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat((iso or "").replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
 
 
 def what(covered: dict) -> str:

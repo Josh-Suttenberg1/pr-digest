@@ -549,10 +549,13 @@ def tick(cfg: dict, dry_run: bool = False, since: str | None = None) -> int:
         # Every PR with a popup out is fetched on every tick, so its popup is withdrawn
         # within a tick of the work being done (watcher/popups.py).
         watched = set() if replay else popups.watched_ids(popups.load())
+        # A PR whose saved approval needs predate `decided_at` (watcher/approval.py) is
+        # fetched once more so they're recomputed with it.
         todo = {pid: v["kind"] for pid, v in found["prs"].items()
                 if sweep or pid in watched or pid not in prev
                 or prev[pid].get("updated_at") != v["updated_at"]
-                or prev[pid].get("head") != v["head"]}
+                or prev[pid].get("head") != v["head"]
+                or "decided_at" not in (prev[pid].get("approval") or {"decided_at": ""})}
         detail = gh.details(todo, bots, tok) if todo else {}
         gone = [pid for pid in prev if pid not in found["prs"]]
         # PRs whose follow-ups are still open but that the search no longer returns:

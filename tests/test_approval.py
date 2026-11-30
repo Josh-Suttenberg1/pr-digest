@@ -304,5 +304,19 @@ class ApproveClickTest(unittest.TestCase):
         self.assertEqual(banners[0][2], "Claude found your change request partly addressed")
 
 
+class StaleVerdictTest(unittest.TestCase):
+    def test_a_follow_up_your_approval_already_answered_doesnt_make_a_new_one_due(self):
+        needs = {"pr_id": "P", "repo": "r", "number": 1, "url": "u", "head": "h3",
+                 "verb": "reapprove", "change_request": None,
+                 "threads": [{"id": "T1", "arm_id": 5, "blocking": False, "where": "x.scala"}],
+                 "decided_at": "2026-11-12T17:14:30Z"}
+        old = {"pr": {"id": "P"}, "trigger": "reply", "thread_id": "T1", "arm_id": 5,
+               "status": "reapproved", "verdict": "addressed", "head": "h2",
+               "created_at": "2026-11-12T17:14:00+00:00"}
+        self.assertIsNone(A.status(needs, [old]))
+        new = {**old, "status": "ready", "created_at": "2026-11-20T10:00:00+00:00"}
+        self.assertTrue(A.status(needs, [old, new])["ready"])
+
+
 if __name__ == "__main__":
     unittest.main()
