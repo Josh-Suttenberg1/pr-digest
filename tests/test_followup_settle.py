@@ -62,6 +62,40 @@ class ResponseTest(unittest.TestCase):
         for r in ("done", "ack", "agreed_pending", "none"):
             self.assertFalse(followup.response_needs_you(r))
 
+    def test_an_optional_comment_needs_you_only_when_wrong_or_asked_something(self):
+        for r in ("done", "ack", "agreed_pending", "none", "pushback", "partial",
+                  "different", "deferred"):
+            with self.subTest(r):
+                self.assertFalse(followup.ask_needs_you(r, optional=True))
+        self.assertTrue(followup.ask_needs_you("question", optional=True))
+        self.assertTrue(followup.ask_needs_you("done", optional=True, broken=True))
+
+    def test_a_required_comment_keeps_the_response_rule(self):
+        for r in followup.RESPONSES:
+            with self.subTest(r):
+                self.assertEqual(followup.ask_needs_you(r, optional=False),
+                                 followup.response_needs_you(r))
+        self.assertTrue(followup.ask_needs_you("done", optional=False, broken=True))
+
+    def test_which_comments_are_optional(self):
+        self.assertTrue(followup.is_optional("**Nit:** rename it"))
+        self.assertFalse(followup.is_optional("Suggestion: pull this out"))
+        self.assertTrue(followup.is_optional("Clean change.\n\n- **Nit:** a\n- **Nit:** b",
+                                             judged=True))
+        self.assertFalse(followup.is_optional("Clean change.\n\n- **Nit:** a"))
+        self.assertFalse(followup.is_optional("Nit: this ScalaDoc is wrong", judged=False))
+        self.assertFalse(followup.is_optional("**Blocking:** fix the loop", judged=True))
+        self.assertFalse(followup.is_optional("Nit: rename it", required=True))
+
+    def test_the_result_carries_broken_and_optional(self):
+        r = followup.parse_result(json.dumps({"verdict": "addressed", "mechanical": True,
+                                              "response": "done", "broken": True,
+                                              "optional": True, "reply": "it drops the null"}))
+        self.assertEqual((r["broken"], r["optional"], r["mechanical"]), (True, True, False))
+        r = followup.parse_result(json.dumps({"verdict": "addressed", "mechanical": True,
+                                              "response": "done", "reply": ""}))
+        self.assertEqual((r["broken"], r["optional"]), (False, None))
+
 
 class EnqueueTest(Isolated):
     def test_one_check_per_head_for_a_rerequest_and_a_newer_one_replaces_the_old(self):

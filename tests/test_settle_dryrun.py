@@ -45,9 +45,9 @@ def pr_3527(**kw):
     return snap(**base)
 
 
-def verdict(response="done", exactly=True, asks=True, note=""):
+def verdict(response="done", exactly=True, asks=True, note="", optional=None, broken=False):
     return {"asks": asks, "response": response, "exactly": exactly and response == "done",
-            "evidence": "", "note": note}
+            "evidence": "", "note": note, "optional": optional, "broken": broken}
 
 
 class AckTest(unittest.TestCase):
@@ -124,8 +124,27 @@ class RouteApprovalTest(unittest.TestCase):
                 self.assertIn("T2 (top-level)", why[0])
 
     def test_done_but_not_exactly_holds(self):
-        decision, _ = self.route([verdict(exactly=False), verdict(asks=False), verdict()])
+        # I1 is labeled Nit but says a doc is stale: Claude calls it more than a nit.
+        decision, _ = self.route([verdict(exactly=False, optional=False), verdict(asks=False),
+                                  verdict()])
         self.assertEqual(decision, "hold")
+
+    def test_a_nit_left_undone_or_done_differently_doesnt_hold(self):
+        for response in ("none", "partial", "different", "pushback", "agreed_pending"):
+            with self.subTest(response):
+                decision, why = self.route([verdict(response, exactly=False, optional=True),
+                                            verdict(asks=False), verdict()])
+                self.assertEqual((decision, why), ("approve", []))
+
+    def test_a_nit_holds_on_a_question_or_a_wrong_change(self):
+        asked = self.route([verdict("question", exactly=False, optional=True),
+                            verdict(asks=False), verdict()])
+        wrong = self.route([verdict(optional=True, broken=True), verdict(asks=False), verdict()])
+        self.assertEqual((asked[0], wrong[0]), ("hold", "hold"))
+
+    def test_without_a_verdict_the_nit_label_decides(self):
+        decision, _ = self.route([verdict("none", exactly=False), verdict(asks=False), verdict()])
+        self.assertEqual(decision, "approve")
 
     def test_deferred_counts_only_for_a_named_ticket_on_a_non_blocking_ask(self):
         ok = self.route([verdict(), verdict(asks=False),
@@ -163,7 +182,8 @@ class RouteApprovalTest(unittest.TestCase):
         self.assertTrue(any("change request" in w for w in why))
 
     def test_an_unsettled_thread_is_named_once(self):
-        _, why = self.route([verdict("none", exactly=False), verdict(asks=False), verdict()])
+        _, why = self.route([verdict("none", exactly=False, optional=False), verdict(asks=False),
+                             verdict()])
         self.assertEqual(len([w for w in why if "I1" in w or "addressed yet" in w]), 1)
 
     def test_no_asks_and_no_new_commits_holds(self):
@@ -295,6 +315,46 @@ class DescriptionTest(unittest.TestCase):
     def test_a_snapshot_without_a_description_says_so(self):
         _, prompt = self.run_check(pr_890())
         self.assertIn("---\n(empty)\n---", prompt)
+
+
+class OptionalNeedsTest(unittest.TestCase):
+    """needs_you: an optional ask (a nit) needs you only when the change for it is wrong
+    or the author asked you something."""
+
+    NIT_ASK = {"id": "T1", "where": "top-level", "url": "u", "body": "Nit: rename it"}
+    REQUIRED = {"id": "T1", "where": "top-level", "url": "u",
+                "body": "The loop double counts the last page."}
+
+    def needs(self, ask, approving=False, **v):
+        base = {"asks": True, "response": "none", "exactly": False, "broken": False,
+                "optional": None, "evidence": "", "note": ""}
+        return settle.needs_you([ask], {"asks": {"T1": {**base, **v}}}, approving)
+
+    def test_a_nit_done_skipped_or_half_done_is_quiet(self):
+        for r in ("none", "partial", "different", "pushback", "deferred", "agreed_pending"):
+            with self.subTest(r):
+                self.assertEqual(self.needs(self.NIT_ASK, response=r), [])
+
+    def test_a_nit_question_or_wrong_change_needs_you(self):
+        self.assertEqual(len(self.needs(self.NIT_ASK, response="question")), 1)
+        [line] = self.needs(self.NIT_ASK, response="done", exactly=True, broken=True,
+                            note="it drops the null check")
+        self.assertIn("the change made for it looks wrong (it drops the null check)", line)
+
+    def test_claudes_verdict_beats_the_label(self):
+        self.assertEqual(self.needs(self.REQUIRED, response="partial", optional=True), [])
+        self.assertEqual(len(self.needs(self.REQUIRED, response="partial")), 1)
+        self.assertEqual(len(self.needs(self.NIT_ASK, response="partial", optional=False)), 1)
+
+    def test_a_skipped_nit_doesnt_need_you_when_youre_asked_to_reapprove(self):
+        self.assertEqual(self.needs(self.NIT_ASK, approving=True, response="none"), [])
+
+    def test_a_broken_change_never_settles_or_counts_as_exact(self):
+        r = settle.parse_approve_result(json.dumps({"asks": [
+            {"id": "T1", "asks": True, "response": "done", "exactly": True, "broken": True}]}),
+            ["T1"])
+        self.assertEqual((r["asks"]["T1"]["exactly"], r["asks"]["T1"]["broken"]), (False, True))
+        self.assertFalse(settle.ask_settled(self.NIT_ASK, r["asks"]["T1"]))
 
 
 class ResponseReportTest(unittest.TestCase):

@@ -71,6 +71,18 @@ class FollowupRulesTest(unittest.TestCase):
                                       "0 of 2 approvals · today")
         self.assertEqual(e["why"], "Why it's red: Mykal replied to your blocking comment")
 
+    def test_a_question_or_a_wrong_change_on_a_nit_is_red(self):
+        s = st(1, mine=("APPROVED", "abc"), bucket="done", reason="you approved")
+        asked = {**job(1, "a", body="**Nit:** x"), "response": "question", "needs_you": True}
+        e = classify({"done": [s]}, [asked])[url(1)]
+        self.assertEqual(e["color"], P.RED)
+        self.assertIn("Mykal asked you a question", e["why"])
+        wrong = {**job(1, "a", body="**Nit:** x"), "response": "done", "broken": True,
+                 "needs_you": True}
+        e = classify({"done": [s]}, [wrong])[url(1)]
+        self.assertEqual(e["color"], P.RED)
+        self.assertIn("the change made for your comment looks wrong", e["why"])
+
     def test_non_blocking_responses_are_yellow_even_after_you_approved(self):
         s = st(1, mine=("APPROVED", "abc"), bucket="done", reason="you approved")
         e = classify({"done": [s]}, [job(1, "a", trigger="outdated", body="**Nit:** x")])[url(1)]

@@ -67,7 +67,11 @@ another reviewer's change request or blocking comment is re-routed from its save
 verdicts each tick, with no new Claude run (`recheck_settles`).
 
 Thread and change-request follow-ups also carry `response`, and, unless auto_settle is
-off, `needs_you` (`response_needs_you`): one that needs nothing doesn't color the row.
+off, `needs_you` (`ask_needs_you`): one that needs nothing doesn't color the row. A
+nit (`is_optional`, NIT_DEFINITION: formatting, naming, DRY, never a wrong doc) needs you
+only when the change made for it is wrong (`broken`) or the author asked you something;
+whether they did it at all doesn't. A question or a wrong change makes the row red
+(triage/priority.py job_urgent).
 
 A finished run doesn't pop up a notification: the watcher already sent the PR's one
 notification when the response arrived, and the menu row updates with the verdict.
@@ -121,6 +125,39 @@ def settle_mode(cfg: dict) -> str:
 
 def response_needs_you(response: str) -> bool:
     return response in NEEDS_YOU
+
+
+# What a nit is, for Claude's `optional` verdict: a change that can be ignored.
+NIT_DEFINITION = (
+    "a nit: formatting, naming, removing duplication or pulling shared code into a "
+    "helper, or a similar change that leaves behavior and meaning alone. A doc, comment "
+    "or description that says something wrong is not a nit, nor is anything that changes "
+    "what the code does")
+
+
+def is_optional(body: str, judged: bool | None = None, required: bool = False) -> bool:
+    """Whether a comment of yours asks only for nits, which can be ignored. Claude's
+    verdict (`judged`, against NIT_DEFINITION) decides when there is one, whatever the
+    label says; without one, a "Nit:" label (triage/comment_kind.py) does. Never for a
+    comment labeled Blocking or a `required` one (a change request)."""
+    from triage import comment_kind
+    kind = comment_kind.kind(body)
+    if required or kind == "blocking":
+        return False
+    return judged if judged is not None else kind == "nit"
+
+
+def ask_needs_you(response: str, optional: bool, broken: bool = False) -> bool:
+    """Whether the author's answer to one comment of yours needs you. A change the
+    author made for it that is wrong (`broken`) always does. An optional comment
+    (`is_optional`) otherwise needs you only for a question put to you: doing it,
+    skipping it, doing part of it, doing it another way, deferring it or declining it
+    needs nothing. Any other comment needs you for the NEEDS_YOU answers."""
+    if broken:
+        return True
+    if optional:
+        return response == "question"
+    return response_needs_you(response)
 DIFF_LIMIT = 60_000
 VERDICTS = ("addressed", "partly", "not_addressed")
 
@@ -171,10 +208,20 @@ asked), "ack" (only thanks or agreement, nothing asked still open), "none" (noth
 answers it yet). Judge the code change, not the timing: a change made sooner than asked,
 as described, is "done".
 
+"broken" is true only when a change the author made for this comment is wrong: it
+introduces a bug, breaks behavior it shouldn't touch, or doesn't do what the change itself
+sets out to do. Not making the change, making part of it, or making it a different way
+that works is not broken. Say what is wrong in "reply".
+
+"optional" is true when everything @{me}'s comment asks for is {nit}. false when any
+part of it is more than that, whatever label the comment carries.
+
 Output ONLY a JSON object, no prose, no code fences:
 {{"verdict": "addressed" | "partly" | "not_addressed",
   "mechanical": true | false,
   "response": "done" | "agreed_pending" | "deferred" | "pushback" | "question" | "partial" | "different" | "ack" | "none",
+  "broken": true | false,
+  "optional": true | false,
   "evidence": [{{"file": "...", "line": 0, "sha": "<full or short sha of the fixing commit>", "note": "..."}}],
   "reply": "..."}}
 """
@@ -227,10 +274,20 @@ asked), "ack" (only thanks or agreement, nothing asked still open), "none" (noth
 answers it yet). Judge the code change, not the timing: a change made sooner than asked,
 as described, is "done".
 
+"broken" is true only when a change the author made for this comment is wrong: it
+introduces a bug, breaks behavior it shouldn't touch, or doesn't do what the change itself
+sets out to do. Not making the change, making part of it, or making it a different way
+that works is not broken. Say what is wrong in "reply".
+
+"optional" is true when everything @{me}'s comment asks for is {nit}. false when any
+part of it is more than that, whatever label the comment carries.
+
 Output ONLY a JSON object, no prose, no code fences:
 {{"verdict": "addressed" | "partly" | "not_addressed",
   "mechanical": true | false,
   "response": "done" | "agreed_pending" | "deferred" | "pushback" | "question" | "partial" | "different" | "ack" | "none",
+  "broken": true | false,
+  "optional": true | false,
   "evidence": [{{"file": "...", "line": 0, "sha": "<full or short sha of the fixing commit>", "note": "..."}}],
   "reply": "..."}}
 """
@@ -750,6 +807,7 @@ def build_prompt(job: dict, rng: dict, clone: Path, me: str) -> str:
     }[job["trigger"]]
     thread = "\n".join(f"- @{c['author']}: {c['body'][:1500]}" for c in job["thread"])
     return PROMPT.format(
+        nit=NIT_DEFINITION,
         org=org_of(pr), me=me, trigger_text=trigger_text, repo=pr["repo"], number=pr["number"], title=pr["title"],
         author=pr["author"], path=job["path"],
         line_suffix=f":{job['line']}" if job.get("line") else "",
@@ -777,6 +835,7 @@ def build_cr_prompt(job: dict, rng: dict, clone: Path, me: str) -> str:
     responses = "\n".join(f"- ({r.get('trigger')}, {r.get('url') or ''}) {(r.get('body') or '')[:2000]}"
                           for r in said) or "(none; the author only pushed commits)"
     return CR_PROMPT.format(
+        nit=NIT_DEFINITION,
         org=org_of(pr), me=me, trigger_text=trigger_text, repo=pr["repo"], number=pr["number"],
         title=pr["title"], author=pr["author"], comment_url=job.get("my_comment_url") or "",
         my_comment=job.get("my_comment") or "(no body; see the inline comments)",
@@ -797,6 +856,10 @@ def parse_result(text: str) -> dict:
         raise ValueError(f"bad verdict: {data.get('verdict')!r}")
     data["evidence"] = [e for e in data.get("evidence") or [] if isinstance(e, dict)]
     data["mechanical"] = data.get("mechanical") is True
+    data["broken"] = data.get("broken") is True
+    data["optional"] = data["optional"] if isinstance(data.get("optional"), bool) else None
+    if data["broken"]:
+        data["mechanical"] = False
     if data.get("response") not in RESPONSES:
         data["response"] = {"addressed": "done" if data["mechanical"] else "different",
                             "partly": "partial"}.get(data["verdict"], "none")
@@ -1208,7 +1271,12 @@ def run(jid: str, cfg: dict | None = None) -> int:
     if not (mention or answer):
         job["response"] = result.get("response") or "none"
         if settle_mode(cfg) != "off":
-            job["needs_you"] = response_needs_you(job["response"])
+            from triage import priority
+            job["broken"] = bool(result.get("broken"))
+            job["optional"] = is_optional(
+                job.get("my_comment") or "", result.get("optional"),
+                job.get("trigger") == "change_request" or priority.job_blocking(job))
+            job["needs_you"] = ask_needs_you(job["response"], job["optional"], job["broken"])
     save_job(job)
     return 0
 
@@ -1324,8 +1392,13 @@ def settle_outcome(job: dict, r: dict, cfg: dict) -> None:
         clone = settings.path_of(cfg["repos_root"]) / pr["repo"]
         shas = resolve_shas(clone, base, job["head"], settle.evidence_shas(r["asks"], r["result"]))
         if not shas:
+            # Only nits were left undone and nothing was fixed: there's no commit for the
+            # re-approval to cite, so the re-request is yours to answer.
             job.update(decision="hold", reapproval="no fixing commit to cite", verdict="checked",
-                       mechanical=False)
+                       mechanical=False, needs_you=True,
+                       needs=(job.get("needs") or []) + [
+                           "nothing to cite in a re-approval (no comment of yours was fixed), "
+                           "so re-approve by hand"])
         elif mode == "on" and cfg["watcher"].get("auto_reapprove", False):
             url = reapprove(job, shas)
             if url:

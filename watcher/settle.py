@@ -6,7 +6,8 @@ Nothing here posts, resolves, pushes or commits. It reads every open PR the watc
 tracks and sorts it into these groups:
 
   Would auto-approve   someone else's PR you approved on an older commit, where every
-                       ask of yours is done exactly as asked, nothing else changed in the
+                       ask of yours is done exactly as asked (a nit may be left undone or
+                       done another way, `ask_clear`), nothing else changed in the
                        author's commits since your approval, and the re-approval rails
                        (followup.reapproval_blockers) all hold.
   Would auto-implement a comment waiting on you on your own PR that the auto-fix
@@ -200,6 +201,12 @@ For each comment, by its id:
   against the description above, not the commits: "done" when it now says what was asked.
 - "exactly": true only when "response" is "done" and the commits do exactly what was
   asked, as it was asked.
+- "broken": true only when a change the author made for this comment is wrong: it
+  introduces a bug, breaks behavior it shouldn't touch, or doesn't do what the change
+  itself sets out to do. Not making the change, making part of it, or making it a
+  different way that works is not broken. Say what is wrong in "note".
+- "optional": true when everything the comment asks for is {nit}. false when any part
+  of it is more than that, whatever label the comment carries.
 - "evidence": the fixing commit's short sha and file:line, or "".
 - "note": one plain line for @{me}.
 
@@ -212,7 +219,8 @@ otherwise "for" is "".
 
 Output ONLY a JSON object, no prose, no code fences:
 {{"asks": [{{"id": "I1", "asks": true, "response": "done", "exactly": true,
-            "evidence": "abc1234 Foo.scala:12", "note": "..."}}],
+            "broken": false, "optional": false, "evidence": "abc1234 Foo.scala:12",
+            "note": "..."}}],
   "beyond": [{{"files": ["..."], "what": "...", "why": "...", "for": ""}}],
   "summary": "<one line: where this PR stands for @{me}>"}}
 """
@@ -255,8 +263,12 @@ def parse_approve_result(text: str, ids: list[str]) -> dict:
     for a in data.get("asks") or []:
         if isinstance(a, dict) and a.get("id") in ids:
             response = a.get("response") if a.get("response") in RESPONSES else "none"
+            broken = a.get("broken") is True
             asks[a["id"]] = {"asks": a.get("asks") is not False, "response": response,
-                             "exactly": a.get("exactly") is True and response == "done",
+                             "exactly": a.get("exactly") is True and response == "done"
+                             and not broken, "broken": broken,
+                             "optional": (a["optional"] if isinstance(a.get("optional"), bool)
+                                          else None),
                              "evidence": str(a.get("evidence") or ""),
                              "note": str(a.get("note") or "").strip()}
     missing = [i for i in ids if i not in asks]
@@ -268,8 +280,11 @@ def parse_approve_result(text: str, ids: list[str]) -> dict:
 
 def ask_settled(ask: dict, verdict: dict) -> bool:
     """Whether an ask needs nothing more from you: it asked for nothing, was done
-    exactly as asked, or (when not blocking) was deferred to a named ticket."""
+    exactly as asked, or (when not blocking) was deferred to a named ticket. A change
+    made for it that is wrong (`broken`) never settles it."""
     from triage import comment_kind, priority
+    if verdict.get("broken"):
+        return False
     if not verdict["asks"]:
         return True
     if verdict["response"] == "done" and verdict["exactly"]:
@@ -278,6 +293,18 @@ def ask_settled(ask: dict, verdict: dict) -> bool:
         blocking = priority.is_blocking(comment_kind.kind(ask["body"]), None)
         return not blocking and bool(TICKET_KEY.search(verdict["note"]))
     return False
+
+
+def ask_clear(ask: dict, verdict: dict) -> bool:
+    """Whether an ask stands in the way of nothing: it settled (`ask_settled`), or it is
+    a nit (followup.is_optional) the author left undone or did another way, with no
+    question to you and nothing wrong in what they changed. A nit can be ignored, so it
+    never holds a re-approval or puts the PR in front of you."""
+    if ask_settled(ask, verdict):
+        return True
+    return (followup.is_optional(ask["body"], verdict.get("optional"))
+            and not followup.ask_needs_you(verdict["response"], True,
+                                           bool(verdict.get("broken"))))
 
 
 def route_approval(snap: dict, me: str, asks: list[dict], result: dict | None,
@@ -295,7 +322,7 @@ def route_approval(snap: dict, me: str, asks: list[dict], result: dict | None,
         if v is None:
             why.append(f"{a['id']}: no verdict")
             continue
-        if ask_settled(a, v):
+        if ask_clear(a, v):
             if a["where"] == "inline":
                 settled_threads.append(a)
             continue
@@ -321,18 +348,24 @@ def route_approval(snap: dict, me: str, asks: list[dict], result: dict | None,
 
 def needs_you(asks: list[dict], result: dict | None, approving: bool) -> list[str]:
     """What in a check needs your judgment, as reasons; [] when nothing does. Pure.
-    `approving` is whether a re-approval is in play (approval_candidate): then a change
-    you haven't seen needs you too. A hold that only waits on someone else (another
-    reviewer's change request, an ask the author agreed to but hasn't done) doesn't."""
+    Each ask follows followup.ask_needs_you: a wrong change always needs you, a nit
+    (followup.is_optional) only a question put to you, and any other ask the NEEDS_YOU
+    answers. `approving` is whether a re-approval is in play (approval_candidate): then
+    a change you haven't seen needs you too. A hold that only waits on someone else
+    (another reviewer's change request, a required ask the author agreed to but hasn't
+    done) doesn't."""
     out = []
     verdicts = (result or {}).get("asks") or {}
     for a in asks:
         v = verdicts.get(a["id"])
-        if not v or ask_settled(a, v):
+        if not v or ask_clear(a, v):
             continue
-        if followup.response_needs_you(v["response"]):
-            out.append(f"{a['id']} ({a['where']}): {v['response'].replace('_', ' ')}"
-                       + (f" ({v['note']})" if v["note"] else ""))
+        optional = followup.is_optional(a["body"], v.get("optional"))
+        what = ("the change made for it looks wrong" if v.get("broken")
+                else v["response"].replace("_", " "))
+        line = f"{a['id']} ({a['where']}): {what}" + (f" ({v['note']})" if v["note"] else "")
+        if followup.ask_needs_you(v["response"], optional, bool(v.get("broken"))):
+            out.append(line)
     if approving:
         ids = {a["id"] for a in asks}
         for b in (result or {}).get("beyond") or []:
@@ -433,6 +466,7 @@ def check(snap: dict, cfg: dict, base: str, approval: dict | None,
             me=me, reviewed="approved" if approval else "last reviewed",
             repo=snap["repo"], number=snap["number"], title=snap["title"],
             author=snap["author"], approved_short=base[:8], head_short=snap["head"][:8],
+            nit=followup.NIT_DEFINITION,
             description=(snap.get("description") or "").strip()[:DESCRIPTION_LIMIT] or "(empty)",
             asks="\n\n".join(_ask_text(a) for a in asks) or "(none)",
             others="\n".join(f"- @{o['author']} ({o['url']}): {o['body'][:1500]}"

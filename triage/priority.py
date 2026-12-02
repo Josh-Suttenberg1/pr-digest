@@ -233,6 +233,14 @@ def job_blocking(job: dict) -> bool:
     return comment_kind.kind(job.get("my_comment") or "") == "blocking"
 
 
+def job_urgent(job: dict) -> bool:
+    """A follow-up that is red whatever its comment's tag: the author asked you a
+    question, or the change made for your comment is wrong (watcher/followup.py
+    `broken`)."""
+    return (job.get("status") == "ready"
+            and (job.get("response") == "question" or bool(job.get("broken"))))
+
+
 def followup_color(blocking: list[bool], rerequested: bool,
                    mentioned: bool = False, change_request: bool = False) -> str | None:
     """The follow-up rule on its own: red for a mention, a re-request, a response to
@@ -602,7 +610,8 @@ def followup(jobs: list[dict], nick: dict[str, str], *, author: str = "",
     checks = [j for j in every if j.get("trigger") == "settle"]
     active = [j for j in every if j.get("trigger") not in ("mention", "change_request", "settle")]
     blocking = [job_blocking(j) for j in active]
-    color = followup_color(blocking + [True for _ in checks], bool(rerequested_at),
+    urgent = [j for j in active if job_urgent(j)]
+    color = followup_color(blocking + [True for _ in checks + urgent], bool(rerequested_at),
                            bool(mentions), bool(answers))
     stamps = [j.get("created_at") or "" for j in every] + [rerequested_at]
     stamps = [s for s in stamps if s]
@@ -642,6 +651,14 @@ def followup(jobs: list[dict], nick: dict[str, str], *, author: str = "",
         if changed:
             why.append("the code changed under your blocking comment"
                        + ("s" if changed > 1 else ""))
+        asked = sum(1 for j in urgent if j.get("response") == "question")
+        wrong = sum(1 for j in urgent if j.get("broken"))
+        if asked:
+            why.append(f"{names(_unique(j.get('actor') or author for j in urgent), nick)} "
+                       f"asked you {'a question' if asked == 1 else f'{asked} questions'}")
+        if wrong:
+            why.append("the change made for your comment looks wrong"
+                       if wrong == 1 else f"the changes made for {wrong} of your comments look wrong")
         if color == YELLOW:
             why.append("the responses are all on comments that weren't blocking")
     if checks:
