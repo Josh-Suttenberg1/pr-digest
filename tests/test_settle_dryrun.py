@@ -223,5 +223,101 @@ class RouteCommentTest(unittest.TestCase):
                              ("josh", "it isn't a mechanical change"))
 
 
+def pr_890(**kw):
+    """Approved on h1 with a review body of nits; the author pushed h2 for another
+    reviewer; your review wasn't re-requested."""
+    base = dict(reviews=[review(ME, "APPROVED", "h1", body="Approving. Nit: update the PR "
+                                "description's 'not open yet' line to link ui#9418.")])
+    base.update(kw)
+    return snap(**base)
+
+
+class ResponseBaseTest(unittest.TestCase):
+    """response_base: the PRs where the watcher checks the author's answer to your
+    top-level comments with no re-approval in play."""
+
+    def test_a_push_after_your_approval_is_checked_from_the_approved_commit(self):
+        self.assertEqual(settle.response_base(pr_890(), ME), "h1")
+        self.assertIsNone(settle.approval_candidate(pr_890(), ME))
+
+    def test_an_answer_without_a_push_is_checked(self):
+        reply = c(31, "dknight-avetta", "Updated the description.", at="2026-11-26T20:00:00Z")
+        self.assertEqual(settle.response_base(pr_890(head="h1", issue=[reply]), ME), "h1")
+
+    def test_not_checked(self):
+        cases = {
+            "nothing new since your review": pr_890(head="h1"),
+            "an answer from before your review": pr_890(head="h1", issue=[
+                c(31, "dknight-avetta", "Updated.", at="2026-11-20T20:00:00Z")]),
+            "no top-level comment of yours": pr_890(reviews=[review(ME, "APPROVED", "h1")]),
+            "your change request stands": pr_890(reviews=[
+                review(ME, "CHANGES_REQUESTED", "h1", body="Please fix the loop.")]),
+            "your own PR": {**pr_890(), "kind": "mine"},
+            "closed": {**pr_890(), "state": "MERGED"},
+        }
+        for name, s in cases.items():
+            with self.subTest(name):
+                self.assertIsNone(settle.response_base(s, ME))
+
+
+class DescriptionTest(unittest.TestCase):
+    """The check sees the PR description, so an ask to edit it can be judged done."""
+
+    def run_check(self, s):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        seen = {}
+
+        def claude(prompt, *a, **k):
+            seen["prompt"] = prompt
+            return json.dumps({"asks": [{"id": "T1", "asks": True, "response": "done",
+                                         "exactly": True, "evidence": "", "note": ""}],
+                               "beyond": [], "summary": "all done"})
+
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / s["repo"] / ".git").mkdir(parents=True)
+            cfg = {"me": ME, "repos_root": root, "watcher": {"followup_timeout": 60}}
+            with mock.patch.object(settle, "author_commits", return_value={
+                    "rebased": False, "commits": "h2 dk: tidy tests", "diff": ""}), \
+                    mock.patch.object(settle, "_claude", side_effect=claude), \
+                    mock.patch.object(settle.settings, "workspace", return_value=Path(root)):
+                r = settle.check(s, cfg, "h1", None)
+        return r, seen["prompt"]
+
+    def test_the_description_is_in_the_prompt_and_a_done_ask_needs_nothing(self):
+        s = {**pr_890(), "description": "Companion: ui PR 9418 for CONN-2898."}
+        r, prompt = self.run_check(s)
+        self.assertIn("Companion: ui PR 9418 for CONN-2898.", prompt)
+        self.assertIn("judged\n  against the description above", prompt)
+        self.assertEqual((r["decision"], r["needs"]), ("none", []))
+
+    def test_a_snapshot_without_a_description_says_so(self):
+        _, prompt = self.run_check(pr_890())
+        self.assertIn("---\n(empty)\n---", prompt)
+
+
+class ResponseReportTest(unittest.TestCase):
+    def entry(self, needs=(), why=()):
+        return {"pr": pr_890(), "asks": [], "result": {"summary": "s", "asks": {}},
+                "decision": "none", "why": list(why), "needs": list(needs)}
+
+    def report(self, *entries):
+        return settle.report({"approvals": [], "responses": list(entries), "mine": []}, "now")
+
+    def test_nothing_needing_you_stays_quiet(self):
+        text = self.report(self.entry())
+        self.assertIn("## Would stay quiet: others' PRs that answered you (1)", text)
+        self.assertIn("## Needs Josh: others' PRs that answered you (0)", text)
+
+    def test_needs_and_unjudged_checks_go_to_josh(self):
+        text = self.report(self.entry(needs=["T1 (top-level): partial"]),
+                           self.entry(why=["not judged (--no-claude)"]))
+        self.assertIn("## Would stay quiet: others' PRs that answered you (0)", text)
+        self.assertIn("## Needs Josh: others' PRs that answered you (2)", text)
+        self.assertIn("- Needs you: T1 (top-level): partial", text)
+        self.assertIn("- Not judged: not judged (--no-claude)", text)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -43,7 +43,7 @@ DETAIL_QUERY = """
 query($ids: [ID!]!) {
   rateLimit { cost remaining }
   nodes(ids: $ids) { ... on PullRequest {
-    id number title url state createdAt updatedAt headRefOid headRefName baseRefName
+    id number title body url state createdAt updatedAt headRefOid headRefName baseRefName
     author { login }
     repository { name }
     latestOpinionatedReviews(first: 20, writersOnly: true) {
@@ -165,6 +165,7 @@ def normalize_pr(node: dict, kind: str, bots: set[str], extra_threads: list[dict
         "id": node["id"], "kind": kind,
         "repo": node["repository"]["name"], "number": node["number"],
         "title": node.get("title") or "", "url": node["url"], "state": node.get("state"),
+        "description": node.get("body") or "",
         "author": (node.get("author") or {}).get("login", ""),
         "head": node.get("headRefOid"), "updated_at": node.get("updatedAt"),
         "created_at": node.get("createdAt") or "",

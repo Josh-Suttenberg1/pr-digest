@@ -3,7 +3,7 @@
     bin/watcher autosettle --dry-run [--only <PR url>] [--out <file.md>] [--no-claude]
 
 Nothing here posts, resolves, pushes or commits. It reads every open PR the watcher
-tracks and sorts it into four groups:
+tracks and sorts it into these groups:
 
   Would auto-approve   someone else's PR you approved on an older commit, where every
                        ask of yours is done exactly as asked, nothing else changed in the
@@ -15,6 +15,10 @@ tracks and sorts it into four groups:
                        `[autofix] min_confidence` sure.
   Would clear          a reviewer's acknowledgement-only reply on your own PR ("thanks",
                        "sounds good"): nothing to answer.
+  Would stay quiet     someone else's PR whose author answered your top-level comments
+                       (pushed or replied) with no re-approval in play (`response_base`),
+                       where the settle check finds nothing that needs you: the watcher
+                       gives it no row and no popup.
   Needs you            everything else, each with why.
 
 On others' PRs an ask is any unresolved review thread with a comment of yours, and any
@@ -51,6 +55,7 @@ from watcher import followup  # noqa: E402
 
 RESPONSES = followup.RESPONSES
 DIFF_LIMIT = 80_000
+DESCRIPTION_LIMIT = 8_000
 WORKERS = 3
 WORKTREES = settings.STATE_DIR / "settle-worktrees"
 TICKET_KEY = re.compile(r"\b(?:CONN|WS)-\d+\b")
@@ -83,6 +88,30 @@ def approval_candidate(snap: dict, me: str, last_push_required: bool = False) ->
     if not d or d["state"] != "APPROVED" or not d.get("commit") or d["commit"] == snap["head"]:
         return None
     return d if events.pending_rerequest(snap, me) or last_push_required else None
+
+
+def response_base(snap: dict, me: str) -> str | None:
+    """The commit your latest review saw, when the watcher would start a settle check on
+    the PR for the author's response to your top-level comments (watcher/events.py
+    `_diff_asks`): someone else's open PR, no change request of yours standing, at least
+    one top-level comment or review body of yours, and since your latest touch the author
+    pushed or answered at the top level. None otherwise, and for an approval candidate,
+    which `approval_candidate` covers. Unlike the watcher it doesn't check that a push
+    holds real work, so a main merge alone still counts here."""
+    from watcher import events
+    if snap.get("kind") == "mine" or snap.get("author") == me or snap.get("state") != "OPEN":
+        return None
+    if events.standing_change_request(snap, me) or not events.top_level_asks(snap, me):
+        return None
+    mine = [r for r in snap["reviews"] if r["author"] == me and r["state"] != "PENDING"]
+    latest = max(mine, key=lambda r: r.get("submitted_at") or "", default=None)
+    base = (latest or {}).get("commit") or ""
+    if not base:
+        return None
+    since = events.my_last_touch(snap, me)
+    if base == snap["head"] and not events._ask_responses(snap, me, since):
+        return None
+    return base
 
 
 def top_level_asks(snap: dict, me: str) -> list[dict]:
@@ -135,6 +164,11 @@ change anything @{me} didn't ask for. Change nothing yourself.
 PR: avetta/{repo}#{number} — {title}
 PR author: @{author}
 
+The PR description as it reads now (may be cut off):
+---
+{description}
+---
+
 @{me}'s comments:
 {asks}
 
@@ -162,7 +196,8 @@ For each comment, by its id:
   differs from what was asked), "ack" (only thanks or agreement, with nothing asked still
   open), "none" (no response yet). For a comment that asks for nothing, use "none".
   Judge the code change, not the timing: a change @{me} said could wait for a follow-up,
-  made in this PR as described, is "done".
+  made in this PR as described, is "done". A request to edit the PR description is judged
+  against the description above, not the commits: "done" when it now says what was asked.
 - "exactly": true only when "response" is "done" and the commits do exactly what was
   asked, as it was asked.
 - "evidence": the fixing commit's short sha and file:line, or "".
@@ -398,6 +433,7 @@ def check(snap: dict, cfg: dict, base: str, approval: dict | None,
             me=me, reviewed="approved" if approval else "last reviewed",
             repo=snap["repo"], number=snap["number"], title=snap["title"],
             author=snap["author"], approved_short=base[:8], head_short=snap["head"][:8],
+            description=(snap.get("description") or "").strip()[:DESCRIPTION_LIMIT] or "(empty)",
             asks="\n\n".join(_ask_text(a) for a in asks) or "(none)",
             others="\n".join(f"- @{o['author']} ({o['url']}): {o['body'][:1500]}"
                              for o in others) or "(none)",
@@ -426,6 +462,12 @@ def evaluate_others(snap: dict, cfg: dict, use_claude: bool = True,
     r = check(snap, cfg, approval["commit"], approval, use_claude)
     return {"pr": snap, "approved_at": approval["submitted_at"],
             "approved_commit": approval["commit"], **r}
+
+
+def evaluate_response(snap: dict, base: str, cfg: dict, use_claude: bool = True) -> dict:
+    """The settle check the watcher runs when the author answers your comments and no
+    re-approval is in play: its `needs` decide whether the PR gets a row at all."""
+    return {"pr": snap, **check(snap, cfg, base, None, use_claude)}
 
 
 def _reuse_assessment(ask: dict) -> dict | None:
@@ -504,15 +546,20 @@ def run(cfg: dict, only: str = "", use_claude: bool = True) -> dict:
             rules[key] = mine.last_push_required(cfg["org"], *key)
         return rules[key]
 
-    cands = [(s, strict(s)) for s in snaps.values()
-             if (not only or s["url"] == only) and approval_candidate(s, me, strict(s))]
+    wanted = [s for s in snaps.values() if not only or s["url"] == only]
+    cands = [(s, strict(s)) for s in wanted if approval_candidate(s, me, strict(s))]
+    picked = {s["id"] for s, _ in cands}
+    answered = [(s, b) for s in wanted if s["id"] not in picked
+                for b in [response_base(s, me)] if b]
     rows = [r for r in mine.mine_triage(me, bots) if not only or r["url"] == only]
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         approvals = list(pool.map(lambda sc: evaluate_others(sc[0], cfg, use_claude, sc[1]),
                                   cands))
+        responses = list(pool.map(lambda sb: evaluate_response(sb[0], sb[1], cfg, use_claude),
+                                  answered))
         mine_results = list(pool.map(lambda r: (r, evaluate_mine(r, cfg, use_claude)),
                                      [r for r in rows if followup.answer_asks(r)]))
-    return {"approvals": approvals, "mine": mine_results}
+    return {"approvals": approvals, "responses": responses, "mine": mine_results}
 
 
 def _pr_head(pr_url: str, title: str) -> str:
@@ -525,10 +572,8 @@ def _pr_head(pr_url: str, title: str) -> str:
 
 def report(results: dict, generated: str) -> str:
     """The dry run as markdown, grouped by what would happen."""
-    approve, hold = [], []
-    for r in results["approvals"]:
+    def checked(r: dict) -> str:
         pr = r["pr"]
-        head = _pr_head(pr["url"], pr["title"])
         summary = ((r.get("result") or {}).get("summary") or "").strip()
         per_ask = []
         for a in r["asks"]:
@@ -539,11 +584,26 @@ def report(results: dict, generated: str) -> str:
                 per_ask.append(f"  - {a['id']} ({a['where']}, {a['url']}): {what}{exact}"
                                + (f", {v['evidence']}" if v["evidence"] else "")
                                + (f": {v['note']}" if v["note"] else ""))
-        block = head + (f"\n- {summary}" if summary else "") + ("\n" + "\n".join(per_ask) if per_ask else "")
+        return (_pr_head(pr["url"], pr["title"]) + (f"\n- {summary}" if summary else "")
+                + ("\n" + "\n".join(per_ask) if per_ask else ""))
+
+    approve, hold = [], []
+    for r in results["approvals"]:
+        block = checked(r)
         if r["decision"] == "approve":
             approve.append(block + "\n- Why: every ask settled, nothing else changed, rails hold.")
         else:
             hold.append(block + "\n- Held: " + "; ".join(r["why"]))
+    quiet, answered = [], []
+    for r in results.get("responses") or []:
+        block = checked(r)
+        if r["why"]:
+            answered.append(block + "\n- Not judged: " + "; ".join(r["why"]))
+        elif r["needs"]:
+            answered.append(block + "\n- Needs you: " + "; ".join(r["needs"]))
+        else:
+            quiet.append(block + "\n- Why: nothing in it needs you, so it gets no row and "
+                         "no popup.")
     implement, clear, josh = [], [], []
     for row, entries in results["mine"]:
         head = _pr_head(row["url"], row.get("title") or "")
@@ -567,7 +627,9 @@ def report(results: dict, generated: str) -> str:
     for title, blocks in (("Would auto-approve (re-approve)", approve),
                           ("Would auto-implement (your PRs)", group(implement)),
                           ("Would clear (acknowledgement only)", group(clear)),
+                          ("Would stay quiet: others' PRs that answered you", quiet),
                           ("Needs Josh: others' PRs you approved, held", hold),
+                          ("Needs Josh: others' PRs that answered you", answered),
                           ("Needs Josh: comments on your PRs", group(josh))):
         parts += [f"## {title} ({len(blocks)})", ""]
         parts += [b + "\n" for b in blocks] or ["None.", ""]
