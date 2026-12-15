@@ -131,7 +131,7 @@ class MenuRenderTest(unittest.TestCase):
         top = [x.split(" | ")[0] for x in lines if not x.startswith("--")]
         self.assertEqual(top[0], "Notifications")
         done_at = next(i for i, x in enumerate(top) if x.startswith("✅ ABC-123"))
-        self.assertLess(done_at, top.index("Nothing needed (1)"))
+        self.assertLess(done_at, top.index("Already 2+ approvals (1)"))
         row_line = next(x for x in lines if x.startswith("✅ ABC-123"))
         self.assertIn("Fixed Woods's nit · pushed a1b2c3d, replied, resolved", row_line)
         self.assertIn("----Commit a1b2c3d | href=https://github.com/acme/api/commit/a1b2c3d4e5", lines)

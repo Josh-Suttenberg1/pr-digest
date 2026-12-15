@@ -166,8 +166,8 @@ up. The dropdown has two parts, and each PR appears in exactly one row:
   so this part and the menu-bar count always agree.
 - **Notifications:** everything else, as one flat list with no sub-headers: a PR of
   yours that lost its dot (dismissed, or Claude still drafting the replies), then
-  waits, then Ready PRs; then FYIs (⚪), Done for you (✅), and two collapsed submenus,
-  your GitHub drafts and **Nothing needed (N)**.
+  waits, then Ready PRs; then FYIs (⚪), Done for you (✅), and three collapsed
+  submenus: your GitHub drafts, **Already 2+ approvals (N)** and **Nothing needed (N)**.
 
 What each kind of row means:
 
@@ -221,8 +221,14 @@ What each kind of row means:
    - **Waiting on the author** (a notification): PRs you left comments or a change request on whose author
      hasn't responded to them yet (`Waiting on Dwight to answer you`), with how long
      since your review. No dot.
-   - **Nothing needed (N):** a collapsed submenu with the rest (parked, already
-     approved, GitHub drafts), each with the reason in words. ⚪, never counted, never
+   - **Already 2+ approvals (N):** a collapsed submenu of others' PRs that already
+     have the required approvals (`[watcher] required_approvals`) and no change request
+     standing, so your review can't unblock them. A row says when GitHub still requests
+     you. An approval stops counting once the author re-requests that reviewer, as
+     GitHub shows it, so such a PR stays a review you owe until someone approves again.
+     ⚪, never counted, never notified.
+   - **Nothing needed (N):** a collapsed submenu with the rest (parked, you approved,
+     GitHub drafts), each with the reason in words. ⚪, never counted, never
      notified. A PR you approved offers no review draft there: the auto-drafter stops
      updating a draft once you approve, so it could only be out of date, and Open in
      Claude starts from the PR itself.

@@ -47,6 +47,9 @@ def _review_facts(st: dict) -> list[str]:
     facts = [f"You are a reviewer. Author: {st.get('author', '?')}."]
     if st.get("approvals") is not None:
         facts.append(f"Approvals: {', '.join(st['approvals']) or 'none'}.")
+    if st.get("rerequested_approvers"):
+        facts.append("Approved, then re-requested by the author, so not counted: "
+                     + ", ".join(st["rerequested_approvers"]) + ".")
     crs = st.get("change_requests") or {}
     if crs:
         standing = set(st.get("standing") or [])
@@ -183,6 +186,12 @@ from triage import priority as P  # noqa: E402
 
 SECTIONS = tuple(P.SECTION_NAMES[s] for s in (P.MINE, P.FOLLOWUP, P.OWED, P.OTHER))
 
+
+def _sections(required: int) -> tuple[str, ...]:
+    """The index's sections in order: Already N+ approvals sits before the rest of
+    the others' PRs that need nothing from you."""
+    return (*SECTIONS[:3], P.approved_name(required), SECTIONS[3])
+
 PRIORITY_WORDS = {"red": "🔴 red (act now)", "yellow": "🟡 yellow (act soon)",
                   "green": "🟢 green (new)", "low": "⚪ low (no action needed)"}
 
@@ -241,8 +250,10 @@ def entries(sections: dict, data: dict, nick: dict[str, str] | None = None,
         else:
             facts = [f"Author: {(e.get('st') or {}).get('author', '?')}. "
                      "Not a review candidate and not yours."]
+        section = (P.approved_name(required) if e.get("group") == P.APPROVED
+                   else P.SECTION_NAMES[P.OTHER])
         out.append({"url": url, "title": e.get("title", ""),
-                    "section": P.SECTION_NAMES[P.OTHER], "priority": _priority(e),
+                    "section": section, "priority": _priority(e),
                     "part": _part(e), "why": why(e), "facts": facts})
 
     seen, unique = set(), []
@@ -270,10 +281,10 @@ def render_file(e: dict, generated: str) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def render_index(es: list[dict], generated: str) -> str:
+def render_index(es: list[dict], generated: str, required: int = 2) -> str:
     lines = [f"# PR status, {generated}", "",
              "One line per PR in the menu. Each links to its own file with the facts.", ""]
-    for section in SECTIONS:
+    for section in _sections(required):
         group = [e for e in es if e["section"] == section]
         lines += [f"## {section} ({len(group)})", ""]
         lines += [f"- {_dot(e)}[{e['key']}]({e['key']}.md) — {e['title']} — {e['why']}"
@@ -292,7 +303,7 @@ def write(sections: dict, data: dict, nick: dict[str, str] | None = None,
         name = f"{e['key']}.md"
         (directory / name).write_text(render_file(e, generated), encoding="utf-8")
         keep.add(name)
-    (directory / "index.md").write_text(render_index(es, generated), encoding="utf-8")
+    (directory / "index.md").write_text(render_index(es, generated, required), encoding="utf-8")
     for old in directory.glob("*.md"):
         if old.name not in keep:
             old.unlink(missing_ok=True)

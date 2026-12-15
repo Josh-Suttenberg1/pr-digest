@@ -33,8 +33,11 @@ at the top explains the dots. Sections, top to bottom:
        with no comment or only praise, a PR of yours that became Ready, a review you
        owed that's no longer needed. Never counted; gone the next time the menu
        opens after you've seen it.
+     - Already 2+ approvals (N): ⚪, others' PRs that already have the required
+       approvals (`[watcher] required_approvals`) and no change request, whether or
+       not GitHub still requests you. Never counted.
      - Nothing needed (N): ⚪, every other open PR the GitHub searches or the triage
-       turned up, with what happened in words (parked, approved, drafts). Never
+       turned up, with what happened in words (parked, you approved, drafts). Never
        counted.
   A PR of yours with auto-fixes in flight, stopped or dry-run lists them in its
   submenu under Auto-fix, with each step's outcome.
@@ -374,11 +377,12 @@ def build_sections(data: dict, followup_jobs: list[dict],
     """Sort cached data into the menu's sections through triage/priority.py.
 
     Returns {"mine", "mine_drafts", "followups", "owed", "other", "others_needs",
-    "others_waiting", "nothing", "done": [entry], "counts": {color: n}, "title": str,
+    "others_waiting", "approved", "nothing", "done": [entry], "counts": {color: n}, "title": str,
     "count": int}. `done` is Done for you (priority.done_for_you): today's auto-fixes
     (`autofix_jobs`, watcher/autofix.py) and automatic re-approvals, never counted.
     Your PRs' entries carry their auto-fix jobs. `others_needs` is the follow-ups and
-    reviews you owe together; `others_waiting` and `nothing` split `other` by its group.
+    reviews you owe together; `others_waiting`, `approved` and `nothing` split `other` by
+    its group.
     An entry is a priority.classify result (url, title, section, color, reason, why,
     waiting_since, activity_at, dismissed, row | st, jobs).
 
@@ -452,7 +456,8 @@ def build_sections(data: dict, followup_jobs: list[dict],
         ranked.get(e["url"], len(ranked)), e.get("waiting_since") or "~"))
     others_waiting = sorted((e for e in other if e.get("group") == priority.WAITING),
                             key=lambda e: e.get("waiting_since") or "~")
-    nothing = [e for e in other if e.get("group") != priority.WAITING]
+    approved = [e for e in other if e.get("group") == priority.APPROVED]
+    nothing = [e for e in other if e.get("group") not in (priority.WAITING, priority.APPROVED)]
 
     groups = data.get("groups") or {}
     mine_view = grouped(mine_rows, groups)
@@ -474,6 +479,7 @@ def build_sections(data: dict, followup_jobs: list[dict],
         "other": other,
         "others_needs": others_needs,
         "others_waiting": others_waiting,
+        "approved": approved,
         "nothing": nothing,
         "done": priority.done_for_you(autofix_jobs or [], followup_jobs, nick, now,
                                       acks=_ack_items(entries, settle.get("acks") or {})),
@@ -1335,7 +1341,7 @@ def response_row(job: dict, nick: dict[str, str], pr_url: str) -> None:
 
 def other_block(e: dict, nick: dict[str, str], depth: int = 0) -> None:
     """A row with nothing for you to do; the submenu says why. `depth` 1 nests it in
-    the Nothing needed submenu. A PR from the review triage (a parked review, one
+    the Already N+ approvals or Nothing needed submenu. A PR from the review triage (a parked review, one
     already well approved, …) keeps Read draft and Open in Claude; only a parked review,
     which is still owed, also offers a review run. A PR you approved offers no draft at all: the auto-drafter stops updating its
     draft once you approve, so the draft could only be out of date, and Open in Claude
@@ -1373,7 +1379,8 @@ def action_rows(sections: dict, nick: dict[str, str], required: int = 2) -> None
 def note_rows(sections: dict, nick: dict[str, str], required: int = 2) -> None:
     """Notifications: everything without an action dot, as one flat list in
     priority.NOTE_ORDER (your PRs and others' together), then FYIs (⚪), Done for you
-    (✅), and two collapsed submenus: your GitHub drafts and Nothing needed (N)."""
+    (✅), and three collapsed submenus: your GitHub drafts, Already N+ approvals (N)
+    and Nothing needed (N)."""
     emit(priority.NOTES_NAME, color="#888888")
     for e in sections["notes"]:
         entry_block(e, nick, required)
@@ -1381,11 +1388,14 @@ def note_rows(sections: dict, nick: dict[str, str], required: int = 2) -> None:
     done_rows(sections.get("done") or [], nick)
     if sections["mine_drafts"]:
         mine_drafts_block(sections["mine_drafts"])
-    if sections["nothing"]:
-        emit(f"{priority.NOTHING_NAME} ({len(sections['nothing'])})", color="#888888")
-        for e in sections["nothing"]:
-            other_block(e, nick, depth=1)
-    if not any(sections.get(k) for k in ("notes", "fyi", "done", "mine_drafts", "nothing")):
+    for key, name in (("approved", priority.approved_name(required)),
+                      ("nothing", priority.NOTHING_NAME)):
+        if sections.get(key):
+            emit(f"{name} ({len(sections[key])})", color="#888888")
+            for e in sections[key]:
+                other_block(e, nick, depth=1)
+    if not any(sections.get(k) for k in ("notes", "fyi", "done", "mine_drafts", "approved",
+                                         "nothing")):
         emit("Nothing new", color="#6b6b70")
 
 

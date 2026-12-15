@@ -343,7 +343,12 @@ def _review_state(url: str, pr: dict, me: str, teams: list[str]) -> dict | None:
     approval stays in force after a later comment — so reading only someone's
     *latest* review misfiles an approver who then leaves a nit as "not approved".
     A dismissed review cancels that reviewer's decision. The PR author's own reviews
-    are ignored. `approvals` is therefore distinct reviewers, not approval events."""
+    are ignored. `approvals` is therefore distinct reviewers, not approval events.
+
+    An approval stops counting once the author re-requests that reviewer: they are back
+    in `requested_reviewers`, pending, as GitHub's own latest reviews show them. Those
+    reviewers are `rerequested_approvers`. A change request keeps standing after a
+    re-request, as GitHub's review decision keeps it."""
     owner_repo = (pr.get("repository") or {}).get("nameWithOwner", "")
     num = int(url.split("/")[-1])
     pull = _gh_json(["gh", "api", f"repos/{owner_repo}/pulls/{num}"])
@@ -372,8 +377,9 @@ def _review_state(url: str, pr: dict, me: str, teams: list[str]) -> dict | None:
             decided_at[user] = review.get("submitted_at") or ""
     reviewers = sorted({(r.get("user") or {}).get("login", "") for r in reviews
                         if not _is_bot_user(r.get("user"))} - {"", author, me})
-    requested_direct = any((u or {}).get("login") == me
-                           for u in pull.get("requested_reviewers") or [])
+    pending = {(u or {}).get("login") for u in pull.get("requested_reviewers") or []}
+    requested_direct = me in pending
+    approved = {u for u, (s, _) in decisions.items() if s == "APPROVED"}
     requested = requested_direct or any((t or {}).get("slug") in teams
                                         for t in pull.get("requested_teams") or [])
     title = pull.get("title") or pr.get("title") or ""
@@ -389,7 +395,8 @@ def _review_state(url: str, pr: dict, me: str, teams: list[str]) -> dict | None:
         "size": f"+{pull.get('additions', 0)}/−{pull.get('deletions', 0)}",
         "lines_changed": (pull.get("additions") or 0) + (pull.get("deletions") or 0),
         "created_at": pull.get("created_at") or "",
-        "approvals": sorted(u for u, (s, _) in decisions.items() if s == "APPROVED"),
+        "approvals": sorted(approved - pending),
+        "rerequested_approvers": sorted(approved & pending),
         "change_requests": {u: sha for u, (s, sha) in decisions.items()
                             if s == "CHANGES_REQUESTED" and u != me},
         "change_requested_at": {u: decided_at[u] for u, (s, _) in decisions.items()

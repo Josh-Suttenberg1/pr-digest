@@ -99,6 +99,28 @@ class CandidatesTest(unittest.TestCase):
             return R._review_state(pr_url(9125), {"repository": {"nameWithOwner": "avetta/ui"}},
                                    "me", [])
 
+    def test_an_approval_stops_counting_once_its_reviewer_is_re_requested(self):
+        pull = {"state": "open", "draft": False, "title": "[WS-5850] settings",
+                "user": {"login": "plaxdan"}, "head": {"sha": "abc"},
+                "requested_reviewers": [{"login": "me"}, {"login": "mykal"}],
+                "requested_teams": [], "created_at": "2026-10-21T15:18:11Z"}
+        reviews = [
+            {"user": {"login": "mykal"}, "state": "APPROVED",
+             "submitted_at": "2026-12-14T19:45:00Z", "commit_id": "old"},
+            {"user": {"login": "dk"}, "state": "APPROVED",
+             "submitted_at": "2026-12-15T16:25:00Z", "commit_id": "abc"},
+            {"user": {"login": "kyler"}, "state": "CHANGES_REQUESTED",
+             "submitted_at": "2026-12-15T16:30:00Z", "commit_id": "abc"}]
+        answers = iter([{**pull, "requested_reviewers": pull["requested_reviewers"]
+                         + [{"login": "kyler"}]}, reviews])
+        with mock.patch.object(R, "_gh_json", lambda args: next(answers)):
+            st = R._review_state(pr_url(9125), {"repository": {"nameWithOwner": "avetta/ui"}},
+                                 "me", [])
+        self.assertEqual(st["approvals"], ["dk"])
+        self.assertEqual(st["rerequested_approvers"], ["mykal"])
+        # A re-requested reviewer's change request still stands.
+        self.assertEqual(st["change_requests"], {"kyler": "abc"})
+
     def test_team_ask_only_when_github_doesnt_request_you(self):
         self.assertTrue(self.review_state(requested=False)["team_ask"])
         self.assertFalse(self.review_state(requested=True)["team_ask"])

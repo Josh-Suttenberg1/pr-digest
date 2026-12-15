@@ -30,8 +30,9 @@ Every PR lands in exactly one section, with at most one color:
 
   Other PRs, everyone else's open PRs. Each entry keeps the kind it was classified as
   (`section`: FOLLOWUP, OWED or OTHER); the menu shows them under Needs you (follow-ups
-  and reviews you owe, `group` NEEDS), Waiting on others (`group` WAITING) and a
-  collapsed Nothing needed (`group` NOTHING).
+  and reviews you owe, `group` NEEDS), Waiting on others (`group` WAITING), a collapsed
+  Already N+ approvals (`group` APPROVED) and a collapsed Nothing needed (`group`
+  NOTHING).
 
   Follow-ups and mentions (`FOLLOWUP`), others' PRs you reviewed or commented on where
   someone responded since your last comment, and any PR where someone @mentioned you:
@@ -63,9 +64,11 @@ Every PR lands in exactly one section, with at most one color:
              only failing CI parks it.
 
   Everything else (`OTHER`): Waiting on others, with no dot, when you left comments or
-  a change request and the author hasn't responded to them; otherwise Nothing needed,
-  ⚪ low, with the reason in words (parked, approved, drafts). Never counted and never
-  notified.
+  a change request and the author hasn't responded to them; Already N+ approvals, ⚪
+  low, when the triage put it in its well_approved bucket (`required` approvals that
+  still stand and no change request), whether or not GitHub requests you; otherwise
+  Nothing needed, ⚪ low, with the reason in words (parked, you approved, drafts).
+  Never counted and never notified.
 
   Done for you (`done_for_you`), ✅, what pr-digest did on its own today: auto-fixes it
   pushed and automatic re-approvals it posted. Never counted, kept until dismissed or
@@ -254,12 +257,19 @@ def followup_color(blocking: list[bool], rerequested: bool,
 # --- Your PRs ---------------------------------------------------------------------
 
 # Sub-headers (an entry's `group`), in menu order. My PRs use the first three; Other
-# PRs use Needs you and Waiting on others, and list NOTHING in a collapsed submenu.
+# PRs use Needs you and Waiting on others, and list APPROVED and NOTHING in collapsed
+# submenus.
 NEEDS, WAITING, READY, NOTHING = "needs_you", "waiting", "ready", "nothing"
+APPROVED = "approved"
 MINE_GROUPS = {NEEDS: "Needs you", WAITING: "Waiting on others", READY: "Ready"}
 MINE_GROUP_ORDER = {NEEDS: 0, WAITING: 1, READY: 2}
 OTHERS_NAME = "Other PRs"
 NOTHING_NAME = "Nothing needed"
+
+
+def approved_name(required: int = 2) -> str:
+    """The collapsed submenu of others' PRs that already have `required` approvals."""
+    return f"Already {required}+ approvals"
 
 # The menu's two parts (swiftbar_plugin.py render_menu). A row is in Requires action
 # exactly when it carries an action dot (`requires_action`), so the dot, the part and
@@ -840,7 +850,8 @@ def other_reason(st: dict, nick: dict[str, str] | None = None) -> tuple[str, str
         return "You approved", reason, 3
     if bucket == "well_approved":
         n = len(st.get("approvals") or [])
-        return f"{lead} opened it · {n} approvals, no change requests", reason, 4
+        asked = " · GitHub still requests you" if st.get("requested") else ""
+        return f"{lead} opened it · {n} approvals, no change requests{asked}", reason, 4
     return reason or "Not on you", reason, 6
 
 
@@ -871,11 +882,15 @@ def _not_on_you(base: dict, st: dict, now: datetime, required: int = 2,
     request on, whose author hasn't responded to them (other_reason orders 0 and 1),
     is Waiting on others: no dot, aged from your latest review or top-level comment
     (`touched_at`). So is one whose author owes someone else's standing change request
-    an answer, aged from the oldest of those (`change_requested_at`). The rest is Nothing needed (⚪). While your change request stands,
+    an answer, aged from the oldest of those (`change_requested_at`). One the triage
+    found well approved is Already N+ approvals (⚪, `group` APPROVED). The rest is
+    Nothing needed (⚪). While your change request stands,
     the author's commits or comments reach here only once you've answered them (a new
     review or a comment); until then the watcher's change_request job makes the PR a
     follow-up."""
     e = _low(base, *other_reason(st, nick))
+    if st.get("bucket") == "well_approved" and not st.get("unreadable"):
+        return {**e, "group": APPROVED}
     if e["order"] not in WAITING_ORDERS:
         return e
     if st.get("standing"):

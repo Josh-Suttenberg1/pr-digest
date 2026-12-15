@@ -104,12 +104,15 @@ class BuildSectionsTest(unittest.TestCase):
                          ["https://github.com/acme/web/pull/9"])
         self.assertIn("check this", by_url["https://github.com/acme/api/pull/7"])
         self.assertEqual(len(s["other"]), 5)   # no PR listed twice
-        # Waiting on its author has no dot; the rest is ⚪ under Nothing needed.
+        # Waiting on its author has no dot; the well-approved PR is ⚪ under Already 2+
+        # approvals; the rest is ⚪ under Nothing needed.
         self.assertEqual([e["url"] for e in s["others_waiting"]],
                          ["https://github.com/acme/api/pull/2"])
         self.assertIsNone(s["others_waiting"][0]["color"])
+        self.assertEqual([(e["url"], e["color"]) for e in s["approved"]],
+                         [("https://github.com/acme/api/pull/1", "low")])
         self.assertTrue(all(e["color"] == "low" for e in s["nothing"]))
-        self.assertEqual(len(s["nothing"]), 4)
+        self.assertEqual(len(s["nothing"]), 3)
         self.assertEqual(s["count"], 0)
         self.assertEqual(s["title"], "✓")    # ⚪ rows never count
         self.assertEqual([e["reason"] for e in s["other"]][:2],
@@ -143,6 +146,27 @@ class BuildSectionsTest(unittest.TestCase):
                          [("1", "red"), ("2", "yellow"), ("3", "yellow"), ("4", "green")])
         self.assertEqual(s["title"], "🔴1 🟡2")
 
+    def test_well_approved_prs_get_their_own_submenu_above_nothing_needed(self):
+        import contextlib
+        import io
+        data = self.data(
+            reviews={"well_approved": [st(3, reason="2 approvals", bucket="well_approved",
+                                          approvals=["a", "b"], requested=True)]},
+            legacy=[legacy(4, sources=("Assigned to you",))])
+        s = menu.build_sections(data, [])
+        self.assertEqual([e["url"] for e in s["approved"]], [st(3)["pr_url"]])
+        self.assertEqual([e["url"] for e in s["nothing"]], ["https://github.com/acme/api/pull/4"])
+        self.assertEqual(s["approved"][0]["reason"],
+                         "dev opened it · 2 approvals, no change requests"
+                         " · GitHub still requests you")
+        self.assertEqual(s["count"], 0)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                unittest.mock.patch.object(menu, "_reviews_on", return_value=False):
+            menu.note_rows(s, {}, required=3)
+        top = [x.split(" | ")[0] for x in out.getvalue().splitlines() if not x.startswith("--")]
+        self.assertEqual(top[-2:], ["Already 3+ approvals (1)", "Nothing needed (1)"])
+
     def test_others_prs_split_between_action_and_notifications(self):
         import contextlib
         import io
@@ -164,7 +188,7 @@ class BuildSectionsTest(unittest.TestCase):
         self.assertTrue(top[2].startswith("🟢 ABC-1 (api) · "))        # the review you owe
         self.assertEqual(top[3], "Notifications")
         self.assertTrue(top[4].startswith(menu.NO_DOT + "ABC-2 (api) · Waiting on dev"))
-        self.assertEqual(top[-1], "Nothing needed (1)")
+        self.assertEqual(top[-1], "Already 2+ approvals (1)")
         nested = [x for x in out.getvalue().splitlines() if x.startswith("--⚪ ABC-3")]
         self.assertEqual(len(nested), 1)        # the ⚪ row sits inside the submenu
         self.assertIn("href=https://github.com/acme/api/pull/3", nested[0])  # the row opens it
