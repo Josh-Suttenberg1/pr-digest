@@ -687,9 +687,23 @@ def _alive(pid: int | None) -> bool:
         return False
 
 
+COURSIER_BIN = Path("~/Library/Application Support/Coursier/bin").expanduser()
+SDKMAN_JAVA = Path("~/.sdkman/candidates/java/current").expanduser()
+
+
 def _env() -> dict:
+    """The environment for every command the watcher runs (claude, gh, git, a fix's
+    validate command). launchd starts the watcher with a bare PATH, so this adds the
+    tool dirs a login shell would have: Homebrew, ~/.local/bin, and Coursier's bin,
+    where sbt lives. With no JAVA_HOME set it uses sdkman's current Java, the one a
+    login shell runs sbt with, rather than whatever /usr/bin/java resolves to."""
     env = dict(os.environ)
-    extra = [str(Path("~/.local/bin").expanduser()), "/opt/homebrew/bin", "/usr/local/bin"]
+    extra = [str(Path("~/.local/bin").expanduser()), "/opt/homebrew/bin", "/usr/local/bin",
+             str(COURSIER_BIN)]
+    if not env.get("JAVA_HOME") and (SDKMAN_JAVA / "bin" / "java").exists():
+        env["JAVA_HOME"] = str(SDKMAN_JAVA)
+    if env.get("JAVA_HOME"):
+        extra.insert(0, str(Path(env["JAVA_HOME"]) / "bin"))
     env["PATH"] = ":".join(extra + [env.get("PATH", "/usr/bin:/bin")])
     return env
 
