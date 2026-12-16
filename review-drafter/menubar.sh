@@ -150,7 +150,11 @@ case "${1:-}" in
     if [ -n "$live" ] && [ -n "$reviewed" ] && [ "${live:0:7}" != "${reviewed:0:7}" ]; then
       stale=" The draft reviewed ${reviewed:0:7}, but the PR is now at ${live:0:7}: tell me that first, and check what changed since before relying on the draft."
     fi
-    "$REPO/.venv/bin/python" "$REPO/session.py" \
+    # The menu lists only PRs waiting on your review, never your own: Herdr's Code Review
+    # space, in a tab named for the ticket ("<ticket> (<repo>)"), else for the PR ($key).
+    tab="$key"
+    [ -n "$tkey" ] && [ "$tkey" != "null" ] && tab="$tkey (${key%%#*})"
+    "$REPO/.venv/bin/python" "$REPO/session.py" --tab "$tab" \
       --prompt "Let's go over the draft review for $tkey ($key): $draft The PR's current status is in $REPO/output/status/$key.md.$stale"
     exit 0 ;;
   --cancel)

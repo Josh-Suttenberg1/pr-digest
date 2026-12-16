@@ -79,7 +79,10 @@ if you want them, Claude reviews and automatic re-approval. macOS only.
    post (a drafted reply, a re-approval) go through `gh`, as you.
 3. **Install the Claude Code CLI and log in** (`claude` on your PATH), if you want
    reviews or follow-ups. Without it you still get the menu and notifications.
-   "Open in Claude" opens a new tab in iTerm2, so it needs iTerm2 installed.
+   "Open in Claude" opens a new tab in iTerm2 by default, so it needs iTerm2
+   installed, or set `[session] terminal = "herdr"` to open it in Herdr instead: a tab
+   in a "Code Review" space for others' PRs and a "My PRs" space for yours, each made
+   the first time it's needed (`session.py`).
 4. **Write your config:** copy `config.example.toml` to
    `~/.config/pr-digest/config.toml` and fill it in (see below).
 5. **Menu bar:** install SwiftBar and point it at `swiftbar-plugins/`, as described
@@ -250,7 +253,7 @@ watcher's notifications, the status files and the personal readouts all share.
 
 Review drafts and follow-up reports open as rendered pages in your browser
 (**📖 Read draft**, via `review/view_draft.py`; nothing leaves your machine). The page's
-**Discuss with Claude** button opens a Claude Code session in iTerm primed on that
+**Discuss with Claude** button opens a Claude Code session (iTerm, or Herdr) primed on that
 draft, once you register the `prdigest://` link handler: run `url-handler/install.sh`
 (`--remove` to undo).
 

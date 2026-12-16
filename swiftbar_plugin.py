@@ -916,9 +916,10 @@ def mine_block(e: dict, nick: dict[str, str], required: int) -> None:
         autofix_lines(fixes, nick)
     emit("-----")
     if asks or row.get("blockers"):
-        _claude_item("--Go through these with Claude", _respond_prompt(url))
+        _claude_item("--Go through these with Claude", _respond_prompt(url), e, mine=True)
     else:
-        _claude_item("--Open in Claude", _status_prompt(f"Let's look at my PR {url}.", url))
+        _claude_item("--Open in Claude", _status_prompt(f"Let's look at my PR {url}.", url),
+                     e, mine=True)
     # The ⌥ alternate goes after the submenu: SwiftBar hangs `--` lines on the item
     # just above them, so placing it first would give the submenu to the alternate.
     _dismiss(e)
@@ -1035,7 +1036,8 @@ def done_block(e: dict, nick: dict[str, str], org: str = "avetta") -> None:
              f"“{truncate(sanitize(a.get('body') or ''), 60)}”{tail}",
              href=a.get("url") or url)
     emit("-----")
-    _claude_item("--Open in Claude", _status_prompt(f"Let's look at my PR {url}.", url))
+    _claude_item("--Open in Claude", _status_prompt(f"Let's look at my PR {url}.", url),
+                 e, mine=True)
     ids = [f"a:{j['id']}" for j in e.get("fixes") or []]
     ids += [f"f:{j['id']}" for j in (e.get("reapprovals") or []) + (e.get("would") or [])]
     ids += [f"k:{a['key']}" for a in e.get("acks") or [] if a.get("key")]
@@ -1163,11 +1165,20 @@ def _respond_prompt(pr_url: str) -> str:
     return session.respond_prompt(pr_url)
 
 
-def _claude_item(text: str, prompt: str) -> None:
-    """A menu item that opens a Claude session in iTerm primed with `prompt`."""
+def _claude_item(text: str, prompt: str, e: dict | None = None, mine: bool = False) -> None:
+    """A menu item that opens a Claude session primed with `prompt` (session.py): in
+    Herdr's My PRs space when `mine` (your own PR), else its Code Review space, or in
+    iTerm. `e`, the PR's row, names the Herdr tab after its ticket."""
+    extra = {"param4": "--mine"} if mine else {}
+    if e:
+        import session
+        tab = session.tab_for(e["url"], e.get("title") or "")
+        if tab:
+            extra[f"param{4 + len(extra)}"] = "--tab"
+            extra[f"param{4 + len(extra)}"] = tab
     emit(text, bash=str(REPO_DIR / ".venv" / "bin" / "python"),
          param1=str(REPO_DIR / "session.py"), param2="--prompt", param3=prompt,
-         terminal="false")
+         terminal="false", **extra)
 
 
 def _read_item(text: str, md_path: str, approve: dict | None = None) -> None:
@@ -1353,7 +1364,7 @@ def other_block(e: dict, nick: dict[str, str], depth: int = 0) -> None:
     _pr_header(e, nick, sub)
     emit(sub + "---")
     if st.get("bucket") == "done":
-        _claude_item(f"{sub}Open in Claude", _status_prompt(f"Let's look at the PR {url}.", url))
+        _claude_item(f"{sub}Open in Claude", _status_prompt(f"Let's look at the PR {url}.", url), e)
     elif st.get("pr_url") and st.get("head_sha"):
         # A parked review is still owed (on hold until CI passes, say); the rest need
         # nothing from you.

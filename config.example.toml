@@ -87,6 +87,15 @@ cache_days = 7
 # A story row links to the ticket: browse_url + key. "" leaves it unlinked.
 browse_url = ""
 
+[session]
+# Where "Open in Claude" opens: "iterm" (a new iTerm tab) or "herdr" (a tab in Herdr's
+# review_space for others' PRs or mine_space for yours, made when no space has that
+# name; iTerm when Herdr can't be reached).
+terminal = "iterm"
+# review_space = "Code Review"
+# mine_space = "My PRs"
+# herdr_app = "~/.local/bin/herdr-app"
+
 [names]
 # GitHub login -> the name the menu and notifications show for that person, ahead of
 # their GitHub profile name.

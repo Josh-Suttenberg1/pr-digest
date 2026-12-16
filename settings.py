@@ -136,8 +136,15 @@ DEFAULTS: dict = {
         "stale_after_days": 2,
         "max_engaged_for_stale": 1,
     },
+    # session.py: where "Open in Claude" starts its session. `terminal` "iterm" opens a
+    # new iTerm tab; "herdr" opens a tab in a Herdr space, `review_space` for others'
+    # PRs and `mine_space` for your own, making the space when none has that name (and
+    # falling back to iTerm when Herdr can't be reached). `herdr_app` is Herdr's CLI.
     "session": {
         "terminal": "iterm",
+        "review_space": "Code Review",
+        "mine_space": "My PRs",
+        "herdr_app": "~/.local/bin/herdr-app",
     },
     # triage/jira.py: PRs whose tickets are sub-tasks of one Jira ticket show as one
     # group in the menu. `cli` is the Jira command (Atlassian's acli); empty turns the

@@ -375,5 +375,60 @@ class RespondLinkTest(unittest.TestCase):
             self.assertNotIn(other, prompt)
 
 
+class SessionPlaceTest(unittest.TestCase):
+    """Which Herdr space a session started from a draft or follow-up page goes to."""
+    CFG = {"me": "me-login", "watcher": {"reports_dir": "/reports"}}
+
+    def place(self, author: str | None, kind: str = "review"):
+        import tempfile
+        from unittest import mock
+        from review import post_review, record
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "draft.md"
+            path.write_text(f"## Review of {PR}\n")
+            rec = None if author is None else {"author": author}
+            with mock.patch.object(view_draft, "kind_of", return_value=kind), \
+                    mock.patch.object(post_review, "pr_of",
+                                      return_value={"repo": "ui", "number": 9168}), \
+                    mock.patch.object(record, "load", return_value=rec), \
+                    mock.patch.object(view_draft.session, "tab_for", return_value="ABC-1 (ui)"):
+                return view_draft.session_place(path, self.CFG)
+
+    def test_your_own_prs_draft_goes_to_my_prs(self):
+        self.assertEqual(self.place("me-login"), (True, "ABC-1 (ui)"))
+
+    def test_someone_elses_draft_goes_to_code_review(self):
+        self.assertEqual(self.place("plaxdan"), (False, "ABC-1 (ui)"))
+
+    def test_a_draft_without_a_record_is_not_assumed_yours(self):
+        self.assertEqual(self.place(None), (False, "ABC-1 (ui)"))
+
+    def test_a_follow_up_on_your_review_comment_goes_to_code_review(self):
+        self.assertEqual(self.place("me-login", kind="followup"), (False, "ABC-1 (ui)"))
+
+
+class ClaudeItemTest(unittest.TestCase):
+    def emitted(self, **kw) -> str:
+        import contextlib
+        import io
+        import swiftbar_plugin
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            swiftbar_plugin._claude_item("--Open in Claude", "look", **kw)
+        return out.getvalue()
+
+    def test_your_pr_passes_mine_and_a_tab_named_for_the_ticket(self):
+        line = self.emitted(e={"url": PR, "title": "[ABC-77] Fix it"}, mine=True)
+        self.assertIn('param4=--mine param5=--tab param6="ABC-77 (ui)"', line)
+
+    def test_someone_elses_pr_passes_only_the_tab(self):
+        line = self.emitted(e={"url": PR, "title": "[ABC-77] Fix it"})
+        self.assertIn('param4=--tab param5="ABC-77 (ui)"', line)
+        self.assertNotIn("--mine", line)
+
+    def test_without_a_row_the_prompt_alone(self):
+        self.assertNotIn("param4", self.emitted())
+
+
 if __name__ == "__main__":
     unittest.main()

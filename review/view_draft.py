@@ -403,7 +403,7 @@ def render(path: Path, approve: dict | None = None) -> Path:
   {pr_link}
   {send_button}
   <a class="btn primary" href="{html.escape(discuss_url(path))}"
-     title="Opens a Claude Code session in iTerm, primed on this draft">💬 Discuss with Claude</a>
+     title="Opens a Claude Code session primed on this draft">💬 Discuss with Claude</a>
   <a class="btn" href="file://{html.escape(quote(str(path.resolve())))}">Raw markdown</a>
 </div>
 <main>{send_box}{body}
@@ -588,6 +588,22 @@ def prompt_for(path: Path, cfg: dict | None = None) -> str:
     return prompt
 
 
+def session_place(path: Path, cfg: dict | None = None) -> tuple[bool, str]:
+    """(mine, tab) for a session on the draft or follow-up at `path` (session.launch):
+    a review draft is yours when its PR's review record names you as the author; a
+    follow-up on your review comment, a draft of anyone else's PR, or one with no
+    record isn't. The tab is named for the PR the file is about."""
+    cfg = cfg or settings.load()
+    pr = _PR_URL.search(path.read_text(errors="replace"))
+    tab = session.tab_for(pr.group(0)) if pr else ""
+    if kind_of(path, cfg) != "review":
+        return False, tab
+    from review import post_review, record
+    ref = post_review.pr_of(path)
+    author = ((record.load(ref["repo"], ref["number"]) or {}).get("author") if ref else "") or ""
+    return bool(author) and author == cfg.get("me"), tab
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["--handle-url"] and len(argv) == 2:
@@ -605,13 +621,15 @@ def main(argv: list[str] | None = None) -> int:
                 return subprocess.run([str(REPO_DIR / "bin" / "watcher"), "post", jid,
                                        "--expect", sha]).returncode
             if urlparse(argv[1]).netloc == "respond":
-                prompt = session.respond_prompt(validated_pr(argv[1]))
+                pr_url = validated_pr(argv[1])
+                prompt, mine, tab = session.respond_prompt(pr_url), True, session.tab_for(pr_url)
             else:
-                prompt = prompt_for(validated_path(argv[1]))
+                path = validated_path(argv[1])
+                prompt, (mine, tab) = prompt_for(path), session_place(path)
         except ValueError as exc:
             print(f"refused: {exc}", file=sys.stderr)
             return 2
-        return session.launch(prompt)
+        return session.launch(prompt, mine=mine, tab=tab)
     approve = None
     if len(argv) == 6 and argv[1] == "--approve":
         approve = dict(zip(("pr_id", "head", "verb", "repo"), argv[2:]))
