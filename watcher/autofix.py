@@ -65,7 +65,8 @@ Every step's outcome is appended to the job's `steps`, so a stop says where it w
   reply          "Done — <summary> in <linked sha>." with the footer, in the thread.
   resolve        GraphQL resolveReviewThread.
   rerequest      the reviewer, once every thread they opened is answered, unless their
-                 latest review is an approval (`rerequest_plan`).
+                 latest review is an approval in a repo that doesn't require the latest
+                 push approved (`rerequest_plan`).
 
 A finished fix is `done` and shows in the menu's Done for you section, with a quiet
 "✅ Fixed for you" banner. Any other stop is `escalated` with the reason; the thread
@@ -563,12 +564,15 @@ def reply_text(job: dict, summary: str, sha: str, org: str) -> str:
 
 
 def rerequest_plan(snap: dict, reviewer: str, me: str, jobs: list[dict],
-                   jid: str) -> tuple[bool, str]:
+                   jid: str, last_push_required: bool = False) -> tuple[bool, str]:
     """(re-request now, why). Only once every unresolved thread the reviewer opened
-    has your reply last, no other fix of theirs on the PR is queued or running, their
-    latest review isn't an approval, and they aren't already re-requested. Pure."""
+    has your reply last, no other fix of theirs on the PR is queued or running, and
+    they aren't already re-requested. An approver is skipped (their approval still
+    stands after the push) unless the repo requires the latest push approved
+    (`last_push_required`), where the fix push leaves the PR needing a fresh approval
+    and the reviewer whose comment it answered is the one to give it. Pure."""
     reviews = [r for r in snap["reviews"] if r["author"] == reviewer and r["state"] != "PENDING"]
-    if reviews and reviews[-1]["state"] == "APPROVED":
+    if reviews and reviews[-1]["state"] == "APPROVED" and not last_push_required:
         return False, "their latest review is an approval"
     waiting = 0
     for t in snap["threads"]:
@@ -706,6 +710,11 @@ def _fetch_pr(pr: dict, cfg: dict) -> dict | None:
         return None
 
 
+def _last_push_required(owner: str, name: str, base: str) -> bool:
+    from triage import mine
+    return mine.last_push_required(owner, name, base)
+
+
 def worktree_path(pr: dict, cfg: dict) -> Path:
     return settings.path_of(cfg["autofix"]["worktrees_dir"]) / f"{pr['repo']}-{pr['number']}"
 
@@ -756,6 +765,7 @@ class Tools:
     run: Runner = subprocess.run           # git (except push), claude, the validate command
     remote: Runner = subprocess.run        # git push and every GitHub write
     fetch_pr: Callable[[dict, dict], dict | None] = _fetch_pr
+    last_push_required: Callable[[str, str, str], bool] = _last_push_required
     notify_run: Runner = subprocess.run
     alive: Callable[[int | None], bool] = followup._alive
     jobs: Callable[[], list[dict]] = all_jobs
@@ -1279,8 +1289,10 @@ class Fix:
         if snap is None:
             self.step("rerequest", False, "couldn't read the PR to check")
             return False
+        strict = self.tools.last_push_required(self.org, self.pr["repo"],
+                                               snap.get("base_ref") or "main")
         go, why = rerequest_plan(snap, reviewer, self.cfg["me"], self.tools.jobs(),
-                                 self.job["id"])
+                                 self.job["id"], strict)
         if not go:
             self.step("rerequest", True, f"not yet: {why}")
             return False

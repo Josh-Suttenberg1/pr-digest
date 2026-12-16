@@ -146,12 +146,13 @@ class Base(unittest.TestCase):
         j.update(kw)
         return j
 
-    def tools(self, fake, snaps=None, jobs=()):
+    def tools(self, fake, snaps=None, jobs=(), strict=False):
         snaps = list(snaps or [snap(), snap(threads=[thread(
             "T1", comment(11, REV), comment(99, ME, "Done"), resolved=True)])])
         def fetch(pr, cfg):
             return snaps.pop(0) if len(snaps) > 1 else snaps[0]
         return autofix.Tools(run=fake.local, remote=fake.remote, fetch_pr=fetch,
+                             last_push_required=lambda owner, name, base: strict,
                              notify_run=fake.notify, alive=lambda pid: False,
                              jobs=lambda: list(jobs))
 
@@ -343,6 +344,11 @@ class PureChecksTest(Base):
                      "author": REV, "is_bot": False}]
         self.assertEqual(go(snap(threads=answered, reviews=approved)),
                          (False, "their latest review is an approval"))
+        # A repo that wants the latest push approved: the fix push leaves the PR needing
+        # a fresh approval, so the approver whose comment it answered is re-requested.
+        self.assertEqual(autofix.rerequest_plan(snap(threads=answered, reviews=approved),
+                                                REV, ME, [], "me-job", True),
+                         (True, "every thread they opened is answered"))
         open_one = answered + [thread("T2", comment(12, REV))]
         self.assertEqual(go(snap(threads=open_one)), (False, "1 of their threads still wait on you"))
         sibling = {**self.job(), "id": "sib", "status": "running"}
@@ -453,6 +459,21 @@ class PipelineTest(Base):
         self.assertTrue(any(n[0] == "/usr/bin/afplay" and n[1].endswith("Purr.aiff")
                             for n in fake.notes))
         self.assertEqual(autofix.load_job(job["id"])["status"], "done")
+
+    def test_an_approvers_nit_rerequests_them_only_where_the_latest_push_needs_approval(self):
+        approved = [{"id": 2, "state": "APPROVED", "submitted_at": "2026-11-06T11:00:00Z",
+                     "body": "", "url": "", "author": REV, "is_bot": False, "commit": H}]
+        answered = [thread("T1", comment(11, REV), comment(99, ME, "Done"), resolved=True)]
+        snaps = [snap(reviews=approved), snap(threads=answered, reviews=approved)]
+        for strict, asked in ((False, False), (True, True)):
+            with self.subTest(strict=strict):
+                fake = Fake()
+                rc, job = self.run_fix(fake, job=self.job(id=f"strict-{strict}"),
+                                       snaps=list(snaps), strict=strict)
+                self.assertEqual((rc, job["status"]), (0, "done"))
+                self.assertEqual(job["rerequested"], asked)
+                self.assertEqual(any("reviewers[]=plaxdan" in c for c in fake.remote_calls),
+                                 asked)
 
     def test_the_tools_given_to_claude(self):
         fake = Fake()
