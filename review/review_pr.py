@@ -17,6 +17,11 @@ and interactive "review <ticket key>" sessions all call it. Steps:
    <KEY>-story.md when one ticket covered several PRs, and an index entry per PR
    in state/reviews/ for the menu bar.
 
+The draft is what Josh reads, in Herdr's viewer pane or the browser, so it holds only
+the human-readable part of the report (`split_notes`): the reviewer's Evidence and the
+verifier's Verification sections, and the SEVERITY line, go to Claude's copy instead,
+notes/<KEY>-<repo>.md beside it, which keeps the whole report.
+
 The model and effort come from each agent's frontmatter, in
 <workspace>/.claude/agents/ or ~/.claude/agents/. stdout is one JSON summary line; failures exit non-zero
 with the reason as the last stderr line.
@@ -131,6 +136,30 @@ def verifier_stats(reviewer_text: str, final_text: str, envelope: dict | None) -
     }
 
 
+# The report's sections written for Claude, not Josh: the reviewer's evidence appendix and
+# the verifier's table (and an update review's "Verification of the new issues").
+NOTES_BLOCK_RE = re.compile(
+    r"^<details><summary>(?:Evidence|Verification)\b.*?</details>[ \t]*(?:\n|\Z)", re.S | re.M)
+
+
+def split_notes(text: str) -> str:
+    """The human-readable part of a report: `text` without its Evidence and Verification
+    sections and its SEVERITY line, and with any other `<details>` section opened under a
+    `###` heading. Claude's copy (notes_path) keeps the whole text."""
+    human = NOTES_BLOCK_RE.sub("", text)
+    # Any other folded section opens up under its own heading: Herdr's viewer has no folds.
+    human = re.sub(r"^<details><summary>(.*?)</summary>[ \t]*", r"### \1\n\n", human, flags=re.M)
+    human = re.sub(r"[ \t]*</details>[ \t]*$", "", human, flags=re.M)
+    human = SEVERITY_RE.sub("", human)
+    human = re.sub(r"\n{3,}", "\n\n", human)
+    return human.strip() + "\n"
+
+
+def notes_path(draft: Path) -> Path:
+    """Claude's copy of a draft: the full report, evidence and verification included."""
+    return draft.parent / "notes" / draft.name
+
+
 def strip_preamble(text: str) -> str:
     """Drop any prose an agent wrote before the review's `Reviewer:` line."""
     m = re.search(r"^Reviewer:", text, re.M)
@@ -206,6 +235,14 @@ def _slug(target: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "-", target.split("github.com/")[-1]).strip("-")[:60]
 
 
+def _write_draft(draft: Path, text: str) -> None:
+    """The human-readable draft at `draft`, and the whole report at notes_path(draft)."""
+    notes = notes_path(draft)
+    notes.parent.mkdir(parents=True, exist_ok=True)
+    notes.write_text(text)
+    draft.write_text(split_notes(text))
+
+
 def write_drafts(final: str, meta: dict, drafts_dir: Path) -> list[dict]:
     """Write per-PR drafts, sidecars, and menu index entries. Returns one record per PR."""
     blocks = split_pr_blocks(final)
@@ -217,7 +254,7 @@ def write_drafts(final: str, meta: dict, drafts_dir: Path) -> list[dict]:
     story_path = None
     if len(blocks) > 1:
         story_path = drafts_dir / f"{meta['target_key'] or blocks[0]['key']}-story.md"
-        story_path.write_text(final)
+        _write_draft(story_path, final)
 
     records = []
     for block in blocks:
@@ -226,7 +263,7 @@ def write_drafts(final: str, meta: dict, drafts_dir: Path) -> list[dict]:
             text = f"{block['body']}\n\nPart of the story review: {story_path}\n"
         else:
             text = final
-        draft.write_text(text)
+        _write_draft(draft, text)
         counts = count_findings(block["body"])
         prev = review_record.load(block["repo"], block["number"], REVIEW_INDEX_DIR) or {}
         record = {
@@ -238,6 +275,7 @@ def write_drafts(final: str, meta: dict, drafts_dir: Path) -> list[dict]:
             "severity": severity_of(text) if not story_path else severity_of(block["body"]),
             "counts": counts,
             "draft": str(draft),
+            "notes": str(notes_path(draft)),
             "story": str(story_path) if story_path else None,
             **meta,
             "findings": review_record.parse_findings(block["body"]),

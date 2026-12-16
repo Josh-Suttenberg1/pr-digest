@@ -1,0 +1,14 @@
+#!/bin/bash
+# Show a review draft (or any text file) in a Herdr viewer pane beside the Claude session
+# that runs this, found by its $HC_TERMINAL_ID. One viewer per session: a second call
+# replaces the first. See session.py show_beside.
+#   bin/show-draft <file> [--terminal <id>] [--wait]
+SELF="$0"
+if [ -L "$SELF" ]; then
+  T="$(readlink "$SELF")"
+  case "$T" in /*) SELF="$T" ;; *) SELF="$(dirname "$SELF")/$T" ;; esac
+fi
+REPO="$(cd "$(dirname "$SELF")/.." && pwd)"
+[ -n "${1:-}" ] || { echo "usage: show-draft <file> [--terminal <id>] [--wait]" >&2; exit 2; }
+FILE="$1"; shift
+exec "$REPO/.venv/bin/python" "$REPO/session.py" --show-beside "$FILE" "$@"

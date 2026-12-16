@@ -126,7 +126,8 @@ Rules:
 - Address the author directly, plain English, at most 5 sentences. Lead with what's wrong,
   then the concrete fix. Keep code spans and file:line references accurate.
 - Strip reviewer-facing meta: no "I verified", "as you asked", evidence logs, cost or verifier
-  notes, mentions of the draft or of Claude.
+  notes, mentions of the draft or of Claude, and no "**Bug** ·"-style type label at the start
+  of a finding.
 - A finding about behavior the PR preserves starts with "Pre-existing — " plus one clause on
   why it's in scope anyway.
 - A finding marked nit starts with "Nit: "; no other finding does. A "decision" finding

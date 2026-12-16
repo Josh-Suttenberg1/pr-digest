@@ -75,7 +75,11 @@ Output ONLY a JSON object, no prose, no code fences:
                 "note": "<one sentence>"}}],
   "new_findings": [{{"severity": "blocking" | "advisory" | "nit" | "decision",
                     "path": "<path>", "line": 0,
-                    "text": "<claim, at most 70 characters>. <What goes wrong because of it.> *Fix:* <change>.",
+                    "text": "**<Type>** · <claim, at most 70 characters>. <What goes wrong because of it.> *Fix:* <change>.",
                     "evidence": "<file:line at {new_short} and what it shows>"}}]}}
 Every finding and comment listed above gets exactly one entry. "new_findings" is empty
 when the changed lines are clean.
+
+`<Type>` in a new finding's text is one of: Bug, Behavior change, Contract, Data, Security,
+Performance, Test gap, Docs, Convention. Write the text in plain sentences a person can read
+without the code open: say what goes wrong, not only which symbol is involved.

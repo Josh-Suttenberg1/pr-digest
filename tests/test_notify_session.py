@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import notify
@@ -149,6 +150,90 @@ class HerdrLaunchTests(unittest.TestCase):
         with patch.object(session.settings, "workspace", return_value="/w"):
             session.launch("hi", herdr_cfg(terminal="iterm"), run)
         self.assertEqual([c[0] for c in run.calls], ["osascript"])
+
+
+class ViewerHerdr(FakeHerdr):
+    """FakeHerdr whose `do` answers by command: tab.new makes terminal t9 in tab tbN
+    (listed by ls from then on), pane.split makes viewer pane pv<n>."""
+
+    def __init__(self, split_ok=True):
+        super().__init__([{"id": "spR", "name": "Code Review", "machine": None, "tabs": [
+            {"id": "tb1", "name": "x", "terminals": [{"terminal": "t13", "pane": "p13"}]}]}])
+        self.split_ok, self.splits = split_ok, 0
+
+    def __call__(self, argv, **kw):
+        if argv[0] == self.APP and argv[1] == "do":
+            self.calls.append(list(argv))
+            if argv[2] == "tab.new":
+                self.spaces[0]["tabs"].append(
+                    {"id": "tbN", "name": "n", "terminals": [{"terminal": "t9", "pane": "p9"}]})
+                return subprocess.CompletedProcess(argv, 0, '{"space": "spR", "tab": "tbN", "terminal": "t9"}', "")
+            if argv[2] == "pane.split":
+                if not self.split_ok:
+                    return subprocess.CompletedProcess(argv, 1, '{"error": "no"}', "")
+                self.splits += 1
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"pane": f"pv{self.splits}"}), "")
+            return subprocess.CompletedProcess(argv, 0, '{"ok": true}', "")
+        return super().__call__(argv, **kw)
+
+    def done(self, command):
+        return [json.loads(c[3]) for c in self.calls if c[:3] == [self.APP, "do", command]]
+
+
+class ViewerTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.draft = self.dir / "CONN-1-ui.md"
+        self.draft.write_text("# draft\n")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def show(self, run, terminal="t13"):
+        return session.show_beside(str(self.draft), terminal, herdr_cfg(), run, sleep=lambda _: None,
+                                   state_dir=self.dir / "viewers")
+
+    def test_opens_a_viewer_right_of_the_callers_pane(self):
+        run = ViewerHerdr()
+        self.assertIn("Opened a viewer", self.show(run))
+        [split] = run.done("pane.split")
+        self.assertEqual(split, {"pane": "p13", "direction": "right", "mod": "file-viewer",
+                                 "props": {"file": str(self.draft.resolve()), "line": None, "tab": "tb1"}})
+
+    def test_a_second_call_replaces_the_first_viewer(self):
+        run = ViewerHerdr()
+        self.show(run)
+        self.assertIn("Replaced the viewer", self.show(run))
+        self.assertEqual(run.done("pane.close"), [{"pane": "pv1"}])
+        self.assertEqual(len(run.done("pane.split")), 2)
+
+    def test_refuses_outside_herdr_or_for_an_unknown_terminal(self):
+        with self.assertRaises(RuntimeError):
+            self.show(ViewerHerdr(), terminal=None)
+        with self.assertRaises(RuntimeError):
+            self.show(ViewerHerdr(), terminal="t404")
+
+    def test_a_launch_with_view_splits_the_new_tab_and_says_so(self):
+        run = ViewerHerdr()
+        with patch.object(session.settings, "workspace", return_value="/w"), \
+                patch.object(session, "VIEWERS_DIR", self.dir / "viewers"), \
+                patch.object(session.time, "sleep"):
+            self.assertEqual(session.launch("Look.", herdr_cfg(), run, tab="t", view=str(self.draft)), 0)
+        [new] = run.done("tab.new")
+        self.assertTrue(new["task"].endswith(session.VIEWER_NOTE))
+        [split] = run.done("pane.split")
+        self.assertEqual((split["pane"], split["props"]["tab"]), ("p9", "tbN"))
+        self.assertEqual(json.loads((self.dir / "viewers" / "t9.json").read_text())["pane"], "pv1")
+
+    def test_a_failed_split_still_opens_the_session(self):
+        run = ViewerHerdr(split_ok=False)
+        with patch.object(session.settings, "workspace", return_value="/w"), \
+                patch.object(session, "VIEWERS_DIR", self.dir / "viewers"), \
+                patch.object(session.time, "sleep"):
+            self.assertEqual(session.launch("Look.", herdr_cfg(), run, tab="t", view=str(self.draft)), 0)
+        self.assertNotEqual(run.calls[-1][0], "osascript")
 
 
 class TabNameTests(unittest.TestCase):

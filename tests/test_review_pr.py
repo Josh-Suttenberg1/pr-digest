@@ -161,7 +161,10 @@ class WriteDraftTests(unittest.TestCase):
             with mock.patch.object(review_pr, "REVIEW_INDEX_DIR", index):
                 [rec] = review_pr.write_drafts(SINGLE, {"target_key": None}, drafts)
             self.assertEqual(rec["severity"], "substantive")
-            self.assertEqual((drafts / "ABC-1555-processservice.md").read_text(), SINGLE)
+            draft = drafts / "ABC-1555-processservice.md"
+            self.assertEqual(draft.read_text(), SINGLE.replace("\n\nSEVERITY: substantive", ""))
+            self.assertEqual(review_pr.notes_path(draft).read_text(), SINGLE)
+            self.assertEqual(rec["notes"], str(drafts / "notes" / "ABC-1555-processservice.md"))
             sidecar = json.loads((drafts / "ABC-1555-processservice.json").read_text())
             self.assertEqual(sidecar["head"], "0123456789abcdef0123456789abcdef01234567")
             self.assertTrue((index / "processservice#828.json").exists())
@@ -174,6 +177,32 @@ class WriteDraftTests(unittest.TestCase):
             self.assertTrue((drafts / "ABC-1737-story.md").exists())
             self.assertEqual([r["severity"] for r in recs], ["nits-only", "clean"])
             self.assertIn("Part of the story review", (drafts / "ABC-1737-processservice.md").read_text())
+
+
+class SplitNotesTests(unittest.TestCase):
+    REPORT = ("Reviewer: x\n\n## ABC-1 () · avetta/api#7 · @dev · head 1234567\n"
+              "### Issues\n1. 🟡 `a/B.scala:3` — **Docs** · wrong. *Fix:* say so.\n\n"
+              "<details><summary>Acceptance criteria</summary>\n\n| c | met |\n</details>\n"
+              "<details><summary>Evidence</summary>\n\n- 1: `git show`\n</details>\n\n"
+              "<details><summary>Verification</summary>\n| 1 | x | CONFIRMED | y |\n</details>\n\n"
+              "SEVERITY: substantive\n")
+
+    def test_the_draft_keeps_only_what_a_person_reads(self):
+        human = review_pr.split_notes(self.REPORT)
+        self.assertNotIn("<details>", human)
+        self.assertNotIn("git show", human)
+        self.assertNotIn("CONFIRMED", human)
+        self.assertNotIn("SEVERITY", human)
+        self.assertIn("### Acceptance criteria\n\n| c | met |", human)   # opened, not dropped
+        self.assertIn("**Docs** · wrong", human)
+
+    def test_the_parsers_still_read_the_draft(self):
+        human = review_pr.split_notes(self.REPORT)
+        self.assertEqual(review_pr.split_pr_blocks(human)[0]["head"], "1234567")
+        self.assertEqual(review_pr.count_findings(human)["advisory"], 1)
+        from review import record
+        [f] = record.parse_findings(human)
+        self.assertEqual((f["path"], f["line"]), ("a/B.scala", 3))
 
 
 class InSessionReviewerTests(unittest.TestCase):
@@ -198,6 +227,7 @@ class InSessionReviewerTests(unittest.TestCase):
                     mock.patch.object(review_pr, "run_agent", return_value=envelope) as run_agent:
                 [rec] = review_pr.review("ABC-1555", None, None, False, cfg, reviewer_output=report_path)
                 draft = Path(rec["draft"]).read_text()
+                rec = {**rec, "notes_text": Path(rec["notes"]).read_text()}
             return rec, draft, run_agent, login
 
     def test_substantive_report_runs_only_the_verifier(self):
@@ -207,7 +237,8 @@ class InSessionReviewerTests(unittest.TestCase):
         self.assertEqual(rec["reviewer"], "in-session")
         self.assertIsNone(rec["reviewer_cost_usd"])
         self.assertTrue(rec["verified"])
-        self.assertIn("Verification", draft)
+        self.assertNotIn("Verification", draft)            # the verifier's table is Claude's
+        self.assertIn("Verification", rec["notes_text"])
 
     def test_empty_verifier_skips_it(self):
         rec, _, run_agent, _ = self._run(SINGLE, verifier="")

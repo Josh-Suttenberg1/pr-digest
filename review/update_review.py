@@ -16,7 +16,9 @@ New findings other than nits go through the verifier agent (review.verifier_agen
 their own, as a pr-reviewer report holding only them; earlier findings aren't
 re-verified. The result goes at the top of the existing draft as an update section
 between UPDATE_START and UPDATE_END markers, and the record (review/record.py) moves its
-head to the new head with the findings' new statuses.
+head to the new head with the findings' new statuses. The verifier's table for the new
+issues goes only into Claude's copy of the draft (review_pr.notes_path), so the draft
+stays readable.
 """
 
 from __future__ import annotations
@@ -223,7 +225,7 @@ def surviving(verified: str) -> tuple[str, str]:
     details = ""
     if len(body) == 2:
         details = "<details><summary>Verification" + body[1].split("</details>", 1)[0] + "</details>"
-    m = re.search(r"^### Actions required\s*\n(.*?)(?=^### |^<details>|^SEVERITY:|\Z)",
+    m = re.search(r"^### (?:Actions required|Issues)\s*\n(.*?)(?=^### |^<details>|^SEVERITY:|\Z)",
                   body[0], re.S | re.M)
     block = m.group(1) if m else "\n".join(
         ln for ln in body[0].splitlines() if rec_mod.FINDING_LINE_RE.match(ln))
@@ -327,9 +329,9 @@ def section(pr: dict, old_head: str, new_head: str, delta: dict, line: str,
     if details:
         out += [details, ""]
     stat = "\n".join(f"- `{p}`" for p in delta["files"])
-    out += [f"<details><summary>Interdiff: {_plural(len(delta['files']), 'file')}, "
-            f"{_plural(delta['lines'], 'changed line')} of the PR's {delta['pr_lines']}</summary>",
-            "", stat, "</details>", "", "---", rec_mod.UPDATE_END, "", ""]
+    out += [f"**What changed:** {_plural(len(delta['files']), 'file')}, "
+            f"{_plural(delta['lines'], 'changed line')} of the PR's {delta['pr_lines']}.",
+            "", stat, "", "---", rec_mod.UPDATE_END, "", ""]
     return "\n".join(out)
 
 
@@ -416,11 +418,17 @@ def run(rec: dict, pr: dict, delta: dict, old_head: str, new_head: str, clone: P
                   + len(untouched))
     line = summary_line(old_head, delta.get("commits"), judged, still_open, comments,
                         result["comments"], len(kept), nick)
-    text = section(pr, old_head, new_head, delta, line, earlier, judged, comments,
-                   result["comments"], new_block, details, nick)
+    def written(verification: str) -> str:
+        return section(pr, old_head, new_head, delta, line, earlier, judged, comments,
+                       result["comments"], new_block, verification, nick)
 
+    # The draft gets the readable section; Claude's copy also keeps the verifier's table.
     draft = Path(rec["draft"])
-    draft.write_text(text + draft.read_text())
+    before = draft.read_text()
+    notes = review_pr.notes_path(draft)
+    notes.parent.mkdir(parents=True, exist_ok=True)
+    notes.write_text(written(details) + (notes.read_text() if notes.exists() else before))
+    draft.write_text(written("") + before)
     all_findings = findings + kept
     c = rec_mod.counts(all_findings)
     cost = round(sum((e or {}).get("total_cost_usd") or 0 for e in (env1, env2)), 2)

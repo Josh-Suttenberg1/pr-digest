@@ -82,7 +82,10 @@ if you want them, Claude reviews and automatic re-approval. macOS only.
    "Open in Claude" opens a new tab in iTerm2 by default, so it needs iTerm2
    installed, or set `[session] terminal = "herdr"` to open it in Herdr instead: a tab
    in a "Code Review" space for others' PRs and a "My PRs" space for yours, each made
-   the first time it's needed (`session.py`).
+   the first time it's needed (`session.py`). In Herdr, a session about a review draft
+   opens with the draft rendered in a viewer pane to the right of Claude (Herdr's
+   `file-viewer` mod), and `bin/show-draft <file>` opens one beside a session already
+   running.
 4. **Write your config:** copy `config.example.toml` to
    `~/.config/pr-digest/config.toml` and fill it in (see below).
 5. **Menu bar:** install SwiftBar and point it at `swiftbar-plugins/`, as described
@@ -250,6 +253,10 @@ lookup off).
 Holding ⌥ turns a colored row into **Dismiss**: it loses its dot until something newer
 happens on the PR. The rules live in `triage/priority.py`, which the menu, the
 watcher's notifications, the status files and the personal readouts all share.
+
+A review draft (`<KEY>-<repo>.md`) holds only the readable part of the review: summary,
+typed issues, decisions, gates and acceptance criteria. The reviewer's evidence and the
+verifier's table go to Claude's copy in `notes/<KEY>-<repo>.md` beside it.
 
 Review drafts and follow-up reports open as rendered pages in your browser
 (**📖 Read draft**, via `review/view_draft.py`; nothing leaves your machine). The page's

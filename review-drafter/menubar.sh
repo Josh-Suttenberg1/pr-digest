@@ -154,8 +154,9 @@ case "${1:-}" in
     # space, in a tab named for the ticket ("<ticket> (<repo>)"), else for the PR ($key).
     tab="$key"
     [ -n "$tkey" ] && [ "$tkey" != "null" ] && tab="$tkey (${key%%#*})"
-    "$REPO/.venv/bin/python" "$REPO/session.py" --tab "$tab" \
-      --prompt "Let's go over the draft review for $tkey ($key): $draft The PR's current status is in $REPO/output/status/$key.md.$stale"
+    # The draft opens in a Herdr viewer pane beside the session (session.py --view).
+    "$REPO/.venv/bin/python" "$REPO/session.py" --tab "$tab" --view "$draft" \
+      --prompt "Let's go over the draft review for $tkey ($key), following ~/avetta/.claude/review/after-review.md: $draft The PR's current status is in $REPO/output/status/$key.md.$stale"
     exit 0 ;;
   --cancel)
     key="${2:-}"; [ -z "$key" ] && exit 0

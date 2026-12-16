@@ -4,7 +4,8 @@ Used by the menu bar's "Open in Claude" items and by notification clicks (throug
 the prdigest://respond link, see respond_url):
 
     .venv/bin/python session.py --prompt "Let's go over the draft review for ..." \\
-        [--mine] [--tab "<ticket> (<repo>)"]
+        [--mine] [--tab "<ticket> (<repo>)"] [--view <draft.md>]
+    .venv/bin/python session.py --show-beside <draft.md>     (bin/show-draft)
 
 The tab starts in the configured workspace, so the session loads the same
 CLAUDE.md files and agents as one you start there by hand. `[session] terminal`
@@ -13,6 +14,10 @@ picks where: "iterm" opens a new iTerm tab; "herdr" opens a tab in a Herdr space
 anyone else's, making that space when no space has its name. When Herdr can't be
 reached or refuses, the session opens in iTerm instead, so the click never does
 nothing.
+
+A review session reads its draft in Herdr, not in a browser: `--view` opens the draft in
+a file-viewer pane to the right of the new session, and `--show-beside` (bin/show-draft)
+opens one beside a session already running, found by its $HC_TERMINAL_ID.
 """
 
 from __future__ import annotations
@@ -143,10 +148,12 @@ def _herdr_spaces(app: str, run, sleep, wait: float = 15.0) -> list[dict] | None
 
 
 def herdr_launch(prompt: str, cwd: str, space: str, tab: str, cfg: dict, run=subprocess.run,
-                 sleep=time.sleep) -> bool:
+                 sleep=time.sleep, view: str | None = None) -> bool:
     """Start Claude on `prompt` in a new tab of the Herdr space named `space` (case
     ignored, this computer's spaces only), or in a new space by that name when there is
-    none, and bring Herdr to the front. False when Herdr can't be reached or refuses."""
+    none, and bring Herdr to the front. With `view`, that file opens in a viewer pane to
+    the right of Claude (`split_viewer`); a failed split leaves the session open without
+    it. False when Herdr can't be reached or refuses."""
     app = str(Path(cfg["session"]["herdr_app"]).expanduser())
     spaces = _herdr_spaces(app, run, sleep)
     if spaces is None:
@@ -164,23 +171,94 @@ def herdr_launch(prompt: str, cwd: str, space: str, tab: str, cfg: dict, run=sub
         args["name"] = space
         if tab:
             args["tab"] = tab
-    if _herdr(app, ["do", command, json.dumps(args)], run) is None:
+    made = _herdr(app, ["do", command, json.dumps(args)], run)
+    if made is None:
         return False
+    if view:
+        try:
+            show_beside(view, made.get("terminal"), cfg, run, sleep, tries=40)
+        except RuntimeError as e:
+            print(f"session: no viewer pane for {view}: {e}", file=sys.stderr)
     run(["/usr/bin/open", "-b", HERDR_BUNDLE], capture_output=True)
     return True
 
 
+VIEWER_MOD = "file-viewer"
+VIEWER_NOTE = " The draft is open in the viewer to the right of this pane."
+VIEWERS_DIR = Path("~/.cache/pr-digest/viewers").expanduser()
+
+
+def pane_of(app: str, terminal: str, run, sleep, tries: int = 40) -> tuple[str, str] | None:
+    """(pane id, tab id) showing `terminal` in this computer's spaces, waiting up to
+    `tries` × 0.1 s for a new tab's pane to appear; None when it never does."""
+    for i in range(tries):
+        for space in (_herdr(app, ["ls"], run) or {}).get("spaces") or []:
+            if space.get("machine") is not None:
+                continue
+            for tab in space.get("tabs") or []:
+                for term in tab.get("terminals") or []:
+                    if term.get("terminal") == terminal and term.get("pane"):
+                        return term["pane"], tab["id"]
+        if i + 1 < tries:
+            sleep(0.1)
+    return None
+
+
+def split_viewer(app: str, pane: str, tab: str, path: str, run) -> str | None:
+    """Open `path` in a file-viewer pane to the right of `pane` (in tab `tab`); the new
+    pane's id, or None when Herdr refuses. The viewer renders Markdown and reloads the
+    file when it changes."""
+    args = {"pane": pane, "direction": "right", "mod": VIEWER_MOD,
+            "props": {"file": path, "line": None, "tab": tab}}
+    out = _herdr(app, ["do", "pane.split", json.dumps(args)], run)
+    return (out or {}).get("pane") or None
+
+
+def show_beside(path: str, terminal: str | None, cfg: dict | None = None, run=subprocess.run,
+                sleep=time.sleep, state_dir: Path | None = None, tries: int = 1) -> str:
+    """Show `path` in a viewer pane beside the Herdr terminal `terminal` (a session's
+    $HC_TERMINAL_ID, or the terminal of a tab just made). The viewer's pane id is kept in
+    VIEWERS_DIR/<terminal>.json, and a viewer opened for the same terminal before is
+    closed first, so a session has one viewer at most. Returns what happened, as one line
+    for the session to relay; raises RuntimeError when it can't be done."""
+    cfg = cfg or settings.load()
+    if not terminal:
+        raise RuntimeError("not running in Herdr ($HC_TERMINAL_ID is unset)")
+    if not Path(path).is_file():
+        raise RuntimeError(f"no such file: {path}")
+    app = str(Path(cfg["session"]["herdr_app"]).expanduser())
+    found = pane_of(app, terminal, run, sleep, tries=tries)
+    if found is None:
+        raise RuntimeError(f"Herdr shows no pane for terminal {terminal}")
+    state = (state_dir or VIEWERS_DIR) / f"{terminal}.json"
+    try:
+        old = json.loads(state.read_text()).get("pane")
+    except (OSError, ValueError):
+        old = None
+    if old:
+        _herdr(app, ["do", "pane.close", json.dumps({"pane": old})], run)
+    new = split_viewer(app, found[0], found[1], str(Path(path).resolve()), run)
+    if not new:
+        raise RuntimeError("Herdr refused to open the viewer pane")
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(json.dumps({"pane": new, "file": str(path)}) + "\n")
+    return f"{'Replaced the viewer' if old else 'Opened a viewer'} beside this session: {path}"
+
+
 def launch(prompt: str, cfg: dict | None = None, run=subprocess.run, *, mine: bool = False,
-           tab: str | None = None) -> int:
+           tab: str | None = None, view: str | None = None) -> int:
     """Open a Claude session on `prompt`: in Herdr's `mine_space` (`mine`: a session
     about your own PR) or `review_space`, or in iTerm (see the module docstring). `tab`
-    names the Herdr tab; by default it's named for the first PR link in `prompt`."""
+    names the Herdr tab; by default it's named for the first PR link in `prompt`. `view`
+    (a review draft) opens in a viewer pane beside Claude in Herdr, and the prompt then
+    says so (VIEWER_NOTE); iTerm has no viewer."""
     cfg = cfg or settings.load()
     cwd = str(settings.workspace(cfg))
     sess = cfg["session"]
     if sess.get("terminal") == "herdr":
         space = sess["mine_space"] if mine else sess["review_space"]
-        if herdr_launch(prompt, cwd, space, tab_in(prompt) if tab is None else tab, cfg, run):
+        if herdr_launch(prompt + (VIEWER_NOTE if view else ""), cwd, space,
+                        tab_in(prompt) if tab is None else tab, cfg, run, view=view):
             return 0
     script = iterm_script(claude_command(prompt, cwd))
     return run(["osascript", "-e", script], capture_output=True).returncode
@@ -188,12 +266,31 @@ def launch(prompt: str, cfg: dict | None = None, run=subprocess.run, *, mine: bo
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--prompt", required=True)
+    parser.add_argument("--prompt")
     parser.add_argument("--mine", action="store_true",
                         help="the session is about your own PR (Herdr's mine_space)")
     parser.add_argument("--tab", help="the Herdr tab's name (default: from the prompt's PR)")
+    parser.add_argument("--view", help="a file to open in a viewer pane beside the session")
+    parser.add_argument("--show-beside", metavar="FILE",
+                        help="show FILE in a viewer pane beside a Herdr terminal instead of "
+                             "starting a session")
+    parser.add_argument("--terminal", help="with --show-beside: the Herdr terminal id "
+                                           "(default: $HC_TERMINAL_ID, the caller's own)")
+    parser.add_argument("--wait", action="store_true",
+                        help="with --show-beside: wait up to 4 s for a new tab's pane")
     args = parser.parse_args(argv)
-    return launch(args.prompt, mine=args.mine, tab=args.tab)
+    if args.show_beside:
+        import os
+        try:
+            print(show_beside(args.show_beside, args.terminal or os.environ.get("HC_TERMINAL_ID"),
+                              tries=40 if args.wait else 1))
+            return 0
+        except RuntimeError as e:
+            print(f"show-draft: {e}", file=sys.stderr)
+            return 1
+    if not args.prompt:
+        parser.error("--prompt is required")
+    return launch(args.prompt, mine=args.mine, tab=args.tab, view=args.view)
 
 
 if __name__ == "__main__":

@@ -580,7 +580,8 @@ def prompt_for(path: Path, cfg: dict | None = None) -> str:
     if kind_of(path, cfg) == "followup":
         prompt = f"Let's go over the follow-up on my review comment: {path}"
     else:
-        prompt = f"Let's go over this review draft: {path}"
+        prompt = (f"Let's go over this review draft, following "
+                  f"~/avetta/.claude/review/after-review.md: {path}")
     pr = _PR_URL.search(path.read_text(errors="replace"))
     if pr:
         import status_report
@@ -620,16 +621,17 @@ def main(argv: list[str] | None = None) -> int:
                 jid, sha = validated_send(argv[1])
                 return subprocess.run([str(REPO_DIR / "bin" / "watcher"), "post", jid,
                                        "--expect", sha]).returncode
+            view = None
             if urlparse(argv[1]).netloc == "respond":
                 pr_url = validated_pr(argv[1])
                 prompt, mine, tab = session.respond_prompt(pr_url), True, session.tab_for(pr_url)
             else:
                 path = validated_path(argv[1])
-                prompt, (mine, tab) = prompt_for(path), session_place(path)
+                prompt, (mine, tab), view = prompt_for(path), session_place(path), str(path)
         except ValueError as exc:
             print(f"refused: {exc}", file=sys.stderr)
             return 2
-        return session.launch(prompt, mine=mine, tab=tab)
+        return session.launch(prompt, mine=mine, tab=tab, view=view)
     approve = None
     if len(argv) == 6 and argv[1] == "--approve":
         approve = dict(zip(("pr_id", "head", "verb", "repo"), argv[2:]))

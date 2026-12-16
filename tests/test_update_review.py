@@ -206,7 +206,11 @@ class RunTest(unittest.TestCase):
         self.assertIn("Since 1111111, 2 commits: 1 finding addressed, 3 still open; "
                       "Mykal's comment addressed; 1 new issue.", text)
         self.assertIn("**still open** (the changes don't touch `other/Thing.scala`)", text)
-        self.assertIn("Verification of the new issues", text)
+        self.assertNotIn("Verification", text)            # the verifier's table is Claude's
+        self.assertNotIn("<details>", text.split(record.UPDATE_END)[0])
+        notes = review_pr.notes_path(self.draft).read_text()
+        self.assertTrue(notes.startswith(record.UPDATE_START))
+        self.assertIn("Verification of the new issues", notes)
         self.assertTrue(text.rstrip().endswith("SEVERITY: substantive"))
         self.assertEqual(out["head"], NEW)
         self.assertEqual({f["id"]: f["status"] for f in out["findings"]},
