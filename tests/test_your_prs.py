@@ -172,7 +172,7 @@ class YourPrsSectionTest(unittest.TestCase):
         self.assertEqual([e["row"]["number"] for e in s["mine_drafts"]], [5])
         self.assertEqual(s["count"], 2)
 
-    def test_row_reads_ticket_then_the_action_then_title(self):
+    def test_row_reads_the_action_then_the_title_then_who(self):
         cr = {"author": "mthomas46", "at": "2026-10-30T03:50:00Z", "url": "",
               "rerequested_at": "2026-10-30T23:15:00Z"}
         row = mine_row(9168, waiting=True, approvals=2, answered=[cr], threads=[
@@ -181,15 +181,15 @@ class YourPrsSectionTest(unittest.TestCase):
         [e] = menu.build_sections(self.data([row]), [], nick={"plaxdan": "Woods"},
                                   now=NOW)["mine"]
         self.assertEqual(menu.row_text(e),
-                         "🟡 ABC-9168 (UI) · Woods left 1 suggestion, 2 nits · 2 of 2 approvals · "
-                         "2d · thing 9168")
+                         "🟡 Answer 1 suggestion, 2 nits: thing 9168 (UI) · Woods · 2/2 approved · 2d")
+        # popups still read the full reason
+        self.assertEqual(e["reason"], "Woods left 1 suggestion, 2 nits · 2 of 2 approvals · 2d")
         self.assertEqual(e["why"], "Why it's yellow: 3 comments from Woods are unanswered; "
                                    "only nits and suggestions are waiting")
         waiting = mine_row(1, answered=[cr], approvals=1)
         [w] = menu.build_sections(self.data([waiting]), [], nick={"mthomas46": "Mykal"},
                                   now=NOW)["mine"]
-        self.assertEqual(menu.row_text(w), "🟡 ABC-1 (UI) · Waiting on Mykal to re-review · "
-                                           "1 of 2 approvals · 7d · thing 1")
+        self.assertEqual(menu.row_text(w), "🟡 Nudge Mykal: thing 1 (UI) · 1/2 approved · 7d")
 
     def test_a_dotted_pr_requires_action_and_the_rest_are_notifications(self):
         rows = [mine_row(1, approvals=2), mine_row(2),
@@ -205,11 +205,14 @@ class YourPrsSectionTest(unittest.TestCase):
             menu.note_rows(s, {}, 2)
         top = [x.split(" | ")[0].strip("─ ") for x in out.getvalue().splitlines()
                if not x.startswith("--") and "Dismiss" not in x]
-        self.assertEqual(top[:2], ["Requires action", "My PRs"])
-        self.assertTrue(top[2].startswith("🔴 ABC-4 (UI) · "))
-        self.assertEqual(top[3], "Notifications")
-        self.assertEqual([x.split(" · ")[0].strip(menu.NO_DOT) for x in top[4:]],
-                         ["ABC-2 (UI)", "ABC-1 (UI)"])
+        self.assertEqual(top[0], "Do now (1)")
+        self.assertTrue(top[1].startswith("🔴 Answer 1 question: thing 4 (UI) · "))
+        self.assertEqual(top[2:], ["Not on you right now (2)"])
+        lines = out.getvalue().splitlines()
+        start = next(i for i, x in enumerate(lines) if x.startswith("Not on you right now"))
+        inner = [x[2:].split(" · ")[0].strip(menu.NO_DOT) for x in lines[start + 1:]
+                 if x.startswith("--") and not x.startswith("---")]
+        self.assertEqual(inner, ["thing 2 (UI)", "thing 1 (UI)"])
 
     def test_submenu_belongs_to_the_row_not_its_dismiss_alternate(self):
         row = mine_row(9168, waiting=True, approvals=2,
@@ -219,7 +222,7 @@ class YourPrsSectionTest(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             menu.mine_block(s["mine"][0], {"plaxdan": "Woods"}, 2)
         lines = out.getvalue().splitlines()
-        self.assertTrue(lines[0].startswith("🟡 ABC-9168 (UI) · Woods left 1 suggestion"))
+        self.assertTrue(lines[0].startswith("🟡 Answer 1 suggestion: thing 9168 (UI) · Woods"))
         dismiss = next(i for i, x in enumerate(lines) if "alternate=true" in x)
         last_child = max(i for i, x in enumerate(lines) if x.startswith("--"))
         self.assertGreater(dismiss, last_child)

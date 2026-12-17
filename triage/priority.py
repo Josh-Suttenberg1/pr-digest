@@ -98,7 +98,13 @@ COLORS = (RED, YELLOW, GREEN)
 # shows in the menu but leaves the title alone.
 COUNTED = (RED, YELLOW)
 DOTS = {RED: "🔴", YELLOW: "🟡", GREEN: "🟢", LOW: "⚪", DONE: "✅"}
-LEGEND = "🔴 act now · 🟡 act soon · 🟢 new · ⚪ no action needed · ✅ done for you"
+LEGEND = ("🔴 do now · 🟡 do soon · 🟢 when you have time · ⚪ no action needed · "
+          "✅ done for you")
+# The menu's priority sections (swiftbar_plugin.py render_menu), one per action color.
+# Red and yellow rows are listed in the menu itself; green rows sit in a collapsed
+# submenu, since others are on those PRs or they've only just arrived.
+PRIORITY_NAMES = {RED: "Do now", YELLOW: "Do soon", GREEN: "When you have time"}
+NOT_ON_YOU_NAME = "Not on you right now"
 _RANK = {None: 0, LOW: 0, DONE: 0, GREEN: 1, YELLOW: 2, RED: 3}
 
 MINE, FOLLOWUP, OWED, OTHER, DONE_SECTION = "mine", "followups", "owed", "other", "done"
@@ -271,9 +277,9 @@ def approved_name(required: int = 2) -> str:
     """The collapsed submenu of others' PRs that already have `required` approvals."""
     return f"Already {required}+ approvals"
 
-# The menu's two parts (swiftbar_plugin.py render_menu). A row is in Requires action
-# exactly when it carries an action dot (`requires_action`), so the dot, the part and
-# the menu-bar count always agree; every other row is a notification.
+# The two parts the status files (status_report.py) sort a PR into. A row needs action
+# exactly when it carries an action dot (`requires_action`); the menu lists those by
+# color (PRIORITY_NAMES) and every other row under NOT_ON_YOU_NAME.
 ACTION_NAME, NOTES_NAME = "Requires action", "Notifications"
 # Order inside Notifications, which has no sub-headers: a needs-you row without a dot
 # (dismissed, or Claude still drafting the replies), then waits, then ready PRs; FYIs
@@ -282,7 +288,8 @@ NOTE_ORDER = {NEEDS: 0, WAITING: 1, READY: 2}
 
 
 def requires_action(entry: dict) -> bool:
-    """Whether a menu entry (or a Jira group of them) goes under Requires action."""
+    """Whether a menu entry (or a Jira group of them) has an action dot, so it sits in a
+    priority section rather than under Not on you right now."""
     return entry.get("color") in COLORS
 # other_reason orders that mean the author hasn't responded to you yet: they pushed
 # commits that miss your comments or commented elsewhere (0), or nothing since (1).
@@ -363,6 +370,11 @@ def tally(n: int, required: int) -> str:
     return f"{n} of {required} approvals" if n <= required else f"{n} approvals"
 
 
+def short_tally(n: int, required: int) -> str:
+    """'1/2 approved' for a menu row's detail; past the requirement, '3 approved'."""
+    return f"{n}/{required} approved" if n <= required else f"{n} approved"
+
+
 def _with_age(text: str, since, now: datetime) -> str:
     a = age(since, now)
     return f"{text} · {a}" if a else text
@@ -441,8 +453,11 @@ def mine(row: dict, nick: dict[str, str], required: int = 2,
         p = _mine_not_on_you(row, nick, required, now, stale_after_days)
     # A row that waits on someone ends with how long; Ready, drafts and "no reviewer
     # requested" have nothing to age (`aged` False).
-    reason = (_with_age(p["reason"], p["waiting_since"], now) if p.pop("aged", True)
-              else p["reason"])
+    aged = p.pop("aged", True)
+    reason = _with_age(p["reason"], p["waiting_since"], now) if aged else p["reason"]
+    if p.get("detail"):
+        p["detail"] = (_with_age(p["detail"], p["waiting_since"], now) if aged
+                       else p["detail"])
     activity = p["activity_at"]
     dismissed = bool(p["color"] and dismissed_at and activity and activity <= dismissed_at)
     if dismissed:
@@ -495,7 +510,19 @@ def _mine_needs_you(row: dict, nick: dict[str, str], required: int,
     if fixing:
         parts.append(_fixing_phrase(fixing, nick))
     parts.append(tally(len(row.get("approvals") or []), required))
+    if cr:
+        action = "Address change request"
+    elif asks:
+        action = f"Answer {comment_kind.phrase(kinds) or _plural(n, 'comment')}"
+    else:
+        action = "Check your PR"
+    if escalated:
+        action += " (auto-fix stopped)"
+    people = _unique(cr + authors)
+    detail = " · ".join(([names(people, nick)] if people else [])
+                        + [short_tally(len(row.get("approvals") or []), required)])
     return {"group": NEEDS, "color": RED if red else YELLOW,
+            "action": action, "detail": detail,
             "reason": " · ".join(parts),
             "why": f"Why it's {'red' if red else 'yellow'}: " + "; ".join(why),
             "waiting_since": min(stamps, default=""),
@@ -527,6 +554,8 @@ def _mine_not_on_you(row: dict, nick: dict[str, str], required: int, now: dateti
         elif why:
             why = "Why: " + why
         return {"group": WAITING, "color": YELLOW if stale else None, "reason": reason,
+                "action": f"Nudge {names(who_, nick)}",
+                "detail": short_tally(len(approvals), required),
                 "why": why, "waiting_since": since, "activity_at": since}
 
     reapprovers = [a for a in approvals if a["author"] in requested]
@@ -704,6 +733,25 @@ def followup(jobs: list[dict], nick: dict[str, str], *, author: str = "",
     reason = " · ".join(parts)
     if now is not None:
         reason = _with_age(reason, min(stamps, default=""), now)
+
+    # The row's verb: what you do next, the most pressing first.
+    if approval and approval.get("ready"):
+        action = "Re-approve" if approval.get("verb") == "reapprove" else "Approve"
+    elif rerequested_at:
+        action = "Re-review"
+    elif any(j.get("response") == "question" for j in urgent):
+        action = "Answer question"
+    elif any(j.get("broken") for j in urgent):
+        action = "Check the fix"
+    elif answers or checks or active:
+        action = "Check response"
+    else:
+        action = "Answer mention"
+    actors = _unique([j.get("actor") or author for j in every] or [author])
+    detail = " · ".join([x for x in [names([a for a in actors if a], nick)] if x]
+                        + ([short_tally(approvals, required)] if approvals is not None else []))
+    if now is not None:
+        detail = _with_age(detail, min(stamps, default=""), now)
     dismissed = bool(dismissed_at and activity and activity <= dismissed_at)
     label = {RED: "red", YELLOW: "yellow"}.get(color, "")
     return {"section": FOLLOWUP, "color": None if dismissed else color, "reason":
@@ -711,7 +759,8 @@ def followup(jobs: list[dict], nick: dict[str, str], *, author: str = "",
             "why": ("You dismissed this; it comes back when something new arrives"
                     if dismissed else f"Why it's {label}: " + "; ".join(why)),
             "waiting_since": min(stamps, default=""), "activity_at": activity,
-            "dismissed": dismissed, "jobs": every, "approval": approval}
+            "dismissed": dismissed, "jobs": every, "approval": approval,
+            "action": action, "detail": detail}
 
 
 _CR_VERBS = {"pushed": "pushed commits", "commented": "commented",
@@ -779,6 +828,12 @@ def owed(st: dict, nick: dict[str, str], now: datetime, *, required: int = 2,
     elif color == GREEN and len(engaged) > max_engaged:
         extras.append(f"{names(engaged, nick)} are on it")
     reason = _with_age(" · ".join([event, *extras, tally(n, required)]), aged_from, now)
+    # The row's detail leaves out "draft ready", the usual case; any other draft state
+    # ("draft failed", "draft outdated", "no draft") is worth seeing.
+    odd_draft = [draft] if draft and draft != "draft ready" else []
+    detail = _with_age(" · ".join([who(author, nick), short_tally(n, required), *odd_draft]),
+                       aged_from, now)
+    action = "Re-review" if dismissed_review else "Review"
 
     if not engaged:
         people = "no one else has reviewed or commented"
@@ -805,6 +860,7 @@ def owed(st: dict, nick: dict[str, str], now: datetime, *, required: int = 2,
                 "why": "You dismissed this; it comes back when something new arrives",
                 "waiting_since": since, "activity_at": since, "dismissed": True}
     return {"section": OWED, "color": color, "reason": reason, "why": why,
+            "action": action, "detail": detail,
             "waiting_since": since, "activity_at": since, "dismissed": False}
 
 

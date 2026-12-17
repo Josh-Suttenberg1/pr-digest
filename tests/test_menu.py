@@ -184,12 +184,15 @@ class BuildSectionsTest(unittest.TestCase):
             menu.note_rows(s, {})
         top = [x.split(" | ")[0].strip("─ ") for x in out.getvalue().splitlines()
                if not x.startswith("--") and "Dismiss" not in x]
-        self.assertEqual(top[:2], ["Requires action", "Other PRs"])
-        self.assertTrue(top[2].startswith("🟢 ABC-1 (api) · "))        # the review you owe
-        self.assertEqual(top[3], "Notifications")
-        self.assertTrue(top[4].startswith(menu.NO_DOT + "ABC-2 (api) · Waiting on dev"))
+        # the review you owe is green: folded into When you have time
+        self.assertEqual(top[:3], ["Nothing needs you right now", "🟢 When you have time (1)",
+                                   "Not on you right now (1)"])
+        self.assertTrue(any(x.startswith("--🟢 Review: ") and "(api) · dev" in x
+                            for x in out.getvalue().splitlines()))
+        self.assertTrue(any(x.startswith("--" + menu.NO_DOT) and "(api) · Waiting on dev" in x
+                            for x in out.getvalue().splitlines()))
         self.assertEqual(top[-1], "Already 2+ approvals (1)")
-        nested = [x for x in out.getvalue().splitlines() if x.startswith("--⚪ ABC-3")]
+        nested = [x for x in out.getvalue().splitlines() if x.startswith("--⚪ ") and "pull/3" in x]
         self.assertEqual(len(nested), 1)        # the ⚪ row sits inside the submenu
         self.assertIn("href=https://github.com/acme/api/pull/3", nested[0])  # the row opens it
         self.assertNotIn("Open on GitHub", out.getvalue())
@@ -296,19 +299,29 @@ def gql_pr(threads=(), reviews=(), comments=(), decision=None):
 
 
 class RowTextTest(unittest.TestCase):
-    def test_the_key_names_its_repo_shortly(self):
+    def test_the_row_reads_action_then_title_then_its_repo_shortly(self):
         def head(repo, title="ABC-5: thing"):
             return menu.row_text({"url": f"https://github.com/avetta/{repo}/pull/5",
-                                  "title": title, "color": "red", "reason": "x"})
-        self.assertTrue(head("processservice").startswith("🔴 ABC-5 (PS) · "))
-        self.assertTrue(head("process-domain").startswith("🔴 ABC-5 (PD) · "))
-        self.assertTrue(head("adminservice").startswith("🔴 ABC-5 (Admin) · "))
-        self.assertTrue(head("scoringservice").startswith("🔴 ABC-5 (Scoring) · "))
-        self.assertTrue(head("ui").startswith("🔴 ABC-5 (UI) · "))
-        self.assertTrue(head("workerbridgeservice").startswith("🔴 ABC-5 (WB) · "))
-        self.assertTrue(head("authservice").startswith("🔴 ABC-5 (authservice) · "))
-        # no ticket in the title: the key is already repo#number
-        self.assertTrue(head("processservice", "thing").startswith("🔴 processservice#5 · "))
+                                  "title": title, "color": "red", "reason": "x",
+                                  "action": "Review", "detail": "Woods · 0/2 approved · 2d"})
+        self.assertEqual(head("processservice"), "🔴 Review: thing (PS) · Woods · 0/2 approved · 2d")
+        self.assertTrue(head("process-domain").startswith("🔴 Review: thing (PD) · "))
+        self.assertTrue(head("adminservice").startswith("🔴 Review: thing (Admin) · "))
+        self.assertTrue(head("scoringservice").startswith("🔴 Review: thing (Scoring) · "))
+        self.assertTrue(head("ui").startswith("🔴 Review: thing (UI) · "))
+        self.assertTrue(head("workerbridgeservice").startswith("🔴 Review: thing (WB) · "))
+        self.assertTrue(head("authservice").startswith("🔴 Review: thing (authservice) · "))
+        # several leading keys all go: the title starts at its words
+        self.assertTrue(head("ui", "[WS-1, WS-2] Read users").startswith("🔴 Review: Read users (UI)"))
+        # a title that is only a key falls back to the key
+        self.assertTrue(head("ui", "ABC-5").startswith("🔴 Review: ABC-5 (UI)"))
+
+    def test_a_long_title_is_cut_never_the_action_or_the_detail(self):
+        e = {"url": "https://github.com/acme/api/pull/5", "title": "ABC-5: " + "word " * 40,
+             "color": "yellow", "action": "Answer 2 nits", "detail": "Woods · 1/2 approved · 3d"}
+        text = menu.row_text(e)
+        self.assertTrue(text.startswith("🟡 Answer 2 nits: word word"))
+        self.assertTrue(text.endswith("… (api) · Woods · 1/2 approved · 3d"))
 
     def test_a_row_without_a_dot_keeps_a_dots_width_so_keys_line_up(self):
         url = "https://github.com/acme/api/pull/5"
@@ -316,8 +329,9 @@ class RowTextTest(unittest.TestCase):
                                "reason": "Ready · 2 of 2 approvals"})
         dotted = menu.row_text({"url": url, "title": "ABC-5: thing", "color": "red",
                                 "reason": "Ready · 2 of 2 approvals"})
-        self.assertTrue(plain.startswith(menu.NO_DOT + "ABC-5 (api) · Ready · 2 of 2 approvals"))
-        self.assertTrue(dotted.startswith("🔴 ABC-5 (api) · Ready"))
+        self.assertEqual(plain, menu.NO_DOT + "thing (api) · Ready · 2 of 2 approvals")
+        # a dotted row without an action verb still reads title first
+        self.assertTrue(dotted.startswith("🔴 thing (api) · Ready"))
         self.assertTrue(menu.NO_DOT[0].strip())     # leads with a non-whitespace blank
 
 

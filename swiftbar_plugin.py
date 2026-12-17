@@ -58,6 +58,8 @@ current.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import re
@@ -389,7 +391,8 @@ def build_sections(data: dict, followup_jobs: list[dict],
     What the menu draws: `mine_view` is your PRs with PRs that share a Jira group
     (data["groups"], triage/jira.py) folded into one group entry (`grouped`), and the
     same for others' PRs. Those split by priority.requires_action into `action_mine`
-    and `action_others` (Requires action) and `notes` (Notifications, ordered by
+    and `action_others` (the priority sections, `action_rows`) and `notes` (Not on you
+    right now, ordered by
     priority.NOTE_ORDER). A group goes by its most severe child, and its submenu keeps
     every child.
 
@@ -552,9 +555,14 @@ def fmt_dur(seconds: float) -> str:
     return f"{s}s"
 
 
+_LEADING_KEYS = re.compile(
+    r"^\[?[A-Z][A-Z0-9]+-\d+(?:\s*[,/&]\s*[A-Z][A-Z0-9]+-\d+)*\]?\s*:?\s*")
+
+
 def _title(item: dict) -> str:
-    """A PR title without its leading ticket key."""
-    return re.sub(r"^\[?[A-Z][A-Z0-9]+-\d+\]?\s*:?\s*", "", item.get("title") or "").strip()
+    """A PR title without its leading ticket key, or keys: '[WS-1, WS-2] Read x' and
+    'WS-1: Read x' both give 'Read x'."""
+    return _LEADING_KEYS.sub("", item.get("title") or "").strip()
 
 
 def _pid_alive(path: Path) -> bool:
@@ -621,7 +629,7 @@ def review_status(key: str, head: str) -> dict:
     return out
 
 
-ROW_MAX = 100
+ROW_MAX = 115
 # Indents a story's PRs under it. Blank Braille cells are printable characters, not
 # whitespace, so a leading run of them isn't trimmed away the way spaces are.
 TREE_INDENT = "\u2800\u2800"
@@ -637,27 +645,34 @@ def subhead(name: str) -> None:
     emit(f"── {name} ──", color="#888888", size="12")
 
 
+TITLE_ROW_MAX = 60
+
+
 def row_text(e: dict, limit: int = ROW_MAX) -> str:
-    """'🔴 ABC-123 · Woods left 3 suggestions, 5 nits · 1 of 2 approvals · 2d · Show the
-    exact…': the ticket and its repo first (priority.repo_short: 'ABC-123 (PS)') so the
-    row always says which PR it is, then who did what (the reason, triage/priority.py),
-    then as much of the title as fits. A row with no dot keeps a dot's width of blank
-    (`NO_DOT`) so its key lines up. A PR under a story starts with its tree marker:
-    '⠀⠀├ 🟡 ABC-2 (PS) · Dwight opened it · …'."""
-    key = priority.ticket(e.get("title") or "", e["url"])
-    repo = priority.repo_short(e["url"])
-    if repo and "#" not in key:   # a key with no ticket is already repo#number
-        key += f" ({repo})"
-    tree = e.get("tree") or ""
+    """One menu row, read left to right as what to do, to what, and the facts:
+    '🔴 Answer 3 comments: Show the exact error (PS) · Woods · 1/2 approved · 2d'.
+
+    A row with an action color starts with its verb (`action`, triage/priority.py),
+    then the PR's title without its ticket key (`_title`) and its repo
+    (priority.repo_short), then `detail`: who, approvals, age. A row with no action
+    (waiting, ready, dismissed, Claude still drafting) has no verb and ends with its
+    `reason` instead. The title is cut to fit, never the verb or the detail. A row
+    with no dot keeps a dot's width of blank (`NO_DOT`) so the text lines up. A PR
+    under a story starts with its tree marker: '⠀⠀├ 🟡 Review: …'."""
     d = priority.dot(e.get("color"))
-    head = f"{d} {key}" if d else NO_DOT + key
-    if tree:
-        head = TREE_INDENT + tree + head
-    head += f" · {sanitize(e.get('reason') or '')}"
-    title = sanitize(_title({"title": e.get("title") or ""}))
-    if not title:
-        return head
-    return f"{head} · {truncate(title, max(limit - len(head) - 3, 16))}"
+    head = f"{d} " if d else NO_DOT
+    if e.get("tree"):
+        head = TREE_INDENT + e["tree"] + head
+    action = e.get("action") if priority.requires_action(e) else ""
+    if action:
+        head += f"{action}: "
+    tail = sanitize((e.get("detail") if action else e.get("reason")) or "")
+    repo = priority.repo_short(e["url"])
+    title = sanitize(_title({"title": e.get("title") or ""})) or priority.ticket(
+        e.get("title") or "", e["url"])
+    room = min(TITLE_ROW_MAX, max(limit - len(head) - len(tail) - len(repo) - 6, 36))
+    text = head + truncate(title, room) + (f" ({repo})" if repo else "")
+    return f"{text} · {tail}" if tail else text
 
 
 def opened(e: dict, nick: dict[str, str], now: datetime | None = None) -> str:
@@ -1046,7 +1061,7 @@ def done_block(e: dict, nick: dict[str, str], org: str = "avetta") -> None:
 
 
 def done_rows(entries: list[dict], nick: dict[str, str]) -> None:
-    """Done for you (✅ rows, under Notifications): what pr-digest did on its own
+    """Done for you (✅ rows, below the action rows): what pr-digest did on its own
     today, newest first."""
     org = _org()
     for e in entries:
@@ -1054,7 +1069,7 @@ def done_rows(entries: list[dict], nick: dict[str, str]) -> None:
 
 
 def fyi_rows(items: list[dict]) -> None:
-    """FYI (⚪ rows, under Notifications): things to know that ask nothing of you
+    """FYI (⚪ rows, below the action rows): things to know that ask nothing of you
     (watcher/fyi.py), oldest first. Each row opens its PR; it's gone the next time
     the menu opens."""
     for it in items:
@@ -1372,31 +1387,55 @@ def other_block(e: dict, nick: dict[str, str], depth: int = 0) -> None:
                        offer_review=st.get("tier") == PARKED_TIER)
 
 
+def nested(draw) -> None:
+    """Run `draw` and print what it emits one submenu level down, so any block (a row
+    and its own submenu) can sit inside a collapsed section."""
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        draw()
+    for line in buf.getvalue().splitlines():
+        print("--" + line)
+
+
+def _pr_count(entries: list[dict]) -> int:
+    """How many PRs `entries` hold, counting each PR of a Jira group."""
+    return sum(len(e["children"]) if e.get("kind") == "group" else 1 for e in entries)
+
+
 def action_rows(sections: dict, nick: dict[str, str], required: int = 2) -> None:
-    """Requires action: every row with an action dot (priority.requires_action), your
-    PRs first, then others' PRs (follow-ups and reviews you owe)."""
-    emit(priority.ACTION_NAME, color="#888888")
-    mine, others = sections["action_mine"], sections["action_others"]
-    for name, rows in ((priority.SECTION_NAMES[priority.MINE], mine),
-                       (priority.OTHERS_NAME, others)):
-        if rows:
-            subhead(name)
-            for e in rows:
+    """The rows that need you, by priority (priority.PRIORITY_NAMES): Do now (red) and
+    Do soon (yellow) listed in the menu itself, then When you have time (green)
+    collapsed into one submenu. Inside a priority your PRs come first, then
+    follow-ups, then reviews you owe in ranked order (build_sections). A Jira group goes
+    by its most severe PR and keeps all its PRs."""
+    rows = sections["action_mine"] + sections["action_others"]
+    by = {c: [e for e in rows if e.get("color") == c] for c in priority.COLORS}
+    for c in (priority.RED, priority.YELLOW):
+        if by[c]:
+            emit(f"{priority.PRIORITY_NAMES[c]} ({_pr_count(by[c])})", color="#888888",
+                 size="12")
+            for e in by[c]:
                 entry_block(e, nick, required)
-    if not mine and not others:
+    if not by[priority.RED] and not by[priority.YELLOW]:
         emit("Nothing needs you right now", color="#6b6b70")
+    green = by[priority.GREEN]
+    if green:
+        emit(f"{priority.dot(priority.GREEN)} {priority.PRIORITY_NAMES[priority.GREEN]} "
+             f"({_pr_count(green)})")
+        nested(lambda: [entry_block(e, nick, required) for e in green])
 
 
 def note_rows(sections: dict, nick: dict[str, str], required: int = 2) -> None:
-    """Notifications: everything without an action dot, as one flat list in
-    priority.NOTE_ORDER (your PRs and others' together), then FYIs (⚪), Done for you
-    (✅), and three collapsed submenus: your GitHub drafts, Already N+ approvals (N)
-    and Nothing needed (N)."""
-    emit(priority.NOTES_NAME, color="#888888")
-    for e in sections["notes"]:
-        entry_block(e, nick, required)
+    """What doesn't need you: FYIs (⚪) and Done for you (✅) listed, then collapsed
+    submenus: Not on you right now (waiting on someone else, ready, dismissed, Claude
+    still drafting; your PRs and others' together in priority.NOTE_ORDER), your GitHub
+    drafts, Already N+ approvals (N) and Nothing needed (N)."""
     fyi_rows(sections.get("fyi") or [])
     done_rows(sections.get("done") or [], nick)
+    notes = sections["notes"]
+    if notes:
+        emit(f"{priority.NOT_ON_YOU_NAME} ({_pr_count(notes)})", color="#888888")
+        nested(lambda: [entry_block(e, nick, required) for e in notes])
     if sections["mine_drafts"]:
         mine_drafts_block(sections["mine_drafts"])
     for key, name in (("approved", priority.approved_name(required)),
@@ -1405,9 +1444,6 @@ def note_rows(sections: dict, nick: dict[str, str], required: int = 2) -> None:
             emit(f"{name} ({len(sections[key])})", color="#888888")
             for e in sections[key]:
                 other_block(e, nick, depth=1)
-    if not any(sections.get(k) for k in ("notes", "fyi", "done", "mine_drafts", "approved",
-                                         "nothing")):
-        emit("Nothing new", color="#6b6b70")
 
 
 def render_menu(sections: dict, *, spinner: bool, error: str | None,
@@ -1435,8 +1471,6 @@ def render_menu(sections: dict, *, spinner: bool, error: str | None,
     if not have_data:
         emit("Sorting your PRs… (about a minute the first time)", color="#888888")
     else:
-        emit(priority.LEGEND + " · hold ⌥ to dismiss", color="#888888", size="12")
-        print("---")
         action_rows(sections, nick, required)
         print("---")
         note_rows(sections, nick, required)
@@ -1447,6 +1481,8 @@ def render_menu(sections: dict, *, spinner: bool, error: str | None,
          sfimage="arrow.clockwise")
     emit(f"Updated {cache_label()} · {watcher_label()}", color="#888888")
     shadow_line()
+    emit("Hold ⌥ to dismiss a row until something new happens on it", color="#888888",
+         size="12")
 
 
 def shadow_line() -> None:

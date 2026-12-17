@@ -344,6 +344,64 @@ class MineNotOnYouTest(unittest.TestCase):
         self.assertEqual(P.age("", NOW), "")
 
 
+class ActionWordsTest(unittest.TestCase):
+    """The verb each action row leads with in the menu (`action`) and its short
+    `detail`: who, approvals, age."""
+
+    def test_a_review_you_owe_says_review_and_who_opened_it(self):
+        e = classify({"needs_you": [st(1, waiting_since="2026-11-03T20:00:00Z")]})[url(1)]
+        self.assertEqual((e["action"], e["detail"]), ("Review", "Mykal · 0/2 approved · 1d"))
+
+    def test_a_dismissed_review_says_re_review(self):
+        s = st(1, mine=("DISMISSED", "abc"), tier=0)
+        self.assertEqual(classify({"needs_you": [s]})[url(1)]["action"], "Re-review")
+
+    def test_a_draft_that_is_not_ready_shows_in_the_detail_and_a_ready_one_does_not(self):
+        s = st(1, waiting_since="2026-11-03T20:00:00Z")
+        e = P.owed(s, NICK, NOW, draft="draft ready")
+        self.assertEqual(e["detail"], "Mykal · 0/2 approved · 1d")
+        e = P.owed(s, NICK, NOW, draft="draft failed")
+        self.assertEqual(e["detail"], "Mykal · 0/2 approved · draft failed · 1d")
+
+    def test_follow_up_verbs_lead_with_the_most_pressing(self):
+        rereq = st(1, commented=True, rerequested_at="2026-11-04T17:00:00Z")
+        self.assertEqual(classify({"needs_you": [rereq]}, [job(1, "a")])[url(1)]["action"],
+                         "Re-review")
+        mine_ = st(1, commented=True)
+        asked = {**job(1, "a", blocking=True), "response": "question"}
+        self.assertEqual(classify({"needs_you": [mine_]}, [asked])[url(1)]["action"],
+                         "Answer question")
+        e = classify({"needs_you": [mine_]}, [job(1, "a", blocking=True)])[url(1)]
+        self.assertEqual((e["action"], e["detail"]),
+                         ("Check response", "Mykal · 0/2 approved · today"))
+        mention = job(1, "m", trigger="mention")
+        self.assertEqual(classify({"needs_you": [mine_]}, [mention])[url(1)]["action"],
+                         "Answer mention")
+
+    def test_a_follow_up_ready_to_approve_says_approve(self):
+        f = P.followup([job(1, "a", blocking=True)], NICK, author="mthomas46",
+                       approval={"ready": True, "verb": "approve", "what": "your comment",
+                                 "label": "Ready to approve"})
+        self.assertEqual(f["action"], "Approve")
+        f = P.followup([job(1, "a", blocking=True)], NICK, author="mthomas46",
+                       approval={"ready": True, "verb": "reapprove", "what": "your comment",
+                                 "label": "Ready to re-approve"})
+        self.assertEqual(f["action"], "Re-approve")
+
+    def test_your_pr_verbs(self):
+        p = mine_p(mine_row(1, True, threads_waiting=[ask("nit"), ask("suggestion")]))
+        self.assertEqual((p["action"], p["detail"]),
+                         ("Answer 1 suggestion, 1 nit", "Woods · 0/2 approved · 2d"))
+        row = mine_row(1, True, blockers=[{"author": "mthomas46", "at": "2026-11-04T10:00:00Z"}],
+                       threads_waiting=[ask("nit")])
+        self.assertEqual((mine_p(row)["action"], mine_p(row)["detail"]),
+                         ("Address change request", "Mykal and Woods · 0/2 approved · 2d"))
+        stale = mine_row(1, requested=["mthomas46"],
+                         requested_since={"mthomas46": "2026-11-01T12:00:00Z"})
+        self.assertEqual((mine_p(stale)["action"], mine_p(stale)["detail"]),
+                         ("Nudge Mykal", "0/2 approved · 3d"))
+
+
 class OrderAndTitleTest(unittest.TestCase):
     def test_title_counts_each_color_and_shows_a_check_when_empty(self):
         es = [{"color": P.RED}, {"color": P.RED}, {"color": P.YELLOW}, {"color": P.GREEN},
