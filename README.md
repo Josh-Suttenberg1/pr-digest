@@ -349,9 +349,12 @@ a reviewer's "thanks", and each time either held back and left it to you. Every 
 watcher reads those PRs and records what you actually did, by hand or through a Claude
 session, and whether it matched: match, partial, mismatch, missed (you did what it held
 back from), agreed (you also left it), or inconclusive (the PR moved or closed first, or a
-week passed). It lives in `output/shadow/` (git-ignored): `ledger.jsonl` (append-only),
-`open.json` (still waiting) and `report.md`, which `bin/watcher shadow-report` rewrites
-and the menu's footer line ("Shadow log: 3 same as you · 1 different · 2 waiting") opens.
+week passed). An auto-fix that stopped before its assessment (the commented file changed
+since the comment, the thread was already answered) isn't a prediction, so it's logged as a
+skip and listed under "Never judged" with its reason. It lives in `output/shadow/`
+(git-ignored): `ledger.jsonl` (append-only), `open.json` (still waiting) and `report.md`,
+which `bin/watcher shadow-report` rewrites and the menu's footer line ("Shadow log: 3 same
+as you · 1 different · 2 waiting · 2 never judged") opens.
 Read it before turning `auto_settle` on or `[autofix] dry_run` off (`watcher/shadow.py`).
 
 **Red stays, the rest slide away.** A red notification is an alert that stays on

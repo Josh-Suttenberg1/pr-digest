@@ -154,7 +154,7 @@ class Base(unittest.TestCase):
         return autofix.Tools(run=fake.local, remote=fake.remote, fetch_pr=fetch,
                              last_push_required=lambda owner, name, base: strict,
                              notify_run=fake.notify, alive=lambda pid: False,
-                             jobs=lambda: list(jobs))
+                             jobs=lambda: list(jobs), file_blob=lambda *a: None)
 
     def run_fix(self, fake, job=None, dry_run=False, **kw):
         job = job or self.job()
@@ -276,6 +276,22 @@ class PureChecksTest(Base):
                          "clear")
         older = autofix.preconditions({**j, "comment_commit": "b" * 40}, snap(), [], cfg)
         self.assertEqual(older[1], "the comment is on an older commit than the PR's head")
+        # A head that moved past the comment's commit still goes when the commented file is
+        # identical at both commits (a base merge that didn't touch it), and not otherwise.
+        same = lambda a, b, path: True  # noqa: E731
+        differ = lambda a, b, path: False  # noqa: E731
+        unknown = lambda a, b, path: None  # noqa: E731
+        older_job = {**j, "comment_commit": "b" * 40}
+        self.assertEqual(autofix.preconditions(older_job, snap(), [], cfg, lambda p: True, same),
+                         ("go", ""))
+        self.assertEqual(autofix.preconditions(older_job, snap(), [], cfg, lambda p: True, differ)[1],
+                         "the comment is on an older commit than the PR's head")
+        self.assertEqual(autofix.preconditions(older_job, snap(), [], cfg, lambda p: True, unknown)[1],
+                         "the comment is on an older commit than the PR's head")
+        moved = snap(head="f" * 40)
+        self.assertEqual(autofix.preconditions(j, moved, [], cfg, lambda p: True, same), ("go", ""))
+        self.assertEqual(autofix.preconditions(j, moved, [], cfg, lambda p: True, differ)[1],
+                         "the PR moved since the comment")
         cfg["autofix"]["validate"] = {}
         self.assertEqual(check(snap()), ("go", ""))      # validation is planned from the clone
         running = {**self.job(), "id": "other", "status": "running", "pid": 123}
@@ -497,6 +513,18 @@ class PipelineTest(Base):
         self.assertEqual(fake.remote_calls, [])
         self.assertEqual(fake.notes, [])
         self.assertIn("Address plaxdan's nit", job["would_commit"])
+
+    def test_a_dry_run_stopped_before_the_assessment_is_logged_as_a_skip(self):
+        from watcher import shadow
+        before = len([e for e in shadow.ledger() if e["event"] == shadow.SKIPPED])
+        fake = Fake()
+        rc, job = self.run_fix(fake, job=self.job(id="moved"), dry_run=True,
+                               snaps=[snap(head="f" * 40)])
+        self.assertEqual((job["status"], job["stopped_at"]), ("escalated", "preconditions"))
+        skips = [e for e in shadow.ledger() if e["event"] == shadow.SKIPPED]
+        self.assertEqual(len(skips), before + 1)
+        self.assertEqual(skips[-1]["reason"], "the PR moved since the comment")
+        self.assertNotIn("skip_autofix:moved", shadow.load_open())
 
     def test_escalations_stop_where_they_happen_and_alert_in_red(self):
         cases = [

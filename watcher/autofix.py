@@ -22,7 +22,8 @@ Every step's outcome is appended to the job's `steps`, so a stop says where it w
 
   preconditions  code, not the model: the PR is yours and open, its head is the one
                  the comment was made on (allowing for this pipeline's own pushes,
-                 `expected_head`), the thread is still waiting on you, no local
+                 `expected_head`, and for any later head at which the commented file
+                 is identical, `_file_blob`), the thread is still waiting on you, no local
                  checkout of the branch has unpushed commits (`unpushed_checkouts`),
                  and no other fix runs on the PR (a per-PR lock).
   worktree       a clone of the repo at `[autofix] worktrees_dir`/<repo>-<number>
@@ -93,6 +94,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.parse
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -390,10 +392,18 @@ def expected_head(job: dict, jobs: list[dict]) -> str:
 
 
 def preconditions(job: dict, snap: dict | None, jobs: list[dict], cfg: dict,
-                  alive: Callable[[int | None], bool] = followup._alive) -> tuple[str, str]:
+                  alive: Callable[[int | None], bool] = followup._alive,
+                  file_same: Callable[[str, str, str], bool | None] | None = None
+                  ) -> tuple[str, str]:
     """("go" | "clear" | "escalate", why) before anything is touched. Pure apart from
-    `alive`, which tells whether another job's process still runs. `snap` is a fresh
-    watcher snapshot of the PR; `jobs` every autofix job."""
+    `alive`, which tells whether another job's process still runs, and `file_same`,
+    which tells whether a file is identical at two commits (None when it can't tell).
+    `snap` is a fresh watcher snapshot of the PR; `jobs` every autofix job.
+
+    A head that moved past the comment's commit (a merge of the base, another fix of
+    yours) still lets the fix go when the commented file is identical at both commits,
+    since the comment then reads the same code at the same lines. Any change to that
+    file, or no way to tell, escalates."""
     me = cfg["me"]
     if snap is None:
         return "escalate", "couldn't read the PR from GitHub"
@@ -416,9 +426,13 @@ def preconditions(job: dict, snap: dict | None, jobs: list[dict], cfg: dict,
         return "clear", f"the comment reads as a {kind}, which isn't in [autofix] categories"
     if kind in UNLABELED and not proposes_change(root.get("body") or ""):
         return "clear", f"the {kind} doesn't propose a concrete code change"
-    if snap.get("head") != expected_head(job, jobs):
+    def same(a: str, b: str) -> bool:
+        return a == b or bool(file_same and job.get("path") and file_same(a, b, job["path"]))
+
+    expected = expected_head(job, jobs)
+    if snap.get("head") != expected and not same(expected, snap.get("head") or ""):
         return "escalate", "the PR moved since the comment"
-    if job.get("comment_commit") and job["comment_commit"] != job["pr"]["head"]:
+    if job.get("comment_commit") and not same(job["comment_commit"], job["pr"]["head"]):
         return "escalate", "the comment is on an older commit than the PR's head"
     branch, base = snap.get("head_ref") or "", snap.get("base_ref") or ""
     if not branch or not base:
@@ -710,6 +724,19 @@ def _fetch_pr(pr: dict, cfg: dict) -> dict | None:
         return None
 
 
+def _file_blob(owner: str, name: str, ref: str, path: str) -> str | None:
+    """The git blob sha of `path` at `ref` on GitHub, or None when it can't be read (the
+    file doesn't exist there, or the call failed)."""
+    try:
+        proc = subprocess.run(
+            ["gh", "api", f"repos/{owner}/{name}/contents/{urllib.parse.quote(path)}?ref={ref}",
+             "--jq", ".sha"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    sha = proc.stdout.strip()
+    return sha if proc.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", sha) else None
+
+
 def _last_push_required(owner: str, name: str, base: str) -> bool:
     from triage import mine
     return mine.last_push_required(owner, name, base)
@@ -766,6 +793,7 @@ class Tools:
     remote: Runner = subprocess.run        # git push and every GitHub write
     fetch_pr: Callable[[dict, dict], dict | None] = _fetch_pr
     last_push_required: Callable[[str, str, str], bool] = _last_push_required
+    file_blob: Callable[[str, str, str, str], str | None] = _file_blob
     notify_run: Runner = subprocess.run
     alive: Callable[[int | None], bool] = followup._alive
     jobs: Callable[[], list[dict]] = all_jobs
@@ -880,6 +908,12 @@ class Fix:
                 lock.close()
         return 0
 
+    def _file_same(self, a: str, b: str, path: str) -> bool | None:
+        """Whether `path` is identical at commits `a` and `b` on GitHub; None when either
+        side can't be read."""
+        blobs = [self.tools.file_blob(self.org, self.pr["repo"], ref, path) for ref in (a, b)]
+        return None if None in blobs else blobs[0] == blobs[1]
+
     def _current_step(self) -> str:
         steps = self.job.get("steps") or []
         return steps[-1]["step"] if steps else "preconditions"
@@ -897,7 +931,8 @@ class Fix:
     def _pipeline(self) -> None:
         job, cfg, af = self.job, self.cfg, self.cfg["autofix"]
         snap = self.tools.fetch_pr(self.pr, cfg)
-        action, why = preconditions(job, snap, self.tools.jobs(), cfg, self.tools.alive)
+        action, why = preconditions(job, snap, self.tools.jobs(), cfg, self.tools.alive,
+                                    self._file_same)
         thread = next((t for t in (snap or {}).get("threads") or []
                        if t["id"] == job["thread_id"] and t["comments"]), None)
         if action != "go" and (not self.probe or thread is None):
@@ -1351,10 +1386,16 @@ class Fix:
         from watcher import shadow
         if not shadow.enabled(self.cfg) or s.status not in ("dry_run", "escalated"):
             return
+        job = self.job
         if s.status == "escalated" and s.step not in ("assess", "delete", "edit", "scope",
                                                       "validate", "scope-after-validate"):
-            return   # a stop for a stale thread or a moved head is no judgment call
-        job = self.job
+            # A stop before the assessment (a moved head, a stale thread) is no judgment
+            # call, so it isn't a prediction; it's logged as a skip so the report shows
+            # which comments were never judged.
+            shadow.skip("skip_autofix", f"skip_autofix:{job['id']}", job["pr"], {
+                "step": s.step, "reason": s.reason, "link": job.get("comment_url"),
+                "path": job.get("path")})
+            return
         base = {"thread_id": job.get("thread_id"), "path": job.get("path"),
                 "files": job.get("files") or [job.get("path")], "link": job.get("comment_url"),
                 "base": (job.get("pr") or {}).get("head") or job.get("comment_commit"),

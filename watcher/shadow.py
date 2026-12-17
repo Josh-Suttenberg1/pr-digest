@@ -23,6 +23,11 @@ Predictions (`kind`):
                 misses: "missed" when you then did what it held back from (approved, or
                 changed the commented file yourself); "agreed" when you didn't.
 
+Skips (`event` "skipped", kind `skip_autofix`) are not predictions: an auto-fix job that
+stopped before its assessment (the comment's file changed after it, the thread was
+already answered) is logged once so the report can say which comments the automation
+never judged, and why. Nothing resolves a skip.
+
 Every outcome other than those is "inconclusive": the PR closed, the head moved first,
 or SHADOW_DAYS passed with no action. Each prediction is logged once (`key`) and
 resolved once.
@@ -53,7 +58,7 @@ import settings  # noqa: E402
 
 DIR = settings.REPO_DIR / "output" / "shadow"
 SHADOW_DAYS = 7
-PREDICTED, RESOLVED = "predicted", "resolved"
+PREDICTED, RESOLVED, SKIPPED = "predicted", "resolved", "skipped"
 MATCH, PARTIAL, MISMATCH, MISSED, AGREED, INCONCLUSIVE = (
     "match", "partial", "mismatch", "missed", "agreed", "inconclusive")
 
@@ -130,6 +135,19 @@ def resolve(key: str, outcome: str, what: str, folder: Path | None = None,
              "predicted_at": pred["at"], "pr": pred["pr"], "outcome": outcome,
              "what_you_did": what, **extra}, folder)
     _save_open(data, folder)
+
+
+def skip(kind: str, key: str, pr: dict, detail: dict, folder: Path | None = None,
+         now: float | None = None) -> bool:
+    """Log once per `key` that the automation stopped before judging something (no
+    prediction, nothing to resolve). Returns whether it was new."""
+    folder = folder or DIR
+    if any(e.get("key") == key for e in ledger(folder)):
+        return False
+    _append({"event": SKIPPED, "key": key, "kind": kind, "at": _now_iso(now),
+             "pr": {k: pr.get(k) for k in ("id", "repo", "number", "url", "title")},
+             **detail}, folder)
+    return True
 
 
 # --- what you did, judged against a prediction -------------------------------------------
@@ -292,6 +310,14 @@ def report(folder: Path | None = None) -> str:
                   f"- **You:** {r['what_you_did']}",
                   f"- Predicted {status_report.local(r['predicted_at'])}, settled "
                   f"{status_report.local(r['at'])}", ""]
+    skips = [e for e in entries if e["event"] == SKIPPED]
+    if skips:
+        lines += [f"## Never judged: stopped before the assessment ({len(skips)})", ""]
+        for e in sorted(skips, key=lambda e: e["at"]):
+            pr = e["pr"]
+            lines.append(f"- {pr.get('repo')}#{pr.get('number')} · {status_report.local(e['at'])}"
+                         f" · {e.get('reason') or ''} · 🔗 {e.get('link') or pr.get('url')}")
+        lines.append("")
     lines += [f"## Still waiting ({len(opened)})", ""]
     for p in sorted(opened.values(), key=lambda p: p["at"]):
         pr = p["pr"]

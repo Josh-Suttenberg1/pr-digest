@@ -1497,7 +1497,9 @@ def shadow_line() -> None:
         same = sum(1 for o in out if o in (shadow.MATCH, shadow.AGREED))
         differ = sum(1 for o in out if o in (shadow.MISMATCH, shadow.PARTIAL, shadow.MISSED))
         waiting = len(shadow.load_open())
-        _read_item(f"Shadow log: {same} same as you · {differ} different · {waiting} waiting",
+        skipped = sum(1 for e in entries if e["event"] == shadow.SKIPPED)
+        never = f" · {skipped} never judged" if skipped else ""
+        _read_item(f"Shadow log: {same} same as you · {differ} different · {waiting} waiting{never}",
                    str(shadow.write_report()))
     except Exception:  # noqa: BLE001 — the menu must render without it
         pass

@@ -140,6 +140,18 @@ class ReportTest(Base):
         self.assertIn("MISMATCH · Re-approve someone's PR · api#7", text)
         self.assertIn("You:** you requested changes", text)
 
+    def test_skips_are_logged_once_never_resolved_and_listed(self):
+        detail = {"step": "preconditions", "reason": "the PR moved since the comment",
+                  "link": "https://github.com/avetta/api/pull/7#discussion_r1"}
+        self.assertTrue(S.skip("skip_autofix", "skip_autofix:j1", PR, detail, self.dir, now=T0))
+        self.assertFalse(S.skip("skip_autofix", "skip_autofix:j1", PR, detail, self.dir, now=T0))
+        self.assertEqual(S.load_open(self.dir), {})
+        self.assertEqual(S.reconcile({"PR_1": snap(state="MERGED")}, ME, self.dir, now=T0 + 60), [])
+        text = S.report(self.dir)
+        self.assertIn("## Never judged: stopped before the assessment (1)", text)
+        self.assertIn("api#7", text)
+        self.assertIn("the PR moved since the comment", text)
+
 
 if __name__ == "__main__":
     unittest.main()
