@@ -41,7 +41,7 @@ sounds = true                    # false: every notification is silent
 
 [autofix]
 # Fix a reviewer's comment on your own PR when Claude rates it mechanical, agrees with
-# it, is at least min_confidence sure and rates its effort at most max_effort; then
+# it and rates its effort at most max_effort (its self-rated confidence is only logged); then
 # validate, commit, merge the base branch if behind, push, reply, resolve the thread and
 # re-request the reviewer. It pushes and posts as you.
 enabled = false                  # nothing runs until you turn it on
@@ -50,7 +50,6 @@ dry_run = true                   # when enabled: do everything up to the commit,
 # comment proposes a concrete code change; "blocking" is never listed by default.
 categories = ["nit", "suggestion"]
 # categories = ["nit", "suggestion", "comment", "question"]
-min_confidence = 0.9
 max_effort = 1                   # 1 = mechanical, safe unattended … 5 = needs your call
 max_lines = 40                   # lines added plus removed per fix
 prompt = ""                      # edit prompt template path; "" uses the bundled one

@@ -209,7 +209,7 @@ class ParseTest(unittest.TestCase):
 class RouteCommentTest(unittest.TestCase):
     """Own-PR routing defers to auto-fix's own rules (watcher/autofix.py candidates,
     decide)."""
-    AF = {"categories": ["nit", "suggestion", "comment"], "min_confidence": 0.9, "max_effort": 1}
+    AF = {"categories": ["nit", "suggestion", "comment"], "max_effort": 1}
 
     def ask(self, body="nit: rename `x`", where="inline", kind="nit"):
         return {"body": body, "where": where, "kind": kind}
@@ -237,7 +237,7 @@ class RouteCommentTest(unittest.TestCase):
         with mock.patch.object(autofix, "decide", return_value=None) as decide:
             self.assertEqual(settle.route_comment(self.ask(), self.a(), self.AF),
                              ("autofix", "rename x to y"))
-        decide.assert_called_once_with(self.a(), 0.9, 1)
+        decide.assert_called_once_with(self.a(), 1)
         with mock.patch.object(autofix, "decide", return_value="it isn't a mechanical change"):
             self.assertEqual(settle.route_comment(self.ask(), self.a(), self.AF),
                              ("josh", "it isn't a mechanical change"))

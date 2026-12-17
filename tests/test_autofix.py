@@ -311,19 +311,20 @@ class PureChecksTest(Base):
         a = autofix.parse_assessment('{"mechanical": true, "agrees": true, "confidence": 0.95, '
                                      '"effort": 1, "category": "readability", '
                                      '"plan": "Rename it.", "reason": "Clear."}')
-        self.assertIsNone(autofix.decide(a, 0.9))
+        self.assertIsNone(autofix.decide(a))
         self.assertEqual((a["effort"], a["category"], a["delete"]), (1, "readability", []))
-        self.assertIn("effort 2 of 5, above the 1", autofix.decide({**a, "effort": 2}, 0.9))
-        self.assertIsNone(autofix.decide({**a, "effort": 2}, 0.9, max_effort=2))
-        self.assertEqual(autofix.decide({**a, "effort": None}, 0.9),
+        self.assertIn("effort 2 of 5, above the 1", autofix.decide({**a, "effort": 2}))
+        self.assertIsNone(autofix.decide({**a, "effort": 2}, max_effort=2))
+        self.assertEqual(autofix.decide({**a, "effort": None}),
                          "the assessment gave no effort rating")
         odd = autofix.parse_assessment('{"confidence": 0.5, "effort": 7, "category": "vibes"}')
         self.assertEqual((odd["effort"], odd["category"]), (None, ""))
         self.assertIsNone(autofix.parse_assessment('{"confidence": 0.5, "effort": true}')["effort"])
-        self.assertTrue(autofix.decide({**a, "agrees": False}, 0.9).startswith("Claude disagrees"))
-        self.assertTrue(autofix.decide({**a, "mechanical": False}, 0.9).startswith("it isn't a mechanical"))
-        self.assertIn("only 85% sure", autofix.decide({**a, "confidence": 0.85}, 0.9))
-        self.assertEqual(autofix.decide({**a, "plan": ""}, 0.9), "the assessment gave no plan for the fix")
+        self.assertTrue(autofix.decide({**a, "agrees": False}).startswith("Claude disagrees"))
+        self.assertTrue(autofix.decide({**a, "mechanical": False}).startswith("it isn't a mechanical"))
+        self.assertIsNone(autofix.decide({**a, "confidence": 0.1}))   # logged, decides nothing
+        self.assertEqual(a["confidence"], 0.95)
+        self.assertEqual(autofix.decide({**a, "plan": ""}), "the assessment gave no plan for the fix")
 
     def test_scope(self):
         self.assertEqual(autofix.parse_numstat("3\t1\ta.py\n-\t-\tlogo.png\n"),

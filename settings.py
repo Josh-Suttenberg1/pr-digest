@@ -106,8 +106,6 @@ DEFAULTS: dict = {
         "dry_run": True,
         # comment_kind kinds that qualify.
         "categories": ["nit", "suggestion"],
-        # The assessment's confidence a fix needs before anything is edited.
-        "min_confidence": 0.9,
         # The most effort (1 mechanical … 5 needs your call) a fix may be rated and
         # still go ahead unattended.
         "max_effort": 1,

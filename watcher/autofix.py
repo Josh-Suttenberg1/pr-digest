@@ -35,8 +35,8 @@ Every step's outcome is appended to the job's `steps`, so a stop says where it w
                  (`sbt_tasks`), `[autofix.validate]` overrides both, and a repo of any
                  other type escalates.
   assess         headless claude with Read, Grep and Glob only returns strict JSON;
-                 `mechanical` and `agrees` must be literally true, `confidence` at
-                 least `min_confidence`, and `effort` at most `max_effort`
+                 `mechanical` and `agrees` must be literally true and `effort` at
+                 most `max_effort`; `confidence` is recorded but decides nothing
                  (`parse_assessment`, `decide`). It also names a `category` (bug,
                  design, convention, readability, test_gap, question, nit) and any files
                  the fix deletes (`delete`); effort and category are kept on the job.
@@ -470,8 +470,12 @@ def parse_assessment(text: str) -> dict:
             "reason": str(data.get("reason") or "").strip()}
 
 
-def decide(a: dict, min_confidence: float, max_effort: int = 1) -> str | None:
-    """Why the assessment stops the fix, or None when it can go ahead. Pure."""
+def decide(a: dict, max_effort: int = 1) -> str | None:
+    """Why the assessment stops the fix, or None when it can go ahead. Pure.
+
+    The assessment's `confidence` is recorded on the job but decides nothing: it is a
+    number the model reports about itself, with no stated basis, while `agrees`,
+    `mechanical` and `effort` are defined answers that come with a reason."""
     why = f": {a['reason']}" if a.get("reason") else ""
     if not a["agrees"]:
         return f"Claude disagrees with the comment{why}"
@@ -482,9 +486,6 @@ def decide(a: dict, min_confidence: float, max_effort: int = 1) -> str | None:
     if a["effort"] > max_effort:
         return (f"Claude rates it effort {a['effort']} of 5, above the {max_effort} "
                 f"auto-fix takes{why}")
-    if a["confidence"] < min_confidence:
-        return (f"Claude is only {a['confidence']:.0%} sure, below the "
-                f"{min_confidence:.0%} needed{why}")
     if not a["plan"]:
         return "the assessment gave no plan for the fix"
     return None
@@ -968,7 +969,7 @@ class Fix:
         a = self._assess(thread)
         job["assessment"] = a
         job["effort"], job["category"] = a.get("effort"), a.get("category") or ""
-        stop = decide(a, float(af["min_confidence"]), int(af.get("max_effort", 1)))
+        stop = decide(a, int(af.get("max_effort", 1)))
         if stop:
             self.escalate("assess", stop)
         self.step("assess", True, f"{a['confidence']:.0%} sure, effort {a['effort']}, "

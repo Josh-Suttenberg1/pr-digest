@@ -12,8 +12,8 @@ tracks and sorts it into these groups:
                        (followup.reapproval_blockers) all hold.
   Would auto-implement a comment waiting on you on your own PR that the auto-fix
                        assessment (watcher/autofix.py ASSESS_PROMPT, `decide`) would fix:
-                       Claude agrees, the change is mechanical, and it's at least
-                       `[autofix] min_confidence` sure.
+                       Claude agrees, the change is mechanical, and its effort is at
+                       most `[autofix] max_effort`.
   Would clear          a reviewer's acknowledgement-only reply on your own PR ("thanks",
                        "sounds good"): nothing to answer.
   Would stay quiet     someone else's PR whose author answered your top-level comments
@@ -406,8 +406,7 @@ def route_comment(ask: dict, assessment: dict | None, af: dict) -> tuple[str, st
         return "josh", "not assessed"
     if assessment.get("error"):
         return "josh", f"couldn't assess: {assessment['error']}"
-    stop = autofix.decide(assessment, float(af.get("min_confidence") or 0.9),
-                          int(af.get("max_effort", 1)))
+    stop = autofix.decide(assessment, int(af.get("max_effort", 1)))
     if stop:
         return "josh", stop
     return "autofix", assessment.get("plan") or ""

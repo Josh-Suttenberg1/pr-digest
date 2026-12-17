@@ -319,8 +319,8 @@ unlabeled comment that proposes a concrete code change (a suggestion block, or c
 names with a word like "use", "rename" or "drop"); blocking comments never qualify.
 Claude rates each one's category (bug, design, convention, readability, test gap,
 question, nit) and effort from 1 (mechanical) to 5 (needs your call), and only effort up
-to `max_effort` (default 1), with Claude agreeing and at least `min_confidence` sure,
-goes on to the change. It can delete a file when the comment asks. The comment's menu
+to `max_effort` (default 1), with Claude agreeing, goes on to the change. Claude's
+self-rated confidence is kept on the job but decides nothing. It can delete a file when the comment asks. The comment's menu
 line leads with that rating ("Convention · effort 1 · …"). If the PR's own Playwright
 specs already fail without the fix, the stop says so instead of blaming the fix
 (`watcher/autofix.py`).
