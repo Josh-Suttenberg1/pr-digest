@@ -18,9 +18,10 @@ and interactive "review <ticket key>" sessions all call it. Steps:
    in state/reviews/ for the menu bar.
 
 The draft is what Josh reads, in Herdr's viewer pane or the browser, so it holds only
-the human-readable part of the report (`split_notes`): the reviewer's Evidence and the
-verifier's Verification sections, and the SEVERITY line, go to Claude's copy instead,
-notes/<KEY>-<repo>.md beside it, which keeps the whole report.
+the human-readable part of the report (`split_notes`): the reviewer's Context (gates, what
+it read, the acceptance-criteria trace) and Evidence blocks, the verifier's Verification
+table, and the SEVERITY line go to Claude's copy instead, notes/<KEY>-<repo>.md beside it,
+which keeps the whole report.
 
 The model and effort come from each agent's frontmatter, in
 <workspace>/.claude/agents/ or ~/.claude/agents/. stdout is one JSON summary line; failures exit non-zero
@@ -136,16 +137,18 @@ def verifier_stats(reviewer_text: str, final_text: str, envelope: dict | None) -
     }
 
 
-# The report's sections written for Claude, not Josh: the reviewer's evidence appendix and
-# the verifier's table (and an update review's "Verification of the new issues").
+# The report's sections written for Claude, not Josh: the reviewer's Context (gates, sources,
+# acceptance-criteria trace) and evidence appendix, and the verifier's table (and an update
+# review's "Verification of the new issues").
 NOTES_BLOCK_RE = re.compile(
-    r"^<details><summary>(?:Evidence|Verification)\b.*?</details>[ \t]*(?:\n|\Z)", re.S | re.M)
+    r"^<details><summary>(?:Context|Evidence|Verification)\b.*?</details>[ \t]*(?:\n|\Z)",
+    re.S | re.M)
 
 
 def split_notes(text: str) -> str:
-    """The human-readable part of a report: `text` without its Evidence and Verification
-    sections and its SEVERITY line, and with any other `<details>` section opened under a
-    `###` heading. Claude's copy (notes_path) keeps the whole text."""
+    """The human-readable part of a report: `text` without its Context, Evidence and
+    Verification sections and its SEVERITY line, and with any other `<details>` section opened
+    under a `###` heading. Claude's copy (notes_path) keeps the whole text."""
     human = NOTES_BLOCK_RE.sub("", text)
     # Any other folded section opens up under its own heading: Herdr's viewer has no folds.
     human = re.sub(r"^<details><summary>(.*?)</summary>[ \t]*", r"### \1\n\n", human, flags=re.M)

@@ -183,6 +183,8 @@ class SplitNotesTests(unittest.TestCase):
     REPORT = ("Reviewer: x\n\n## ABC-1 () · avetta/api#7 · @dev · head 1234567\n"
               "### Issues\n1. 🟡 `a/B.scala:3` — **Docs** · wrong. *Fix:* say so.\n\n"
               "<details><summary>Acceptance criteria</summary>\n\n| c | met |\n</details>\n"
+              "<details><summary>Context</summary>\nGates: notificationservice#953 deploys first.\n"
+              "Read: ABC-2 (sibling, Done).\n</details>\n\n"
               "<details><summary>Evidence</summary>\n\n- 1: `git show`\n</details>\n\n"
               "<details><summary>Verification</summary>\n| 1 | x | CONFIRMED | y |\n</details>\n\n"
               "SEVERITY: substantive\n")
@@ -195,6 +197,12 @@ class SplitNotesTests(unittest.TestCase):
         self.assertNotIn("SEVERITY", human)
         self.assertIn("### Acceptance criteria\n\n| c | met |", human)   # opened, not dropped
         self.assertIn("**Docs** · wrong", human)
+
+    def test_context_goes_to_the_notes_not_the_draft(self):
+        human = review_pr.split_notes(self.REPORT)
+        self.assertNotIn("Context", human)
+        self.assertNotIn("notificationservice#953", human)
+        self.assertNotIn("ABC-2", human)
 
     def test_the_parsers_still_read_the_draft(self):
         human = review_pr.split_notes(self.REPORT)

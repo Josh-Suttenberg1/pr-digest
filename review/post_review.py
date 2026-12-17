@@ -134,11 +134,15 @@ Rules:
   is a question for product or the author: say what needs deciding and the options.
 - Never ask the author to confirm something; state the finding.
 - Never a bare acceptance-criteria label: write "AC-02 (what it says)".
-- Don't relay other reviewers' points, approval counts or merge order.
+- When the draft's "Decisions for you" already proposes a finding's comment text, use that
+  text, without its footer.
+- Don't relay other reviewers' points or approval counts.
 - Don't add a signature or footer.
 
 Also write "summary": one or two sentences for the review body, addressed to the author,
-saying what the review found overall (no counts of severities, no meta).
+saying what the review found overall (no counts of severities, no meta). When the draft
+proposes a review body, use it, without its footer. Keep any sentence it has on what has to
+land or deploy first: that heads-up is meant for the author.
 
 Output ONLY a JSON object, no prose, no code fences:
 {{"summary": "...", "comments": [{{"n": 1, "body": "..."}}, ...]}}
