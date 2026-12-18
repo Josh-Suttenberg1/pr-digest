@@ -146,8 +146,9 @@ Rules:
 
 Also write "summary": one or two sentences for the review body, addressed to the author,
 saying what the review found overall (no counts of severities, no meta). When the draft
-proposes a review body, use it, without its footer. Keep any sentence it has on what has to
-land or deploy first: that heads-up is meant for the author.
+proposes a review body, use it, without its footer. Leave out any sentence about merge or
+deploy order (what has to land or deploy first) or about the PR description: neither is ever
+posted. A finding about order in the draft's Issues is a real finding and stays.
 
 Output ONLY a JSON object, no prose, no code fences:
 {{"summary": "...", "comments": [{{"n": 1, "body": "..."}}, ...]}}
