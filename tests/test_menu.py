@@ -323,7 +323,9 @@ class RowTextTest(unittest.TestCase):
         self.assertEqual(plain(self.row()), "🟢 PS · First review · 1/2 · thing · Deepak · 9d")
         for repo, short in (("process-domain", "PD"), ("adminservice", "Admin"),
                             ("scoringservice", "Scoring"), ("ui", "UI"),
-                            ("workerbridgeservice", "WB"), ("authservice", "authservice")):
+                            ("workerbridgeservice", "WB"), ("authservice", "Auth"),
+                            ("graphqlservice", "GQL"), ("communicationservice", "CS"),
+                            ("translationservice", "TS"), ("util3", "util3")):
             self.assertTrue(plain(self.row(repo)).startswith(f"🟢 {short} · First review · "))
         # several leading keys all go: the title starts at its words
         self.assertIn("· Read users ·", plain(self.row(title="[WS-1, WS-2] Read users")))

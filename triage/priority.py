@@ -170,10 +170,18 @@ def few_names(logins, nick: dict[str, str], word: str = "reviewer") -> str:
     return names(logins, nick) if len(logins) <= 3 else _plural(len(logins), word)
 
 
-# Short repo names a menu row shows after its ticket key ("ABC-12 (PS)"). A repo
-# missing here shows under its own name.
-REPO_SHORT = {"processservice": "PS", "process-domain": "PD", "adminservice": "Admin",
-              "scoringservice": "Scoring", "ui": "UI", "workerbridgeservice": "WB"}
+# The service a menu row leads with ("🟢 PS · First review · …"): its initials, with
+# "service" as S. A name whose initials would be one letter or would collide with
+# another's keeps a word instead: Scoring (not S), Admin and Auth (both AS), Network
+# (NS is notificationservice). A repo missing here shows under its own name.
+REPO_SHORT = {"processservice": "PS", "process-domain": "PD", "ui": "UI",
+              "workerbridgeservice": "WB", "communicationservice": "CS",
+              "graphqlservice": "GQL", "notificationservice": "NS",
+              "translationservice": "TS", "feedservice": "FS", "crmservice": "CRM",
+              "generalconfigservice": "GCS", "varianceservice": "VS",
+              "input-config-domain": "ICD", "avettagateway": "GW", "qa-automation": "QA",
+              "scoringservice": "Scoring", "adminservice": "Admin", "authservice": "Auth",
+              "networkservice": "Network"}
 
 
 def repo_short(url: str) -> str:
