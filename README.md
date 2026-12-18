@@ -407,6 +407,22 @@ With `[review] auto_draft = true`, the watcher's tick also runs `review/auto_dra
   counts the drafts by state; `state/drafts/<repo>#<n>.json` holds each PR's
   scheduling state and `state/reviews/<repo>#<n>.json` what its draft reviewed.
 
+### A batch of PRs at once
+
+When someone hands you a list of PRs to review, `bin/review-batch` sorts them by what
+their drafts say: ✅ approve as is (no open finding above a nit), 💬 discuss (open
+advisories and decisions, each listed in the reviewer's words), 🛑 changes needed (an
+open blocking finding), ⏳ reviewing, 👍 you approved, ⚫ closed. Each drafted PR links
+its draft page. It starts a review (`menubar.sh --review`) only for a PR whose draft is
+missing or out of date, and calls no model itself.
+
+```bash
+bin/review-batch < pasted.txt            # every GitHub PR link (or repo#n) in the text
+bin/review-batch --no-start <url> ...    # report only
+```
+
+In a Claude session, `/review-batch` with the pasted list runs it and shows the output as is.
+
 Other people's comments on PRs you haven't engaged with never appear. Bots (GitHub
 Apps, `*[bot]` logins, and the `bots` list in `~/.config/pr-digest/config.toml`) never
 count as someone waiting on you.
@@ -540,6 +556,7 @@ The tool exits non-zero with a clear message on:
 | `swiftbar_plugin.py` | The SwiftBar menu: fetch, sort into sections, render. |
 | `review/review_pr.py`, `bin/review-pr` | Runs the reviewer and verifier agents and saves the draft. |
 | `review/auto_draft.py`, `review/interdiff.py`, `review/update_review.py`, `review/record.py` | Automatic drafts and their updates on new commits; the per-PR record of what was reviewed. |
+| `review/batch.py`, `bin/review-batch` | Sorts a pasted batch of PRs into approve / discuss / changes from their drafts. |
 | `review/view_draft.py`, `url-handler/` | Draft pages in the browser + the `prdigest://` handler for Discuss with Claude. |
 | `status_report.py` | Writes `output/status/` on each menu refresh: one plain-text file per PR saying where the menu put it and why, plus `index.md`, for Claude sessions to read. |
 | `triage/` | Whose move is it: reviews you owe (`reviews.py`), your PRs waiting on you (`mine.py`). |

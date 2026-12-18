@@ -1,0 +1,10 @@
+#!/bin/bash
+# Sort a pasted batch of PRs by what their review drafts say to do. See review/batch.py.
+# Self-locating, and resolves a symlink so it can be linked onto PATH.
+SELF="$0"
+if [ -L "$SELF" ]; then
+  T="$(readlink "$SELF")"
+  case "$T" in /*) SELF="$T" ;; *) SELF="$(dirname "$SELF")/$T" ;; esac
+fi
+REPO="$(cd "$(dirname "$SELF")/.." && pwd)"
+exec "$REPO/.venv/bin/python" "$REPO/review/batch.py" "$@"
