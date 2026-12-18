@@ -256,7 +256,7 @@ class MenuTest(unittest.TestCase):
         with redirect_stdout(buf):
             menu.fyi_rows(items)
         lines = buf.getvalue().splitlines()
-        self.assertTrue(lines[0].startswith("⚪ Show the total (UI) · Kyler approved, no comment"))
+        self.assertTrue(lines[0].startswith("⚪ UI · Kyler approved, no comment"))
         self.assertIn(f"href={URL}", lines[0])
 
     def test_a_broken_store_never_breaks_the_menu(self):

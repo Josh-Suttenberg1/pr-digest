@@ -151,50 +151,63 @@ GITHUB_TOKEN=ghp_xxx python3 pr_digest.py
 ## Menu bar app (SwiftBar)
 
 For a glanceable view instead of a file, there's a [SwiftBar](https://swiftbar.app)
-plugin. Every PR gets **one row** with a priority dot, and the menu-bar title counts
-the PRs that need you soon, e.g. `🔴2 🟡1` (`✓` when there's nothing to do). The
-dropdown is sorted by what to do first, and each PR appears in exactly one row:
+plugin. Every PR gets **one row**, in a section that says what kind of work it is,
+with a dot that says how urgent it is. The menu-bar title counts what's waiting:
+`🔴1 🟡1 new5` is one high-priority row, one medium, and five new reviews (`✓` when
+there's nothing).
 
-- **Do now (N)**, **Do soon (N)** and **When you have time (N)**: every 🔴, 🟡 and 🟢
-  row, each list in full under its header. 🟢 is a review you owe that others are already
-  on, or that only just arrived. When none of the three has a row, the menu says
-  "Nothing needs you right now".
-- **Your PRs: waiting or ready (N)**: every open PR of yours not already listed above
-  (waiting on reviewers, Ready), always in view.
-- Then FYIs (⚪) and Done for you (✅), and collapsed submenus: **Others' PRs, not on
-  you yet (N)** (waiting on their author, dismissed, Claude still drafting your
-  review), your GitHub drafts, **Already 2+ approvals (N)** and **Nothing needed (N)**.
+The sections, in the order to work through them (empty ones are left out):
 
-Inside a priority, your PRs come first, then responses to your reviews, then reviews
-you owe in ranked order. A row with a dot reads as what to do, to what, and the
-facts:
+1. **Replies to you (N):** others' PRs where someone is waiting on you: a reply to your
+   comment or a fix under it, an answer to your change request, a re-request, a
+   mention, or Claude finding your comments addressed (Approve / Re-approve).
+2. **Your PRs (N):** every open PR of yours, the ones that need you first, then those
+   waiting on reviewers, then Ready ones, then GitHub drafts.
+3. **New reviews (N):** reviews you owe that landed on you on the last 2 work days
+   (Monday to Friday; `NEW_WORK_DAYS`), newest first.
+4. **Older reviews (N):** the rest of the reviews you owe, oldest first.
 
-    <dot> <action>: <PR title> (<repo>) · <who> · <approvals> · <age>
+New and Older reviews put your pod mates' PRs (`[triage] pod`) under a **Pod mates**
+subsection first, then **Everyone else**; with no pod mate PR there are no subsections.
+Below those come FYIs (⚪), Done for you (✅), and collapsed submenus: **Waiting on
+their authors (N)**, **Already 2+ approvals (N)** and **Nothing needed (N)**.
 
-e.g. `🟡 Review: Return copy details on the v2 form instance read (PS) · kishor8652 ·
-0/2 approved · 2d`. The actions: **Review**, **Re-review**, **Approve**,
+The dot is the priority, the same in every section:
+
+- 🔴 high: anything in Replies to you, a pod mate's PR, a change request or a question
+  (any comment that isn't a nit or a suggestion) on your PR, an auto-fix that gave up.
+- 🟡 medium: only nits and suggestions waiting on your PR, a review of yours that has
+  waited long enough to nudge, an older review nobody else is on.
+- 🟢 on you, not urgent: every other review you owe.
+- no dot: waiting on someone else, Ready, dismissed, or Claude still drafting.
+
+Every row reads the same way:
+
+    <dot> <service> · <action> · <approvals> · <PR title> · <who> · <age>
+
+e.g. `🟢 PD · First review · 1/2 · assignedToCaller filter on grouped instance-step
+search · Deepak · 9d`. The approval count is colored: red with none, amber with some,
+green with enough. The actions: **First review**, **Re-review**, **Approve**,
 **Re-approve**, **Answer question**, **Check the fix**, **Check response**, **Answer
-mention** on others' PRs; **Address change request**, **Answer 2 nits, 1 question**
-(the comments' kinds), with "(auto-fix stopped)" when auto-fix gave up, and **Nudge
-Mykal** on yours. The title drops its ticket key and is what truncation cuts, never
-the action or the facts. A review's facts mention its draft only when it isn't ready
-("draft failed"). A row with no action (your waiting PRs, say) ends with its
-status instead: `Return the cloned track… (PD) · Waiting on Mykal to review · 1 of 2
-approvals · 1d`. Every row's submenu starts with repo#number, who opened it and the
-full title, then why it has its color. A Jira story or a ticket with several PRs
-shows as a 📘 header row with its PRs under it.
+mention** on others' PRs; **Address change request**, **Answer 2 nits, 1 question** (by
+kind, with "(auto-fix stopped)" when auto-fix gave up), **Nudge Mykal**, **Waiting on
+Kyler**, **Ready** on yours. A review's action names its draft only when it isn't
+ready ("First review (draft failed)"). The title drops its ticket keys and is the only
+part cut to fit. A row's submenu starts with repo#number, who opened it and the full
+title, then why it has its dot. A Jira story or a ticket with several PRs shows as a
+📘 header row with its PRs under it.
 
 What each kind of row means:
 
 1. **Your PRs:**
-   - **Comments to answer** (Do now or Do soon): 🔴 for a change request you haven't re-requested, or any comment
+   - **Comments to answer**: 🔴 for a change request you haven't re-requested, or any comment
      to answer that isn't a nit or a suggestion (`Mykal requested changes: 1
      question · 1 of 2 approvals · 1d`). 🟡 when only nits and suggestions wait
      (`Woods left 3 suggestions, 5 nits · 2 of 2 approvals · today`).
-   - **Waiting on others** (Your PRs: waiting or ready): who you're waiting on and since when, for a review or a
+   - **Waiting on others**: who you're waiting on and since when, for a review or a
      re-review (`Waiting on Mykal to re-review · 1 of 2 approvals · 5d`). 🟡 once the wait passes
-     `[priority] stale_after_days`, as a cue to nudge them (`Nudge Mykal`), which moves it to Do soon.
-   - **Ready** (Your PRs: waiting or ready): the required approvals, nothing to answer and no change request
+     `[priority] stale_after_days`, as a cue to nudge them (`Nudge Mykal`).
+   - **Ready**: the required approvals, nothing to answer and no change request
      standing. In a repo whose rules require an approval of the latest push (ui), a
      PR with none on its head commit says `Ready · re-approve the latest push before
      merge`, still with no dot.
@@ -203,12 +216,12 @@ What each kind of row means:
    given before the latest push), change requests and whose move each is, who hasn't
    reviewed, every comment to answer by kind (Blocking / Suggestion / Question / Nit,
    linked to its thread), and **Go through these with Claude**. GitHub drafts with
-   nothing to answer collapse into one submenu.
+   nothing to answer come last.
 2. **Everyone else's PRs** you're involved in:
-   - **Follow-ups, mentions and reviews you owe**, by color, most severe first.
-     - A follow-up is one of your reviews someone responded to, or an @mention. 🔴 for
-       a mention, a re-request, or an answer to (or code change under) one of your
-       blocking comments; 🟡 when only non-blocking ones got responses. The watcher
+   - **Follow-ups (Replies to you), mentions and reviews you owe (New and Older reviews).**
+     - A follow-up is one of your reviews someone responded to, or an @mention. Always
+       🔴: a mention, a re-request, or an answer to (or code change under) any of your
+       comments, blocking or not. The watcher
        drafts a reply to each response and each mention, and the submenu lists them,
        then **Read Claude's follow-up** and **Open in Claude**. A response line opens
        the author's exact reply (or, when they only pushed, the fix) and ends "· fixed
@@ -248,12 +261,12 @@ What each kind of row means:
      updating a draft once you approve, so it could only be out of date, and Open in
      Claude starts from the PR itself.
 
-The menu-bar title counts 🔴 and 🟡 only; 🟢 new review requests show in the menu but
-don't count. Every row about a PR's reviews ends with its approval tally.
+The menu-bar title counts 🔴 and 🟡 rows, plus `new` for new reviews that aren't
+already counted by a 🔴 dot (a pod mate's).
 
-PRs for the same Jira ticket show as one row in either part: sub-tasks under
+PRs for the same Jira ticket in one section show as one group: sub-tasks under
 their parent (an epic never groups its children), and PRs in several repos that share
-a ticket key. The row takes its most urgent PR's dot, which decides its part, and counts its PRs
+a ticket key. The group takes its most urgent PR's dot and counts its PRs
 by state (`WS-5769 · 2 PRs: 2 needs you · Record rejections on the parent form`); its
 submenu lists each PR, with its repo, and that PR's own submenu. Parents are looked
 up with `acli` and cached for a week (`[jira]` in the config; `cli = ""` turns the
@@ -390,7 +403,7 @@ With `[review] auto_draft = true`, the watcher's tick also runs `review/auto_dra
   no limit on how many run at once. A PR that already has the required approvals gets
   none, unless its author is in `[triage] pod`.
 - **The dot and the notification wait for the draft.** While it's being written the
-  PR is an undotted row under Others' PRs, not on you yet (`Claude is drafting your review`), and its
+  PR is an undotted row under its review section (`First review (Claude is drafting it)`), and its
   submenu shows the run. Then it moves to its priority section, and
   one notification opens the draft as a page. If the draft fails, or isn't ready after
   `fallback_minutes` (45), the dot and notification come anyway with `draft failed` or

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import unittest
 import unittest.mock
 
@@ -62,8 +63,9 @@ class BuildSectionsTest(unittest.TestCase):
         one = next(e for e in s["followups"] if e["url"].endswith("/1"))
         self.assertEqual(len(one["jobs"]), 2)
         self.assertEqual(one["waiting_since"], "2026-01-01T00:00:00Z")   # the longest wait
-        self.assertEqual(s["count"], 3 + 1)      # three yellow follow-ups, one red PR of mine
-        self.assertEqual(s["title"], "🔴1 🟡3")
+        # every follow-up is red, blocking thread or not: someone is waiting on you
+        self.assertEqual(s["count"], 3 + 1)      # three follow-ups, one PR of mine
+        self.assertEqual(s["title"], "🔴4")
 
     def test_dismissed_pr_of_mine_loses_its_dot_until_new_activity(self):
         row = mine_row(5, True)
@@ -127,8 +129,9 @@ class BuildSectionsTest(unittest.TestCase):
         [e] = s["owed"]
         self.assertTrue(e["drafting"])
         self.assertTrue(e["reason"].startswith("Claude is drafting your review · "))
-        self.assertEqual(s["notes"], [e])
-        self.assertEqual(s["action_others"], [])
+        self.assertIsNone(e["color"])
+        self.assertTrue(e["action"].endswith("(Claude is drafting it)"))
+        self.assertEqual(s["older_reviews"]["rest"], [e])   # still listed with the reviews
         self.assertEqual(s["count"], 0)
 
     def test_other_prs_needs_you_mixes_follow_ups_and_reviews_by_severity(self):
@@ -143,8 +146,14 @@ class BuildSectionsTest(unittest.TestCase):
         s = menu.build_sections(self.data(reviews={"needs_you": [fresh, stale]}),
                                 [job(1, True), job(2, False)])
         self.assertEqual([(e["url"].rsplit("/", 1)[1], e["color"]) for e in s["others_needs"]],
-                         [("1", "red"), ("2", "yellow"), ("3", "yellow"), ("4", "green")])
-        self.assertEqual(s["title"], "🔴1 🟡2")
+                         [("1", "red"), ("2", "red"), ("3", "yellow"), ("4", "green")])
+        # the fresh review is new: counted as new, not by its green dot
+        self.assertEqual(s["title"], "🔴2 🟡1 new1")
+        self.assertEqual([e["url"] for e in s["replies"]],
+                         [st(1)["pr_url"], st(2)["pr_url"]])
+        self.assertEqual(s["new_reviews"]["rest"], [next(e for e in s["owed"]
+                                                         if e["url"] == fresh["pr_url"])])
+        self.assertEqual([e["url"] for e in s["older_reviews"]["rest"]], [stale["pr_url"]])
 
     def test_well_approved_prs_get_their_own_submenu_above_nothing_needed(self):
         import contextlib
@@ -180,16 +189,16 @@ class BuildSectionsTest(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), \
                 unittest.mock.patch.object(menu, "_reviews_on", return_value=False):
-            menu.action_rows(s, {})
+            menu.work_rows(s, {})
             menu.note_rows(s, {})
-        top = [x.split(" | ")[0].strip("─ ") for x in out.getvalue().splitlines()
+        top = [re.sub(r"\x1b\[[0-9;]*m", "", x.split(" | ")[0])
+               for x in out.getvalue().splitlines()
                if not x.startswith("--") and "Dismiss" not in x]
-        # the review you owe is green: folded into When you have time
-        # the green review you owe is listed in full under its header, not folded away
-        self.assertEqual(top[0], "**When you have time (1)**")
-        self.assertTrue(top[1].startswith("🟢 Review: thing (api) · dev"))
-        self.assertEqual(top[2], "**Others' PRs, not on you yet (1)**")
-        self.assertTrue(any(x.startswith("--" + menu.NO_DOT) and "(api) · Waiting on dev" in x
+        # the review you owe has no arrival time, so it isn't new: Older reviews
+        self.assertEqual(top[0], "**Older reviews (1)**")
+        self.assertEqual(top[1], "🟢 api · First review · 0/2 · thing · dev")
+        self.assertEqual(top[2], "**Waiting on their authors (1)**")
+        self.assertTrue(any(x.startswith("--" + menu.NO_DOT + "api · Waiting on dev")
                             for x in out.getvalue().splitlines()))
         self.assertEqual(top[-1], "**Already 2+ approvals (1)**")
         nested = [x for x in out.getvalue().splitlines() if x.startswith("--⚪ ") and "pull/3" in x]
@@ -263,18 +272,18 @@ class BuildSectionsTest(unittest.TestCase):
                                           approvals=["a", "b"])],
                      "done": [st(6, bucket="done", reason="you approved")]})
         s = menu.build_sections(data, [job(1, True), job(2, False)])
-        action = s["action_mine"] + s["action_others"]
-        self.assertTrue(action and all(P.dot(e["color"]) and e["color"] in P.COLORS
-                                       for e in action))
-        self.assertTrue(s["notes"] and not any(e["color"] in P.COLORS for e in s["notes"]))
-        self.assertFalse(any(e["color"] in P.COLORS for e in s["nothing"]))
-        shown = action + s["notes"] + s["nothing"] + s["mine_drafts"]
+        work = (s["replies"] + s["yours"] + s["new_reviews"]["pod"] + s["new_reviews"]["rest"]
+                + s["older_reviews"]["pod"] + s["older_reviews"]["rest"])
+        self.assertTrue(any(e["color"] in P.COLORS for e in work))
+        rest = s["waiting_others"] + s["approved"] + s["nothing"]
+        self.assertFalse(any(e["color"] in P.COLORS for e in rest))   # dots only on work
+        shown = work + rest
         urls = [e["url"] for e in shown]
         self.assertEqual(len(urls), len(set(urls)))            # each PR in one place
         self.assertEqual(sorted(urls), sorted(e["url"] for e in s["mine"] + s["mine_drafts"]
                                               + s["others_needs"] + s["others_waiting"]
-                                              + s["nothing"]))
-        self.assertEqual(s["count"], sum(1 for e in action if e["color"] in P.COUNTED))
+                                              + s["approved"] + s["nothing"]))
+        self.assertEqual(s["count"], sum(1 for e in work if e["color"] in P.COUNTED))
 
     def test_my_waiting_pr_is_not_repeated_in_everything_else(self):
         data = self.data(mine=[mine_row(9, True)], legacy=[legacy(9, author=ME, repo="web")])
@@ -298,41 +307,58 @@ def gql_pr(threads=(), reviews=(), comments=(), decision=None):
             "comments": {"nodes": list(comments)}}
 
 
+def plain(text: str) -> str:
+    """A row without its ANSI color codes."""
+    return re.sub(r"\x1b\[[0-9;]*m", "", text)
+
+
 class RowTextTest(unittest.TestCase):
-    def test_the_row_reads_action_then_title_then_its_repo_shortly(self):
-        def head(repo, title="ABC-5: thing"):
-            return menu.row_text({"url": f"https://github.com/avetta/{repo}/pull/5",
-                                  "title": title, "color": "red", "reason": "x",
-                                  "action": "Review", "detail": "Woods · 0/2 approved · 2d"})
-        self.assertEqual(head("processservice"), "🔴 Review: thing (PS) · Woods · 0/2 approved · 2d")
-        self.assertTrue(head("process-domain").startswith("🔴 Review: thing (PD) · "))
-        self.assertTrue(head("adminservice").startswith("🔴 Review: thing (Admin) · "))
-        self.assertTrue(head("scoringservice").startswith("🔴 Review: thing (Scoring) · "))
-        self.assertTrue(head("ui").startswith("🔴 Review: thing (UI) · "))
-        self.assertTrue(head("workerbridgeservice").startswith("🔴 Review: thing (WB) · "))
-        self.assertTrue(head("authservice").startswith("🔴 Review: thing (authservice) · "))
+    def row(self, repo="processservice", title="ABC-5: thing", **kw):
+        return menu.row_text({"url": f"https://github.com/avetta/{repo}/pull/5", "title": title,
+                              "color": "green", "reason": "x", "action": "First review",
+                              "who": "Deepak", "approvals_n": 1, "required": 2, "age": "9d",
+                              **kw})
+
+    def test_the_row_reads_service_action_approvals_title_who_age(self):
+        self.assertEqual(plain(self.row()), "🟢 PS · First review · 1/2 · thing · Deepak · 9d")
+        for repo, short in (("process-domain", "PD"), ("adminservice", "Admin"),
+                            ("scoringservice", "Scoring"), ("ui", "UI"),
+                            ("workerbridgeservice", "WB"), ("authservice", "authservice")):
+            self.assertTrue(plain(self.row(repo)).startswith(f"🟢 {short} · First review · "))
         # several leading keys all go: the title starts at its words
-        self.assertTrue(head("ui", "[WS-1, WS-2] Read users").startswith("🔴 Review: Read users (UI)"))
-        self.assertTrue(head("ui", "[ WS-1, WS-2 ] Read users").startswith("🔴 Review: Read users (UI)"))
+        self.assertIn("· Read users ·", plain(self.row(title="[WS-1, WS-2] Read users")))
+        self.assertIn("· Read users ·", plain(self.row(title="[ WS-1, WS-2 ] Read users")))
         # a title that is only a key falls back to the key
-        self.assertTrue(head("ui", "ABC-5").startswith("🔴 Review: ABC-5 (UI)"))
+        self.assertIn("· ABC-5 ·", plain(self.row(title="ABC-5")))
 
-    def test_a_long_title_is_cut_never_the_action_or_the_detail(self):
-        e = {"url": "https://github.com/acme/api/pull/5", "title": "ABC-5: " + "word " * 40,
-             "color": "yellow", "action": "Answer 2 nits", "detail": "Woods · 1/2 approved · 3d"}
-        text = menu.row_text(e)
-        self.assertTrue(text.startswith("🟡 Answer 2 nits: word word"))
-        self.assertTrue(text.endswith("… (api) · Woods · 1/2 approved · 3d"))
+    def test_the_approval_count_is_colored_by_how_close_it_is(self):
+        self.assertIn("\x1b[31m0/2\x1b[0m", self.row(approvals_n=0))
+        self.assertIn("\x1b[33m1/2\x1b[0m", self.row(approvals_n=1))
+        self.assertIn("\x1b[32m2/2\x1b[0m", self.row(approvals_n=2))
+        self.assertIn("\x1b[32m4 approved\x1b[0m", self.row(approvals_n=4))
+        self.assertNotIn("/2", plain(self.row(approvals_n=None)))
 
-    def test_a_row_without_a_dot_keeps_a_dots_width_so_keys_line_up(self):
+    def test_a_colored_row_switches_swiftbar_to_ansi(self):
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            menu.emit(self.row(), href="x")
+        self.assertIn("ansi=true", out.getvalue())
+
+    def test_a_long_title_is_cut_never_the_other_parts(self):
+        text = plain(self.row(title="ABC-5: " + "word " * 40))
+        self.assertTrue(text.startswith("🟢 PS · First review · 1/2 · word word"))
+        self.assertTrue(text.endswith("… · Deepak · 9d"))
+
+    def test_a_dismissed_row_says_so(self):
+        self.assertIn("First review (dismissed)", plain(self.row(color=None, dismissed=True)))
+
+    def test_a_row_without_an_action_shows_its_reason_and_keeps_a_dots_width(self):
         url = "https://github.com/acme/api/pull/5"
-        plain = menu.row_text({"url": url, "title": "ABC-5: thing", "color": None,
-                               "reason": "Ready · 2 of 2 approvals"})
-        dotted = menu.row_text({"url": url, "title": "ABC-5: thing", "color": "red",
-                                "reason": "Ready · 2 of 2 approvals"})
-        self.assertEqual(plain, menu.NO_DOT + "thing (api) · Ready · 2 of 2 approvals")
-        # a dotted row without an action verb still reads title first
-        self.assertTrue(dotted.startswith("🔴 thing (api) · Ready"))
+        plain_row = menu.row_text({"url": url, "title": "ABC-5: thing", "color": None,
+                                   "reason": "Ready · 2 of 2 approvals"})
+        self.assertEqual(plain_row, menu.NO_DOT + "api · Ready · 2 of 2 approvals · thing")
         self.assertTrue(menu.NO_DOT[0].strip())     # leads with a non-whitespace blank
 
 
@@ -453,7 +479,7 @@ class StatusReportTest(unittest.TestCase):
             self.assertIn("re-requested them at", web)
             self.assertIn("waiting on their re-review", web)
             self.assertIn("**Menu section:** Reviews you owe", (d / "api#1.md").read_text())
-            self.assertIn("**Priority:** 🟢 green (new)", (d / "api#1.md").read_text())
+            self.assertIn("**Priority:** 🟢 green (on you, not urgent)", (d / "api#1.md").read_text())
             self.assertIn("[api#2](api#2.md)", (d / "index.md").read_text())
 
 

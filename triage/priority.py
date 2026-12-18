@@ -43,7 +43,8 @@ Every PR lands in exactly one section, with at most one color:
              your latest decision), the author answered it outside any thread: real
              commits since your last review or comment, a top-level comment, or a
              review with a body (the watcher's change_request jobs).
-    yellow   the only responses are on non-blocking threads.
+             Every follow-up is red, whether or not the thread was blocking: someone
+             is waiting on you.
   Each clears when you answer it: a new review of yours clears them all, and a
   change request's response also clears when you comment on the PR or the change
   request is dismissed (watcher/followup.py cleared_jobs).
@@ -54,10 +55,12 @@ Every PR lands in exactly one section, with at most one color:
   Reviews you owe (`OWED`), others' PRs you haven't reviewed, or whose review of yours
   was dismissed. A teammate's PR (`[triage] team`, `team_pr`) is one of them whether or
   not GitHub requests you, from when it was ready for review:
-    yellow   stalled: waiting on you more than `stale_after_days` (calendar hours,
-             weekends included, from reviews._waiting_since), fewer than `required`
-             approvals, and at most `max_engaged` people other than the author and bots
-             have approved or commented.
+    new      it landed on you (reviews._waiting_since) on one of the last
+             NEW_WORK_DAYS work days (`is_new`): green, and counted as `new` in the
+             menu-bar title.
+    yellow   no longer new, fewer than `required` approvals, and at most
+             `max_engaged` people other than the author and bots have approved or
+             commented: nobody else is on it.
     green    everything else. Shown, but not counted in the menu-bar title.
     red      instead, from the start, when the author is in `[triage] pod`: a pod
              member's PR is yours to review first. It stays red once others approve it;
@@ -84,7 +87,7 @@ last, until activity newer than the dismissal arrives.
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from triage import comment_kind
 
@@ -94,19 +97,19 @@ RED, YELLOW, GREEN, LOW = "red", "yellow", "green", "low"
 DONE = "done"
 # The colors a row can carry besides LOW, which never counts and never notifies.
 COLORS = (RED, YELLOW, GREEN)
-# The colors the menu-bar title counts: things to act on. A new review request (green)
-# shows in the menu but leaves the title alone.
+# The colors the menu-bar title counts: things to act on. A green review request
+# counts only while it's new, as `new` (`title`).
 COUNTED = (RED, YELLOW)
 DOTS = {RED: "🔴", YELLOW: "🟡", GREEN: "🟢", LOW: "⚪", DONE: "✅"}
-LEGEND = ("🔴 do now · 🟡 do soon · 🟢 when you have time · ⚪ no action needed · "
+LEGEND = ("🔴 high priority · 🟡 medium · 🟢 on you, not urgent · ⚪ no action needed · "
           "✅ done for you")
-# The menu's priority sections (swiftbar_plugin.py render_menu), one per action color.
-# Every action row is listed in the menu under its color's header.
-PRIORITY_NAMES = {RED: "Do now", YELLOW: "Do soon", GREEN: "When you have time"}
-# Your PRs with no action dot (waiting on reviewers, Ready), listed in view.
-MINE_WAITING_NAME = "Your PRs: waiting or ready"
-# Others' PRs with no action dot, in a collapsed submenu.
-NOT_ON_YOU_NAME = "Others' PRs, not on you yet"
+# The menu's sections (swiftbar_plugin.py work_rows, note_rows), in menu order. Each
+# is a kind of work; a row's dot is its priority.
+REPLIES_NAME = "Replies to you"
+YOURS_NAME = "Your PRs"
+NEW_NAME = "New reviews"
+OLDER_NAME = "Older reviews"
+WAITING_ON_AUTHORS_NAME = "Waiting on their authors"
 _RANK = {None: 0, LOW: 0, DONE: 0, GREEN: 1, YELLOW: 2, RED: 3}
 
 MINE, FOLLOWUP, OWED, OTHER, DONE_SECTION = "mine", "followups", "owed", "other", "done"
@@ -158,6 +161,13 @@ def _unique(items) -> list:
 
 def _plural(n: int, word: str, many: str | None = None) -> str:
     return f"{n} {word if n == 1 else (many or word + 's')}"
+
+
+def few_names(logins, nick: dict[str, str], word: str = "reviewer") -> str:
+    """`names` for up to three people, else a count: 'Graham, DaVinci and Kyler',
+    '5 reviewers'. For a menu row, where a long list would push the title out."""
+    logins = list(logins)
+    return names(logins, nick) if len(logins) <= 3 else _plural(len(logins), word)
 
 
 # Short repo names a menu row shows after its ticket key ("ABC-12 (PS)"). A repo
@@ -226,6 +236,31 @@ def ago(since, now: datetime) -> str:
     return "yesterday" if days == 1 else f"{days} days ago"
 
 
+# A review you owe is new while it arrived on one of the last NEW_WORK_DAYS work days
+# (Monday to Friday, local time), today included.
+NEW_WORK_DAYS = 2
+
+
+def new_since(now: datetime, work_days: int = NEW_WORK_DAYS) -> date:
+    """The first local date that still counts as new: the earliest of the last
+    `work_days` weekdays up to today. On a Friday with 2 work days that's Thursday; on a
+    Monday, Friday; on a weekend, Thursday."""
+    day = now.astimezone().date()
+    days: list[date] = []
+    while len(days) < work_days:
+        if day.weekday() < 5:
+            days.append(day)
+        day -= timedelta(days=1)
+    return days[-1]
+
+
+def is_new(since, now: datetime, work_days: int = NEW_WORK_DAYS) -> bool:
+    """Whether `since` (when a review landed on you) falls on or after `new_since`. A
+    weekend arrival is new until the second work day after it ends."""
+    then = _parse(since)
+    return bool(then) and then.astimezone().date() >= new_since(now, work_days)
+
+
 # --- blocking ---------------------------------------------------------------------
 
 
@@ -255,11 +290,12 @@ def job_urgent(job: dict) -> bool:
 def followup_color(blocking: list[bool], rerequested: bool,
                    mentioned: bool = False, change_request: bool = False) -> str | None:
     """The follow-up rule on its own: red for a mention, a re-request, a response to
-    your standing change request, or any response in a blocking thread; yellow for
-    responses only in non-blocking ones."""
-    if mentioned or rerequested or change_request or any(blocking):
+    your standing change request, or a response in any thread of yours, blocking or
+    not, since someone is waiting on you either way. `blocking` has one flag per
+    responded thread; None when there's nothing at all."""
+    if mentioned or rerequested or change_request or blocking:
         return RED
-    return YELLOW if blocking else None
+    return None
 
 
 # --- Your PRs ---------------------------------------------------------------------
@@ -280,8 +316,7 @@ def approved_name(required: int = 2) -> str:
     return f"Already {required}+ approvals"
 
 # The two parts the status files (status_report.py) sort a PR into. A row needs action
-# exactly when it carries an action dot (`requires_action`); the menu lists those by
-# color (PRIORITY_NAMES) and every other row under NOT_ON_YOU_NAME.
+# exactly when it carries an action dot (`requires_action`).
 ACTION_NAME, NOTES_NAME = "Requires action", "Notifications"
 # Order inside Notifications, which has no sub-headers: a needs-you row without a dot
 # (dismissed, or Claude still drafting the replies), then waits, then ready PRs; FYIs
@@ -372,11 +407,6 @@ def tally(n: int, required: int) -> str:
     return f"{n} of {required} approvals" if n <= required else f"{n} approvals"
 
 
-def short_tally(n: int, required: int) -> str:
-    """'1/2 approved' for a menu row's detail; past the requirement, '3 approved'."""
-    return f"{n}/{required} approved" if n <= required else f"{n} approved"
-
-
 def _with_age(text: str, since, now: datetime) -> str:
     a = age(since, now)
     return f"{text} · {a}" if a else text
@@ -445,7 +475,7 @@ def mine(row: dict, nick: dict[str, str], required: int = 2,
     if row.get("waiting"):
         p = _mine_needs_you(row, nick, required, escalated, fixing)
     elif fixing:
-        p = {"group": NEEDS, "color": None,
+        p = {"group": NEEDS, "color": None, "action": _fixing_phrase(fixing, nick),
              "reason": f"{_fixing_phrase(fixing, nick)} · "
                        f"{tally(len(row.get('approvals') or []), required)}",
              "why": "Why no dot: Claude is fixing the comments waiting on you; the row turns "
@@ -457,9 +487,8 @@ def mine(row: dict, nick: dict[str, str], required: int = 2,
     # requested" have nothing to age (`aged` False).
     aged = p.pop("aged", True)
     reason = _with_age(p["reason"], p["waiting_since"], now) if aged else p["reason"]
-    if p.get("detail"):
-        p["detail"] = (_with_age(p["detail"], p["waiting_since"], now) if aged
-                       else p["detail"])
+    p = {"who": "", **p, "approvals_n": len(row.get("approvals") or []),
+         "required": required, "age": age(p["waiting_since"], now) if aged else ""}
     activity = p["activity_at"]
     dismissed = bool(p["color"] and dismissed_at and activity and activity <= dismissed_at)
     if dismissed:
@@ -520,11 +549,8 @@ def _mine_needs_you(row: dict, nick: dict[str, str], required: int,
         action = "Check your PR"
     if escalated:
         action += " (auto-fix stopped)"
-    people = _unique(cr + authors)
-    detail = " · ".join(([names(people, nick)] if people else [])
-                        + [short_tally(len(row.get("approvals") or []), required)])
     return {"group": NEEDS, "color": RED if red else YELLOW,
-            "action": action, "detail": detail,
+            "action": action, "who": few_names(_unique(cr + authors), nick, "people"),
             "reason": " · ".join(parts),
             "why": f"Why it's {'red' if red else 'yellow'}: " + "; ".join(why),
             "waiting_since": min(stamps, default=""),
@@ -547,7 +573,7 @@ def _mine_not_on_you(row: dict, nick: dict[str, str], required: int, now: dateti
     count = tally(len(approvals), required)
     reapprove_why = "GitHub needs an approval of the latest push here, and none is on it yet"
 
-    def waiting(reason: str, who_: list[str], since: str, why: str) -> dict:
+    def waiting(reason: str, who_: list[str], since: str, why: str, again: bool = False) -> dict:
         stale = (bool(since) and not row.get("isDraft")
                  and days_waiting(since, now) > stale_after_days)
         if stale:
@@ -555,10 +581,11 @@ def _mine_not_on_you(row: dict, nick: dict[str, str], required: int, now: dateti
                    f", time to nudge {names(who_, nick)}" + (f"; {why}" if why else ""))
         elif why:
             why = "Why: " + why
+        whom = few_names(who_, nick)
+        action = (f"Nudge {whom}" if stale
+                  else f"Waiting on {whom}" + (" to re-review" if again else ""))
         return {"group": WAITING, "color": YELLOW if stale else None, "reason": reason,
-                "action": f"Nudge {names(who_, nick)}",
-                "detail": short_tally(len(approvals), required),
-                "why": why, "waiting_since": since, "activity_at": since}
+                "action": action, "why": why, "waiting_since": since, "activity_at": since}
 
     reapprovers = [a for a in approvals if a["author"] in requested]
     if answered or reapprovers:
@@ -572,25 +599,26 @@ def _mine_not_on_you(row: dict, nick: dict[str, str], required: int, now: dateti
         if reapprove:
             why.append(reapprove_why)
         return waiting(f"Waiting on {names(people, nick)} to re-review · {count}", people,
-                       min((x for x in stamps if x), default=""), "; ".join(why))
+                       min((x for x in stamps if x), default=""), "; ".join(why), again=True)
 
     if len(approvals) >= required:
         if reapprove:
-            return {"group": READY, "color": None,
+            return {"group": READY, "color": None, "action": "Ready, needs an approval of the latest push",
                     "reason": f"Ready · re-approve the latest push before merge · {count}",
                     "why": f"Why: {reapprove_why}", "waiting_since": "", "activity_at": "",
                     "aged": False}
-        return {"group": READY, "color": None, "reason": f"Ready · {count}",
+        return {"group": READY, "color": None, "action": "Ready", "reason": f"Ready · {count}",
                 "why": "", "waiting_since": "", "activity_at": "", "aged": False}
 
     if row.get("isDraft"):
-        return {"group": WAITING, "color": None, "reason": "GitHub draft, nothing to answer",
+        return {"group": WAITING, "color": None, "action": "GitHub draft",
+                "reason": "GitHub draft, nothing to answer",
                 "why": "", "waiting_since": "", "activity_at": "", "aged": False}
 
     decided = {a["author"] for a in approvals}
     pending = [r for r in requested if r not in decided]
     if not pending:
-        return {"group": WAITING, "color": None,
+        return {"group": WAITING, "color": None, "action": "No reviewer requested",
                 "reason": f"No reviewer requested · {count}", "why": "",
                 "waiting_since": "", "activity_at": "", "aged": False}
     since = min((since_of.get(r) or "" for r in pending if since_of.get(r)), default="")
@@ -749,11 +777,7 @@ def followup(jobs: list[dict], nick: dict[str, str], *, author: str = "",
         action = "Check response"
     else:
         action = "Answer mention"
-    actors = _unique([j.get("actor") or author for j in every] or [author])
-    detail = " · ".join([x for x in [names([a for a in actors if a], nick)] if x]
-                        + ([short_tally(approvals, required)] if approvals is not None else []))
-    if now is not None:
-        detail = _with_age(detail, min(stamps, default=""), now)
+    actors = [a for a in _unique([j.get("actor") or author for j in every] or [author]) if a]
     dismissed = bool(dismissed_at and activity and activity <= dismissed_at)
     label = {RED: "red", YELLOW: "yellow"}.get(color, "")
     return {"section": FOLLOWUP, "color": None if dismissed else color, "reason":
@@ -762,7 +786,9 @@ def followup(jobs: list[dict], nick: dict[str, str], *, author: str = "",
                     if dismissed else f"Why it's {label}: " + "; ".join(why)),
             "waiting_since": min(stamps, default=""), "activity_at": activity,
             "dismissed": dismissed, "jobs": every, "approval": approval,
-            "action": action, "detail": detail}
+            "action": action, "who": few_names(actors, nick, "people"),
+            "approvals_n": approvals, "required": required,
+            "age": age(min(stamps, default=""), now) if now is not None else ""}
 
 
 _CR_VERBS = {"pushed": "pushed commits", "commented": "commented",
@@ -792,8 +818,7 @@ def _cr_response(jobs: list[dict], author: str, nick: dict[str, str]) -> tuple[s
 
 
 def owed(st: dict, nick: dict[str, str], now: datetime, *, required: int = 2,
-         stale_after_days: float = 2, max_engaged: int = 1,
-         dismissed_at: str | None = None, pod: bool = False,
+         max_engaged: int = 1, dismissed_at: str | None = None, pod: bool = False,
          draft: str | None = None) -> dict:
     """A PR waiting on your first review (or a fresh one after yours was dismissed).
     `pod` (the author is in `[triage] pod`) makes it red from the start: a pod member's
@@ -813,7 +838,9 @@ def owed(st: dict, nick: dict[str, str], now: datetime, *, required: int = 2,
     approvers = sorted(st.get("approvals") or [])
     n = len(approvers)
     waited = days_waiting(since, now)
-    stale = waited > stale_after_days and n < required and len(engaged) <= max_engaged
+    new = is_new(since, now)
+    # With no arrival time, a review is neither new nor stale: there's nothing to age.
+    stale = bool(since) and not new and n < required and len(engaged) <= max_engaged
     color = RED if pod else YELLOW if stale else GREEN
     approvals = "no approvals" if not n else _plural(n, "approval")
     dismissed_review = (st.get("mine") or [None])[0] == "DISMISSED"
@@ -830,12 +857,13 @@ def owed(st: dict, nick: dict[str, str], now: datetime, *, required: int = 2,
     elif color == GREEN and len(engaged) > max_engaged:
         extras.append(f"{names(engaged, nick)} are on it")
     reason = _with_age(" · ".join([event, *extras, tally(n, required)]), aged_from, now)
-    # The row's detail leaves out "draft ready", the usual case; any other draft state
-    # ("draft failed", "draft outdated", "no draft") is worth seeing.
-    odd_draft = [draft] if draft and draft != "draft ready" else []
-    detail = _with_age(" · ".join([who(author, nick), short_tally(n, required), *odd_draft]),
-                       aged_from, now)
-    action = "Re-review" if dismissed_review else "Review"
+    # The row names the draft only when it isn't ready ("draft failed", "draft
+    # outdated", "no draft"); "draft ready" is the usual case.
+    action = "Re-review" if dismissed_review else "First review"
+    if draft and draft != "draft ready":
+        action += f" ({draft})"
+    fields = {"action": action, "who": who(author, nick), "approvals_n": n,
+              "required": required, "age": age(aged_from, now), "new": new, "pod": pod}
 
     if not engaged:
         people = "no one else has reviewed or commented"
@@ -860,10 +888,9 @@ def owed(st: dict, nick: dict[str, str], now: datetime, *, required: int = 2,
     if dismissed:
         return {"section": OWED, "color": None, "reason": f"Dismissed · {reason}",
                 "why": "You dismissed this; it comes back when something new arrives",
-                "waiting_since": since, "activity_at": since, "dismissed": True}
+                "waiting_since": since, "activity_at": since, "dismissed": True, **fields}
     return {"section": OWED, "color": color, "reason": reason, "why": why,
-            "action": action, "detail": detail,
-            "waiting_since": since, "activity_at": since, "dismissed": False}
+            "waiting_since": since, "activity_at": since, "dismissed": False, **fields}
 
 
 # --- everything else ------------------------------------------------------------------
@@ -1171,12 +1198,12 @@ def classify(mine_rows: list[dict], reviews: dict[str, list[dict]], jobs: list[d
                 d = None if drafts is None else (drafts.get(url.rstrip("/")) or {})
                 e = {**base, "jobs": [], "group": NEEDS,
                      "tooltip": (d or {}).get("tooltip") or "", **owed(
-                         st, nick, now, required=required,
-                         stale_after_days=stale_after_days, max_engaged=max_engaged,
+                         st, nick, now, required=required, max_engaged=max_engaged,
                          dismissed_at=dismissed.get(url), pod=st.get("author") in pod,
                          draft=(d or {}).get("state"))}
                 if d is not None and not d.get("state"):
                     e = {**e, "color": None, "drafting": True,
+                         "action": e["action"] + " (Claude is drafting it)",
                          "reason": f"Claude is drafting your review · {e['reason']}",
                          "why": "Why no dot yet: Claude is drafting your review; the dot "
                                 "and the popup come when it's ready"}
@@ -1203,11 +1230,13 @@ def counts(entries: list[dict]) -> dict[str, int]:
     return {c: sum(1 for e in entries if e.get("color") == c) for c in COLORS}
 
 
-def title(entries: list[dict]) -> str:
-    """The menu-bar title: '🔴2 🟡1', counting only COUNTED colors and omitting those
-    with none; '✓' when nothing is red or yellow."""
+def title(entries: list[dict], new: int = 0) -> str:
+    """The menu-bar title: '🔴2 🟡1 new3', counting the COUNTED colors and `new`, the
+    new reviews you owe that aren't already counted by color, and omitting any that are
+    zero; '✓' when all are."""
     n = counts(entries)
-    return " ".join(f"{DOTS[c]}{n[c]}" for c in COUNTED if n[c]) or "✓"
+    parts = [f"{DOTS[c]}{n[c]}" for c in COUNTED if n[c]] + ([f"new{new}"] if new else [])
+    return " ".join(parts) or "✓"
 
 
 def other_entry(pr: dict, me: str, nick: dict[str, str] | None = None) -> dict:

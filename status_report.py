@@ -192,8 +192,8 @@ def _sections(required: int) -> tuple[str, ...]:
     the others' PRs that need nothing from you."""
     return (*SECTIONS[:3], P.approved_name(required), SECTIONS[3])
 
-PRIORITY_WORDS = {"red": "🔴 red (act now)", "yellow": "🟡 yellow (act soon)",
-                  "green": "🟢 green (new)", "low": "⚪ low (no action needed)"}
+PRIORITY_WORDS = {"red": "🔴 red (high priority)", "yellow": "🟡 yellow (medium priority)",
+                  "green": "🟢 green (on you, not urgent)", "low": "⚪ low (no action needed)"}
 
 
 def _priority(e: dict) -> str:

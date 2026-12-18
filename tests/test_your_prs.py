@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import re
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -186,8 +187,8 @@ class YourPrsSectionTest(unittest.TestCase):
             woods_thread("nit", "move the mock")])
         [e] = menu.build_sections(self.data([row]), [], nick={"plaxdan": "Woods"},
                                   now=NOW)["mine"]
-        self.assertEqual(menu.row_text(e),
-                         "🟡 Answer 1 suggestion, 2 nits: thing 9168 (UI) · Woods · 2/2 approved · 2d")
+        self.assertEqual(re.sub(r"\x1b\[[0-9;]*m", "", menu.row_text(e)),
+                         "🟡 UI · Answer 1 suggestion, 2 nits · 2/2 · thing 9168 · Woods · 2d")
         # popups still read the full reason
         self.assertEqual(e["reason"], "Woods left 1 suggestion, 2 nits · 2 of 2 approvals · 2d")
         self.assertEqual(e["why"], "Why it's yellow: 3 comments from Woods are unanswered; "
@@ -195,29 +196,24 @@ class YourPrsSectionTest(unittest.TestCase):
         waiting = mine_row(1, answered=[cr], approvals=1)
         [w] = menu.build_sections(self.data([waiting]), [], nick={"mthomas46": "Mykal"},
                                   now=NOW)["mine"]
-        self.assertEqual(menu.row_text(w), "🟡 Nudge Mykal: thing 1 (UI) · 1/2 approved · 7d")
+        self.assertEqual(re.sub(r"\x1b\[[0-9;]*m", "", menu.row_text(w)),
+                         "🟡 UI · Nudge Mykal · 1/2 · thing 1 · 7d")
 
     def test_a_dotted_pr_requires_action_and_the_rest_are_notifications(self):
         rows = [mine_row(1, approvals=2), mine_row(2),
                 mine_row(4, waiting=True, threads=[woods_thread("question", "x")])]
         s = menu.build_sections(self.data(rows), [], now=NOW)
-        self.assertEqual([e["row"]["number"] for e in s["action_mine"]], [4])
-        # waits before ready PRs, with no sub-headers
-        self.assertEqual([(e["row"]["number"], e["group"]) for e in s["notes"]],
-                         [(2, P.WAITING), (1, P.READY)])
+        # needs you first, then waits, then ready
+        self.assertEqual([(e["row"]["number"], e["group"]) for e in s["yours"]],
+                         [(4, P.NEEDS), (2, P.WAITING), (1, P.READY)])
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            menu.action_rows(s, {}, 2)
-            menu.mine_rows(s, {}, 2)
-            menu.note_rows(s, {}, 2)
-        top = [x.split(" | ")[0].strip("─ ") for x in out.getvalue().splitlines()
+            menu.work_rows(s, {}, 2)
+        top = [re.sub(r"\x1b\[[0-9;]*m", "", x.split(" | ")[0]) for x in out.getvalue().splitlines()
                if not x.startswith("--") and "Dismiss" not in x]
-        self.assertEqual(top[0], "**Do now (1)**")
-        self.assertTrue(top[1].startswith("🔴 Answer 1 question: thing 4 (UI) · "))
-        # every other PR of yours stays in view, under its own header
-        self.assertEqual(top[2], "**Your PRs: waiting or ready (2)**")
-        self.assertEqual([x.split(" · ")[0].strip(menu.NO_DOT) for x in top[3:]],
-                         ["thing 2 (UI)", "thing 1 (UI)"])
+        self.assertEqual(top[0], "**Your PRs (3)**")      # every PR of yours, in one place
+        self.assertTrue(top[1].startswith("🔴 UI · Answer 1 question · 0/2 · thing 4 · "))
+        self.assertEqual([x.split(" · ")[3] for x in top[2:]], ["thing 2", "thing 1"])
 
     def test_submenu_belongs_to_the_row_not_its_dismiss_alternate(self):
         row = mine_row(9168, waiting=True, approvals=2,
@@ -227,7 +223,8 @@ class YourPrsSectionTest(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             menu.mine_block(s["mine"][0], {"plaxdan": "Woods"}, 2)
         lines = out.getvalue().splitlines()
-        self.assertTrue(lines[0].startswith("🟡 Answer 1 suggestion: thing 9168 (UI) · Woods"))
+        self.assertTrue(re.sub(r"\x1b\[[0-9;]*m", "", lines[0]).startswith(
+            "🟡 UI · Answer 1 suggestion · 2/2 · thing 9168 · Woods"))
         dismiss = next(i for i, x in enumerate(lines) if "alternate=true" in x)
         last_child = max(i for i, x in enumerate(lines) if x.startswith("--"))
         self.assertGreater(dismiss, last_child)

@@ -388,13 +388,15 @@ def build_sections(data: dict, followup_jobs: list[dict],
     An entry is a priority.classify result (url, title, section, color, reason, why,
     waiting_since, activity_at, dismissed, row | st, jobs).
 
-    What the menu draws: `mine_view` is your PRs with PRs that share a Jira group
-    (data["groups"], triage/jira.py) folded into one group entry (`grouped`), and the
-    same for others' PRs. Those split by priority.requires_action into `action_mine`
-    and `action_others` (the priority sections, `action_rows`) and `notes`, ordered by
-    priority.NOTE_ORDER and split into `notes_mine` (listed by `mine_rows`) and
-    `notes_others` (the collapsed NOT_ON_YOU_NAME submenu). A group goes by its most
-    severe child, and its submenu keeps every child.
+    What the menu draws (`render_menu`), each list with PRs that share a Jira group
+    (data["groups"], triage/jira.py) folded into one group entry (`grouped`):
+    `replies` (follow-ups: someone answered you, re-requested you or mentioned you),
+    `yours` (every PR of yours, GitHub drafts last), `new_reviews` and
+    `older_reviews` (reviews you owe that arrived on the last priority.NEW_WORK_DAYS
+    work days, newest first, and the rest, oldest first; each split into "pod", your
+    pod mates' PRs, and "rest"), and `waiting_others` (others' PRs waiting on their
+    author). `new_count` is the new reviews the title counts as `new`: not dismissed,
+    and not already counted by their red or yellow dot.
 
     Each PR appears in exactly one section. My PRs go by group (Needs you, Waiting on
     others, Ready: priority.MINE_GROUPS), then as below. Inside a section
@@ -464,19 +466,30 @@ def build_sections(data: dict, followup_jobs: list[dict],
 
     groups = data.get("groups") or {}
     mine_view = grouped(mine_rows, groups)
-    others = grouped(others_needs + others_waiting, groups)
-    notes = [e for e in mine_view + others if not priority.requires_action(e)]
-    notes.sort(key=lambda e: priority.NOTE_ORDER.get(e.get("group"), len(priority.NOTE_ORDER)))
 
+    def by_arrival(es: list[dict], newest_first: bool) -> list[dict]:
+        """By when each landed on you, dismissed rows last."""
+        es = sorted(es, key=lambda e: e.get("waiting_since") or "", reverse=newest_first)
+        return sorted(es, key=lambda e: bool(e.get("dismissed")))
+
+    def split_pod(es: list[dict]) -> dict:
+        return {"pod": grouped([e for e in es if e.get("pod")], groups),
+                "rest": grouped([e for e in es if not e.get("pod")], groups)}
+
+    new_owed = [e for e in owed if e.get("new")]
     shown = mine_rows + followups + owed
     counts = priority.counts(shown)
+    new_count = sum(1 for e in new_owed if not e.get("dismissed")
+                    and e.get("color") not in priority.COUNTED)
     return {
+        "replies": grouped(followups, groups),
+        "yours": grouped(mine_rows + mine_drafts, groups),
+        "new_reviews": split_pod(by_arrival(new_owed, newest_first=True)),
+        "older_reviews": split_pod(by_arrival([e for e in owed if not e.get("new")],
+                                              newest_first=False)),
+        "waiting_others": grouped(others_waiting, groups),
+        "new_count": new_count,
         "mine_view": mine_view,
-        "action_mine": [e for e in mine_view if priority.requires_action(e)],
-        "action_others": [e for e in others if priority.requires_action(e)],
-        "notes": notes,
-        "notes_mine": [e for e in notes if e in mine_view],
-        "notes_others": [e for e in notes if e not in mine_view],
         "mine": mine_rows,
         "mine_drafts": mine_drafts,
         "followups": followups,
@@ -489,7 +502,7 @@ def build_sections(data: dict, followup_jobs: list[dict],
         "done": priority.done_for_you(autofix_jobs or [], followup_jobs, nick, now,
                                       acks=_ack_items(entries, settle.get("acks") or {})),
         "counts": counts,
-        "title": priority.title(shown),
+        "title": priority.title(shown, new_count),
         "count": sum(counts[c] for c in priority.COUNTED),
     }
 
@@ -534,6 +547,11 @@ def truncate(text: str, limit: int = TITLE_MAX) -> str:
 
 
 def emit(text: str = "", **params: str) -> None:
+    """One SwiftBar line: `text`, then its params. Text carrying ANSI color codes (a
+    row's approval count, `approvals_text`) gets `ansi=true`, so SwiftBar colors it
+    instead of printing the codes."""
+    if "\x1b[" in text and "ansi" not in params:
+        params = {**params, "ansi": "true"}
     parts = []
     for key, value in params.items():
         value = str(value)
@@ -657,31 +675,52 @@ def section_title(text: str) -> None:
 TITLE_ROW_MAX = 60
 
 
-def row_text(e: dict, limit: int = ROW_MAX) -> str:
-    """One menu row, read left to right as what to do, to what, and the facts:
-    '🔴 Answer 3 comments: Show the exact error (PS) · Woods · 1/2 approved · 2d'.
+# Approval counts are colored by how far the PR is from the approvals it needs: none
+# yet, some, or enough. ANSI codes; `emit` switches SwiftBar's ansi mode on for them.
+_APPROVAL_COLORS = {"none": "\x1b[31m", "some": "\x1b[33m", "enough": "\x1b[32m"}
+_ANSI_RESET = "\x1b[0m"
 
-    A row with an action color starts with its verb (`action`, triage/priority.py),
-    then the PR's title without its ticket key (`_title`) and its repo
-    (priority.repo_short), then `detail`: who, approvals, age. A row with no action
-    (waiting, ready, dismissed, Claude still drafting) has no verb and ends with its
-    `reason` instead. The title is cut to fit, never the verb or the detail. A row
-    with no dot keeps a dot's width of blank (`NO_DOT`) so the text lines up. A PR
-    under a story starts with its tree marker: '⠀⠀├ 🟡 Review: …'."""
+
+def approvals_text(n: int | None, required: int) -> str:
+    """'0/2' in red, '1/2' in amber, '2/2' in green; past the requirement, '4 approved'
+    in green. '' when unknown."""
+    if n is None:
+        return ""
+    words = f"{n}/{required}" if n <= required else f"{n} approved"
+    level = "none" if n == 0 else "enough" if n >= required else "some"
+    return f"{_APPROVAL_COLORS[level]}{words}{_ANSI_RESET}"
+
+
+def row_text(e: dict, limit: int = ROW_MAX) -> str:
+    """One menu row, read left to right as which service, what to do, how close it
+    is to merging, what it is, and who and how long:
+    '🟢 PD · First review · 1/2 · assignedToCaller filter on grouped… · Deepak · 9d'.
+
+    The parts come from the entry (triage/priority.py): the repo (priority.repo_short),
+    `action` (a verb, or a status such as 'Waiting on Kyler' or 'Ready'), the approval
+    count (`approvals_text`, colored), the title without its ticket keys (`_title`),
+    `who` and `age`; empty parts are left out. An entry without an `action` (a PR that
+    needs nothing from you, an FYI) shows its `reason` in the action's place. Only the
+    title is cut to fit. A row with no dot keeps a dot's width of blank (`NO_DOT`) so
+    the text lines up, and a PR under a story starts with its tree marker."""
     d = priority.dot(e.get("color"))
     head = f"{d} " if d else NO_DOT
     if e.get("tree"):
         head = TREE_INDENT + e["tree"] + head
-    action = e.get("action") if priority.requires_action(e) else ""
-    if action:
-        head += f"{action}: "
-    tail = sanitize((e.get("detail") if action else e.get("reason")) or "")
     repo = priority.repo_short(e["url"])
+    label = sanitize(e.get("action") or e.get("reason") or "")
+    if e.get("action") and e.get("dismissed"):
+        label += " (dismissed)"
+    count = approvals_text(e.get("approvals_n"), e.get("required") or 2) if e.get("action") else ""
+    before = [x for x in (repo, label, count) if x]
+    after = [sanitize(x) for x in (e.get("who"), e.get("age")) if x] if e.get("action") else []
     title = sanitize(_title({"title": e.get("title") or ""})) or priority.ticket(
         e.get("title") or "", e["url"])
-    room = min(TITLE_ROW_MAX, max(limit - len(head) - len(tail) - len(repo) - 6, 36))
-    text = head + truncate(title, room) + (f" ({repo})" if repo else "")
-    return f"{text} · {tail}" if tail else text
+    visible = len(head) + sum(len(x) + 3 for x in before + after)
+    if count:
+        visible -= len(count) - len(re.sub(r"\x1b\[[0-9;]*m", "", count))
+    room = min(TITLE_ROW_MAX, max(limit - visible, 30))
+    return head + " · ".join(before + [truncate(title, room)] + after)
 
 
 def opened(e: dict, nick: dict[str, str], now: datetime | None = None) -> str:
@@ -1153,12 +1192,6 @@ def _jira_url(key: str) -> str:
     return f"{base}{key}" if base else ""
 
 
-def mine_drafts_block(entries: list[dict]) -> None:
-    section_title(f"Your GitHub drafts ({len(entries)})")
-    for e in entries:
-        emit(f"--{row_text(e)}", href=e["url"])
-
-
 def when(stamp) -> str:
     """'14:12' for today, 'Nov 3' otherwise, in local time. Takes an ISO string or
     epoch seconds; '' when unknown."""
@@ -1411,47 +1444,61 @@ def _pr_count(entries: list[dict]) -> int:
     return sum(len(e["children"]) if e.get("kind") == "group" else 1 for e in entries)
 
 
-def action_rows(sections: dict, nick: dict[str, str], required: int = 2) -> None:
-    """Everything that needs you, listed in full by priority (priority.PRIORITY_NAMES):
-    Do now (red), Do soon (yellow), When you have time (green), each under its own
-    header. Inside a priority your PRs come first, then follow-ups, then reviews you
-    owe in ranked order (build_sections). A Jira group goes by its most severe PR and
-    keeps all its PRs."""
-    rows = sections["action_mine"] + sections["action_others"]
-    by = {c: [e for e in rows if e.get("color") == c] for c in priority.COLORS}
-    for c in (priority.RED, priority.YELLOW, priority.GREEN):
-        if by[c]:
-            section_title(f"{priority.PRIORITY_NAMES[c]} ({_pr_count(by[c])})")
-            for e in by[c]:
-                entry_block(e, nick, required)
-    if not any(by.values()):
-        emit("Nothing needs you right now", color="#6b6b70")
+def subsection_title(text: str) -> None:
+    """A subsection inside a section ('Pod mates (1)'): the section title's color,
+    smaller and not bold, indented under it."""
+    emit(f"{NO_DOT}{text}", color=TITLE_COLOR, size="12")
 
 
-def mine_rows(sections: dict, nick: dict[str, str], required: int = 2) -> None:
-    """Your PRs: every open PR of yours that isn't already above with an action dot,
-    listed under its own header (waits, then Ready), so the state of your own work is
-    always in view."""
-    rows = sections.get("notes_mine") or []
-    if rows:
-        section_title(f"{priority.MINE_WAITING_NAME} ({_pr_count(rows)})")
+def section(title: str, entries: list[dict], nick: dict[str, str], required: int) -> bool:
+    """One section: its title with the PR count, then every row. Nothing when empty.
+    Returns whether it drew anything."""
+    if not entries:
+        return False
+    section_title(f"{title} ({_pr_count(entries)})")
+    for e in entries:
+        entry_block(e, nick, required)
+    return True
+
+
+def review_section(title: str, split: dict, nick: dict[str, str], required: int) -> bool:
+    """New reviews or Older reviews: your pod mates' PRs under "Pod mates" first, then
+    everyone else's. With no pod mate PR, no subsections at all."""
+    pod, rest = split.get("pod") or [], split.get("rest") or []
+    if not pod and not rest:
+        return False
+    section_title(f"{title} ({_pr_count(pod) + _pr_count(rest)})")
+    for name, rows in (("Pod mates", pod), ("Everyone else", rest)):
+        if pod and rows:
+            subsection_title(f"{name} ({_pr_count(rows)})")
         for e in rows:
             entry_block(e, nick, required)
+    return True
+
+
+def work_rows(sections: dict, nick: dict[str, str], required: int = 2) -> None:
+    """The sections of work, in the order to do them: Replies to you (someone is
+    waiting on you), Your PRs, New reviews, Older reviews. The dot on each row is its
+    priority (triage/priority.py); the section is what kind of work it is."""
+    drew = [section(priority.REPLIES_NAME, sections.get("replies") or [], nick, required),
+            section(priority.YOURS_NAME, sections.get("yours") or [], nick, required),
+            review_section(priority.NEW_NAME, sections.get("new_reviews") or {}, nick, required),
+            review_section(priority.OLDER_NAME, sections.get("older_reviews") or {}, nick,
+                           required)]
+    if not any(drew):
+        emit("Nothing needs you right now", color="#6b6b70")
 
 
 def note_rows(sections: dict, nick: dict[str, str], required: int = 2) -> None:
     """What doesn't need you: FYIs (⚪) and Done for you (✅) listed, then collapsed
-    submenus: others' PRs not on you yet (waiting on their author, dismissed, Claude
-    still drafting your review), your GitHub drafts, Already N+ approvals (N) and
-    Nothing needed (N)."""
+    submenus: others' PRs waiting on their author, Already N+ approvals (N) and Nothing
+    needed (N)."""
     fyi_rows(sections.get("fyi") or [])
     done_rows(sections.get("done") or [], nick)
-    others = sections.get("notes_others") or []
-    if others:
-        section_title(f"{priority.NOT_ON_YOU_NAME} ({_pr_count(others)})")
-        nested(lambda: [entry_block(e, nick, required) for e in others])
-    if sections["mine_drafts"]:
-        mine_drafts_block(sections["mine_drafts"])
+    waiting = sections.get("waiting_others") or []
+    if waiting:
+        section_title(f"{priority.WAITING_ON_AUTHORS_NAME} ({_pr_count(waiting)})")
+        nested(lambda: [entry_block(e, nick, required) for e in waiting])
     for key, name in (("approved", priority.approved_name(required)),
                       ("nothing", priority.NOTHING_NAME)):
         if sections.get(key):
@@ -1485,11 +1532,8 @@ def render_menu(sections: dict, *, spinner: bool, error: str | None,
     if not have_data:
         emit("Sorting your PRs… (about a minute the first time)", color="#888888")
     else:
-        action_rows(sections, nick, required)
+        work_rows(sections, nick, required)
         print("---")
-        mine_rows(sections, nick, required)
-        if sections.get("notes_mine"):
-            print("---")
         note_rows(sections, nick, required)
 
     # --- footer actions ---

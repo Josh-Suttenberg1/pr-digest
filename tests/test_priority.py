@@ -83,10 +83,10 @@ class FollowupRulesTest(unittest.TestCase):
         self.assertEqual(e["color"], P.RED)
         self.assertIn("the change made for your comment looks wrong", e["why"])
 
-    def test_non_blocking_responses_are_yellow_even_after_you_approved(self):
+    def test_a_response_on_a_non_blocking_thread_is_red_too(self):
         s = st(1, mine=("APPROVED", "abc"), bucket="done", reason="you approved")
         e = classify({"done": [s]}, [job(1, "a", trigger="outdated", body="**Nit:** x")])[url(1)]
-        self.assertEqual((e["section"], e["color"]), (P.FOLLOWUP, P.YELLOW))
+        self.assertEqual((e["section"], e["color"]), (P.FOLLOWUP, P.RED))
         self.assertEqual(e["reason"], "Mykal changed the code under your comment · 0 of 2 approvals · "
                                       "today")
 
@@ -172,11 +172,30 @@ class OwedRulesTest(unittest.TestCase):
         self.assertEqual(e["reason"], "Mykal opened it · Kyler and Woods are on it · "
                                       "0 of 2 approvals · 3d")
 
-    def test_two_days_exactly_is_not_yet_stale_and_enough_approvals_never_is(self):
-        self.assertEqual(classify({"needs_you": [st(1, waiting_since="2026-11-02T18:00:00Z")]})
-                         [url(1)]["color"], P.GREEN)
+    def test_a_review_is_new_for_two_work_days_then_stale_if_nobody_is_on_it(self):
+        # NOW is Wednesday Nov 4: Tuesday's arrival is new, Monday's isn't.
+        tue = classify({"needs_you": [st(1, waiting_since="2026-11-03T16:00:00Z")]})[url(1)]
+        self.assertEqual((tue["color"], tue["new"]), (P.GREEN, True))
+        mon = classify({"needs_you": [st(1, waiting_since="2026-11-02T18:00:00Z")]})[url(1)]
+        self.assertEqual((mon["color"], mon["new"]), (P.YELLOW, False))
         s = st(1, waiting_since="2026-10-20T00:00:00Z", approvals=["a", "b"])
         self.assertEqual(classify({"needs_you": [s]})[url(1)]["color"], P.GREEN)
+
+    def test_a_review_with_no_arrival_time_is_neither_new_nor_stale(self):
+        e = classify({"needs_you": [st(1, waiting_since="")]})[url(1)]
+        self.assertEqual((e["color"], e["new"]), (P.GREEN, False))
+
+    def test_new_counts_work_days_and_skips_the_weekend(self):
+        from datetime import date
+        def at(day, hour=18):
+            return datetime(2026, 12, day, hour, tzinfo=timezone.utc)
+        self.assertEqual(P.new_since(at(18)), date(2026, 12, 17))   # Fri: Thu and Fri
+        self.assertEqual(P.new_since(at(21)), date(2026, 12, 18))   # Mon: Fri and Mon
+        self.assertEqual(P.new_since(at(19)), date(2026, 12, 17))   # Sat: Thu and Fri
+        self.assertEqual(P.new_since(at(20)), date(2026, 12, 17))   # Sun: Thu and Fri
+        # a PR that arrived Saturday is still new on Monday
+        self.assertTrue(P.is_new("2026-12-19T18:00:00Z", at(21)))
+        self.assertFalse(P.is_new("2026-12-17T18:00:00Z", at(21)))  # Thursday's isn't
 
     def test_a_dismissed_review_lands_in_reviews_you_owe(self):
         s = st(1, mine=("DISMISSED", "abc"), reason="your earlier review was dismissed", tier=0)
@@ -345,23 +364,31 @@ class MineNotOnYouTest(unittest.TestCase):
 
 
 class ActionWordsTest(unittest.TestCase):
-    """The verb each action row leads with in the menu (`action`) and its short
-    `detail`: who, approvals, age."""
+    """The parts of a menu row each entry carries: `action` (what to do, or the
+    status), `who`, `approvals_n` of `required`, and `age`."""
 
-    def test_a_review_you_owe_says_review_and_who_opened_it(self):
+    def row(self, e):
+        return (e["action"], e["who"], e["approvals_n"], e["age"])
+
+    def test_a_review_you_owe_is_a_first_review_by_its_author(self):
         e = classify({"needs_you": [st(1, waiting_since="2026-11-03T20:00:00Z")]})[url(1)]
-        self.assertEqual((e["action"], e["detail"]), ("Review", "Mykal · 0/2 approved · 1d"))
+        self.assertEqual(self.row(e), ("First review", "Mykal", 0, "1d"))
+        self.assertEqual(e["required"], 2)
 
     def test_a_dismissed_review_says_re_review(self):
         s = st(1, mine=("DISMISSED", "abc"), tier=0)
         self.assertEqual(classify({"needs_you": [s]})[url(1)]["action"], "Re-review")
 
-    def test_a_draft_that_is_not_ready_shows_in_the_detail_and_a_ready_one_does_not(self):
+    def test_a_draft_that_is_not_ready_shows_in_the_action_and_a_ready_one_does_not(self):
         s = st(1, waiting_since="2026-11-03T20:00:00Z")
-        e = P.owed(s, NICK, NOW, draft="draft ready")
-        self.assertEqual(e["detail"], "Mykal · 0/2 approved · 1d")
-        e = P.owed(s, NICK, NOW, draft="draft failed")
-        self.assertEqual(e["detail"], "Mykal · 0/2 approved · draft failed · 1d")
+        self.assertEqual(P.owed(s, NICK, NOW, draft="draft ready")["action"], "First review")
+        self.assertEqual(P.owed(s, NICK, NOW, draft="draft failed")["action"],
+                         "First review (draft failed)")
+
+    def test_a_pod_mates_review_is_marked_pod(self):
+        s = st(1, author="m0n01d", waiting_since="2026-11-04T17:00:00Z")
+        self.assertTrue(P.owed(s, NICK, NOW, pod=True)["pod"])
+        self.assertFalse(P.owed(st(1), NICK, NOW)["pod"])
 
     def test_follow_up_verbs_lead_with_the_most_pressing(self):
         rereq = st(1, commented=True, rerequested_at="2026-11-04T17:00:00Z")
@@ -372,8 +399,7 @@ class ActionWordsTest(unittest.TestCase):
         self.assertEqual(classify({"needs_you": [mine_]}, [asked])[url(1)]["action"],
                          "Answer question")
         e = classify({"needs_you": [mine_]}, [job(1, "a", blocking=True)])[url(1)]
-        self.assertEqual((e["action"], e["detail"]),
-                         ("Check response", "Mykal · 0/2 approved · today"))
+        self.assertEqual(self.row(e), ("Check response", "Mykal", 0, "today"))
         mention = job(1, "m", trigger="mention")
         self.assertEqual(classify({"needs_you": [mine_]}, [mention])[url(1)]["action"],
                          "Answer mention")
@@ -388,18 +414,23 @@ class ActionWordsTest(unittest.TestCase):
                                  "label": "Ready to re-approve"})
         self.assertEqual(f["action"], "Re-approve")
 
-    def test_your_pr_verbs(self):
+    def test_your_pr_verbs_and_statuses(self):
         p = mine_p(mine_row(1, True, threads_waiting=[ask("nit"), ask("suggestion")]))
-        self.assertEqual((p["action"], p["detail"]),
-                         ("Answer 1 suggestion, 1 nit", "Woods · 0/2 approved · 2d"))
+        self.assertEqual(self.row(p), ("Answer 1 suggestion, 1 nit", "Woods", 0, "2d"))
         row = mine_row(1, True, blockers=[{"author": "mthomas46", "at": "2026-11-04T10:00:00Z"}],
                        threads_waiting=[ask("nit")])
-        self.assertEqual((mine_p(row)["action"], mine_p(row)["detail"]),
-                         ("Address change request", "Mykal and Woods · 0/2 approved · 2d"))
+        self.assertEqual(self.row(mine_p(row)), ("Address change request", "Mykal and Woods", 0, "2d"))
         stale = mine_row(1, requested=["mthomas46"],
                          requested_since={"mthomas46": "2026-11-01T12:00:00Z"})
-        self.assertEqual((mine_p(stale)["action"], mine_p(stale)["detail"]),
-                         ("Nudge Mykal", "0/2 approved · 3d"))
+        self.assertEqual(self.row(mine_p(stale)), ("Nudge Mykal", "", 0, "3d"))
+        fresh = mine_row(1, requested=["mthomas46"],
+                         requested_since={"mthomas46": "2026-11-04T12:00:00Z"})
+        self.assertEqual(mine_p(fresh)["action"], "Waiting on Mykal")
+        many = mine_row(1, requested=["a", "b", "c", "d"],
+                        requested_since={"a": "2026-11-04T12:00:00Z"})
+        self.assertEqual(mine_p(many)["action"], "Waiting on 4 reviewers")
+        ready = mine_row(1, approvals=[appr("plaxdan"), appr("kylerscharpen")])
+        self.assertEqual(self.row(mine_p(ready)), ("Ready", "", 2, ""))
 
 
 class OrderAndTitleTest(unittest.TestCase):
@@ -407,6 +438,8 @@ class OrderAndTitleTest(unittest.TestCase):
         es = [{"color": P.RED}, {"color": P.RED}, {"color": P.YELLOW}, {"color": P.GREEN},
               {"color": None}]
         self.assertEqual(P.title(es), "🔴2 🟡1")
+        self.assertEqual(P.title(es, new=3), "🔴2 🟡1 new3")
+        self.assertEqual(P.title([], new=2), "new2")
         self.assertEqual(P.title([{"color": P.GREEN}]), "✓")      # new requests don't count
         self.assertEqual(P.title([{"color": None}]), "✓")
 
@@ -451,16 +484,16 @@ class NotificationRuleTest(unittest.TestCase):
         self.assertEqual(len(notes[0][3]), 2)
         self.assertEqual(notified["PR1"]["color"], "red")
 
-    def test_same_or_lower_color_does_not_pop_up_again_but_a_rise_does(self):
+    def test_a_response_already_popped_up_does_not_pop_up_again(self):
         _, notified = self.run_tick([thread_ev("PR1", "T1", False)])
-        self.assertEqual(notified["PR1"]["color"], "yellow")
+        self.assertEqual(notified["PR1"]["color"], "red")   # non-blocking, still red
         open_job = job(1, "j1")
         open_job["pr"]["id"] = "PR1"
         open_job["thread_id"] = "T1"
         notes, _ = self.run_tick([thread_ev("PR1", "T3", False)], [open_job], notified)
         self.assertEqual(notes, [])
         notes, _ = self.run_tick([thread_ev("PR1", "T4", True)], [open_job], notified)
-        self.assertEqual([c for _, c, _, _ in notes], ["red"])
+        self.assertEqual(notes, [])
 
     def test_once_the_row_clears_the_next_response_notifies_afresh(self):
         _, notified = self.run_tick([thread_ev("PR1", "T1", True)])
