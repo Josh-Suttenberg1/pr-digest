@@ -423,8 +423,18 @@ bin/review-batch --no-start <url> ...    # report only
 
 In a Claude session, `/review-batch` with the pasted list runs it and shows the output as is.
 
-In Herdr, Cmd-clicking one of those draft links shows the Markdown draft in the file-viewer
-beside the terminal (Herdr can't render the HTML page). That's the `review-page` mod in
+### Briefs: the human-readable cut of a draft
+
+A draft holds everything the review process needs (issues with evidence, gates, acceptance
+criteria, what the reviewer read). What you're shown is its **brief** (`review/brief.py`,
+written to `output/briefs/<draft>.md`): the TL;DR, the Summary, and "What I propose", the
+proposed action and the exact comments to post. A draft an update review extended shows
+what's still open at the current head instead of the older proposal. The draft page (Read
+draft, review-batch links) renders the brief with a Full draft link; the Herdr viewer beside
+a session (`bin/show-draft`, Open in Claude) shows the brief too.
+
+In Herdr, Cmd-clicking one of those draft links shows the brief in the file-viewer beside
+the terminal (Herdr can't render the HTML page). That's the `review-page` mod in
 `herdr-mods/`; `herdr-mods/install.sh` links it into Herdr and puts its handler first.
 
 Other people's comments on PRs you haven't engaged with never appear. Bots (GitHub

@@ -20,7 +20,9 @@ prints the PRs in groups:
 
 Every open finding of a drafted PR is listed under it, one line each in the reviewer's
 own words (its first sentence), nits included. Each drafted PR links its draft page (review/view_draft.py, re-rendered here so it is
-current), which has the PR link, the Post review panel and Discuss with Claude. Nothing
+current), which shows the draft's brief (review/brief.py: summary, proposed action,
+proposed comments) with the PR link, the Post review panel, Discuss with Claude and a
+Full draft link. In Herdr, the review-page mod shows the brief itself. Nothing
 here calls a model or posts anything; the only side effect is starting reviews for PRs
 whose draft is missing or out of date.
 """

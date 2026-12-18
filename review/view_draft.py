@@ -383,6 +383,18 @@ def render(path: Path, approve: dict | None = None) -> Path:
     """Write the HTML page for one draft and return its path. `approve` (pr_id, head,
     verb, repo) adds the Approve button."""
     text = path.read_text(errors="replace")
+    # A review draft's page shows its brief (review/brief.py); the full draft is a link away.
+    full_link = ""
+    try:
+        from review import brief
+        shown = brief.for_viewing(path)
+    except Exception:  # noqa: BLE001 — the full draft still renders
+        shown = path
+    href = html.escape(quote(str(path.resolve())))
+    raw_link = f'<a class="btn" href="file://{href}">Raw markdown</a>'
+    if shown != path:
+        text = shown.read_text(errors="replace")
+        full_link = f'<a class="btn" href="file://{href}">Full draft</a>'
     send_button, send_box = send_parts(path)
     approve_button, approve_box = approve_parts(approve)
     send_button, send_box = approve_button + send_button, approve_box + send_box
@@ -404,7 +416,7 @@ def render(path: Path, approve: dict | None = None) -> Path:
   {send_button}
   <a class="btn primary" href="{html.escape(discuss_url(path))}"
      title="Opens a Claude Code session primed on this draft">💬 Discuss with Claude</a>
-  <a class="btn" href="file://{html.escape(quote(str(path.resolve())))}">Raw markdown</a>
+  {full_link or raw_link}
 </div>
 <main>{send_box}{body}
 <p class="hint">Rendered from {html.escape(str(path))}. Re-open from the menu to refresh.</p>

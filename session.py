@@ -226,6 +226,9 @@ def show_beside(path: str, terminal: str | None, cfg: dict | None = None, run=su
         raise RuntimeError("not running in Herdr ($HC_TERMINAL_ID is unset)")
     if not Path(path).is_file():
         raise RuntimeError(f"no such file: {path}")
+    # A person reads a review draft's brief (review/brief.py), not the full draft.
+    from review import brief
+    path = str(brief.for_viewing(Path(path), cfg))
     app = str(Path(cfg["session"]["herdr_app"]).expanduser())
     found = pane_of(app, terminal, run, sleep, tries=tries)
     if found is None:
