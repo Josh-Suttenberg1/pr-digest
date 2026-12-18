@@ -185,10 +185,10 @@ class BuildSectionsTest(unittest.TestCase):
         top = [x.split(" | ")[0].strip("─ ") for x in out.getvalue().splitlines()
                if not x.startswith("--") and "Dismiss" not in x]
         # the review you owe is green: folded into When you have time
-        self.assertEqual(top[:3], ["Nothing needs you right now", "🟢 When you have time (1)",
-                                   "Not on you right now (1)"])
-        self.assertTrue(any(x.startswith("--🟢 Review: ") and "(api) · dev" in x
-                            for x in out.getvalue().splitlines()))
+        # the green review you owe is listed in full under its header, not folded away
+        self.assertEqual(top[0], "When you have time (1)")
+        self.assertTrue(top[1].startswith("🟢 Review: thing (api) · dev"))
+        self.assertEqual(top[2], "Others' PRs, not on you yet (1)")
         self.assertTrue(any(x.startswith("--" + menu.NO_DOT) and "(api) · Waiting on dev" in x
                             for x in out.getvalue().splitlines()))
         self.assertEqual(top[-1], "Already 2+ approvals (1)")
@@ -313,6 +313,7 @@ class RowTextTest(unittest.TestCase):
         self.assertTrue(head("authservice").startswith("🔴 Review: thing (authservice) · "))
         # several leading keys all go: the title starts at its words
         self.assertTrue(head("ui", "[WS-1, WS-2] Read users").startswith("🔴 Review: Read users (UI)"))
+        self.assertTrue(head("ui", "[ WS-1, WS-2 ] Read users").startswith("🔴 Review: Read users (UI)"))
         # a title that is only a key falls back to the key
         self.assertTrue(head("ui", "ABC-5").startswith("🔴 Review: ABC-5 (UI)"))
 
@@ -566,3 +567,25 @@ class SettleMenuTest(unittest.TestCase):
              "needs": ["T1 (top-level): pushback (keeping the 404)"]}
         self.assertEqual(menu._response_text(j, {}),
                          "Your comments · dev answered · Claude: T1 (top-level): pushback (keeping the 404)")
+
+
+class GitHubErrorTest(unittest.TestCase):
+    def response(self, status, message, headers=None):
+        r = unittest.mock.Mock(status_code=status, headers=headers or {}, text=message)
+        r.json.return_value = {"message": message}
+        return r
+
+    def test_a_secondary_rate_limit_says_so_rather_than_blaming_the_token(self):
+        import gh_prs
+        r = self.response(403, "You have exceeded a secondary rate limit. Please wait.",
+                          {"X-RateLimit-Remaining": "4800"})
+        with self.assertRaises(gh_prs.DigestError) as err:
+            gh_prs._raise_for_api_errors(r)
+        self.assertIn("secondary rate limit", str(err.exception))
+        self.assertNotIn("scope", str(err.exception))
+
+    def test_a_plain_403_still_points_at_the_token(self):
+        import gh_prs
+        with self.assertRaises(gh_prs.DigestError) as err:
+            gh_prs._raise_for_api_errors(self.response(403, "Resource not accessible"))
+        self.assertIn("scope", str(err.exception))

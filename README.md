@@ -155,15 +155,15 @@ plugin. Every PR gets **one row** with a priority dot, and the menu-bar title co
 the PRs that need you soon, e.g. `🔴2 🟡1` (`✓` when there's nothing to do). The
 dropdown is sorted by what to do first, and each PR appears in exactly one row:
 
-- **Do now (N)**: 🔴 rows, listed in the menu.
-- **Do soon (N)**: 🟡 rows, listed in the menu. When neither has a row, the menu says
+- **Do now (N)**, **Do soon (N)** and **When you have time (N)**: every 🔴, 🟡 and 🟢
+  row, each list in full under its header. 🟢 is a review you owe that others are already
+  on, or that only just arrived. When none of the three has a row, the menu says
   "Nothing needs you right now".
-- **🟢 When you have time (N)**: one collapsed submenu of 🟢 rows: reviews you owe that
-  others are already on, or that only just arrived.
-- Then FYIs (⚪) and Done for you (✅), and collapsed submenus: **Not on you right
-  now (N)** (your PRs waiting on reviewers, Ready PRs, others' PRs waiting on their
-  author, dismissed rows, rows Claude is still drafting for), your GitHub drafts,
-  **Already 2+ approvals (N)** and **Nothing needed (N)**.
+- **Your PRs: waiting or ready (N)**: every open PR of yours not already listed above
+  (waiting on reviewers, Ready), always in view.
+- Then FYIs (⚪) and Done for you (✅), and collapsed submenus: **Others' PRs, not on
+  you yet (N)** (waiting on their author, dismissed, Claude still drafting your
+  review), your GitHub drafts, **Already 2+ approvals (N)** and **Nothing needed (N)**.
 
 Inside a priority, your PRs come first, then responses to your reviews, then reviews
 you owe in ranked order. A row with a dot reads as what to do, to what, and the
@@ -178,7 +178,7 @@ mention** on others' PRs; **Address change request**, **Answer 2 nits, 1 questio
 (the comments' kinds), with "(auto-fix stopped)" when auto-fix gave up, and **Nudge
 Mykal** on yours. The title drops its ticket key and is what truncation cuts, never
 the action or the facts. A review's facts mention its draft only when it isn't ready
-("draft failed"). A row with no action (under Not on you right now) ends with its
+("draft failed"). A row with no action (your waiting PRs, say) ends with its
 status instead: `Return the cloned track… (PD) · Waiting on Mykal to review · 1 of 2
 approvals · 1d`. Every row's submenu starts with repo#number, who opened it and the
 full title, then why it has its color. A Jira story or a ticket with several PRs
@@ -191,10 +191,10 @@ What each kind of row means:
      to answer that isn't a nit or a suggestion (`Mykal requested changes: 1
      question · 1 of 2 approvals · 1d`). 🟡 when only nits and suggestions wait
      (`Woods left 3 suggestions, 5 nits · 2 of 2 approvals · today`).
-   - **Waiting on others** (Not on you right now): who you're waiting on and since when, for a review or a
+   - **Waiting on others** (Your PRs: waiting or ready): who you're waiting on and since when, for a review or a
      re-review (`Waiting on Mykal to re-review · 1 of 2 approvals · 5d`). 🟡 once the wait passes
      `[priority] stale_after_days`, as a cue to nudge them (`Nudge Mykal`), which moves it to Do soon.
-   - **Ready** (Not on you right now): the required approvals, nothing to answer and no change request
+   - **Ready** (Your PRs: waiting or ready): the required approvals, nothing to answer and no change request
      standing. In a repo whose rules require an approval of the latest push (ui), a
      PR with none on its head commit says `Ready · re-approve the latest push before
      merge`, still with no dot.
@@ -390,7 +390,7 @@ With `[review] auto_draft = true`, the watcher's tick also runs `review/auto_dra
   no limit on how many run at once. A PR that already has the required approvals gets
   none, unless its author is in `[triage] pod`.
 - **The dot and the notification wait for the draft.** While it's being written the
-  PR is an undotted row under Not on you right now (`Claude is drafting your review`), and its
+  PR is an undotted row under Others' PRs, not on you yet (`Claude is drafting your review`), and its
   submenu shows the run. Then it moves to its priority section, and
   one notification opens the draft as a page. If the draft fails, or isn't ready after
   `fallback_minutes` (45), the dot and notification come anyway with `draft failed` or

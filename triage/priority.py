@@ -101,10 +101,12 @@ DOTS = {RED: "🔴", YELLOW: "🟡", GREEN: "🟢", LOW: "⚪", DONE: "✅"}
 LEGEND = ("🔴 do now · 🟡 do soon · 🟢 when you have time · ⚪ no action needed · "
           "✅ done for you")
 # The menu's priority sections (swiftbar_plugin.py render_menu), one per action color.
-# Red and yellow rows are listed in the menu itself; green rows sit in a collapsed
-# submenu, since others are on those PRs or they've only just arrived.
+# Every action row is listed in the menu under its color's header.
 PRIORITY_NAMES = {RED: "Do now", YELLOW: "Do soon", GREEN: "When you have time"}
-NOT_ON_YOU_NAME = "Not on you right now"
+# Your PRs with no action dot (waiting on reviewers, Ready), listed in view.
+MINE_WAITING_NAME = "Your PRs: waiting or ready"
+# Others' PRs with no action dot, in a collapsed submenu.
+NOT_ON_YOU_NAME = "Others' PRs, not on you yet"
 _RANK = {None: 0, LOW: 0, DONE: 0, GREEN: 1, YELLOW: 2, RED: 3}
 
 MINE, FOLLOWUP, OWED, OTHER, DONE_SECTION = "mine", "followups", "owed", "other", "done"
@@ -289,7 +291,7 @@ NOTE_ORDER = {NEEDS: 0, WAITING: 1, READY: 2}
 
 def requires_action(entry: dict) -> bool:
     """Whether a menu entry (or a Jira group of them) has an action dot, so it sits in a
-    priority section rather than under Not on you right now."""
+    priority section rather than among the waiting and ready rows."""
     return entry.get("color") in COLORS
 # other_reason orders that mean the author hasn't responded to you yet: they pushed
 # commits that miss your comments or commented elsewhere (0), or nothing since (1).

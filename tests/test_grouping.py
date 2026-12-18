@@ -115,16 +115,15 @@ class GroupedTest(unittest.TestCase):
         s = menu.build_sections(data(rows, groups), [], now=NOW)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            menu.note_rows(s, {}, 2)
+            menu.mine_rows(s, {}, 2)
         lines = [x.split(" | ")[0] for x in out.getvalue().splitlines()]
         top = [x for x in lines if not x.startswith("--")]
-        self.assertEqual(top, ["Not on you right now (2)"])   # no dot on either PR
-        inner = [x[2:] for x in lines if x.startswith("--") and not x.startswith("----")]
-        self.assertEqual(inner[0], "📘 ABC-1 the story · story · 2 sub-tasks")
-        self.assertTrue(inner[1].startswith(menu.TREE_INDENT + "├ " + menu.NO_DOT + "be part (api) · "))
-        self.assertTrue(inner[2].startswith(menu.TREE_INDENT + "└ " + menu.NO_DOT + "fe part (web) · "))
+        self.assertEqual(top[0], "Your PRs: waiting or ready (2)")   # no dot on either PR
+        self.assertEqual(top[1], "📘 ABC-1 the story · story · 2 sub-tasks")
+        self.assertTrue(top[2].startswith(menu.TREE_INDENT + "├ " + menu.NO_DOT + "be part (api) · "))
+        self.assertTrue(top[3].startswith(menu.TREE_INDENT + "└ " + menu.NO_DOT + "fe part (web) · "))
         # each PR keeps its own submenu, right under its row
-        self.assertTrue(lines[lines.index("--" + inner[1]) + 1].startswith("----api#1 · "))
+        self.assertTrue(lines[lines.index(top[2]) + 1].startswith("--api#1 · "))
 
     def test_one_ticket_across_repos_reads_as_prs_not_sub_tasks(self):
         rows = [mine_row(1, "[ABC-4] api", repo="api"), mine_row(2, "[ABC-4] web")]

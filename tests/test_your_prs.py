@@ -208,17 +208,16 @@ class YourPrsSectionTest(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             menu.action_rows(s, {}, 2)
+            menu.mine_rows(s, {}, 2)
             menu.note_rows(s, {}, 2)
         top = [x.split(" | ")[0].strip("─ ") for x in out.getvalue().splitlines()
                if not x.startswith("--") and "Dismiss" not in x]
         self.assertEqual(top[0], "Do now (1)")
         self.assertTrue(top[1].startswith("🔴 Answer 1 question: thing 4 (UI) · "))
-        self.assertEqual(top[2:], ["Not on you right now (2)"])
-        lines = out.getvalue().splitlines()
-        start = next(i for i, x in enumerate(lines) if x.startswith("Not on you right now"))
-        inner = [x[2:].split(" · ")[0].strip(menu.NO_DOT) for x in lines[start + 1:]
-                 if x.startswith("--") and not x.startswith("---")]
-        self.assertEqual(inner, ["thing 2 (UI)", "thing 1 (UI)"])
+        # every other PR of yours stays in view, under its own header
+        self.assertEqual(top[2], "Your PRs: waiting or ready (2)")
+        self.assertEqual([x.split(" · ")[0].strip(menu.NO_DOT) for x in top[3:]],
+                         ["thing 2 (UI)", "thing 1 (UI)"])
 
     def test_submenu_belongs_to_the_row_not_its_dismiss_alternate(self):
         row = mine_row(9168, waiting=True, approvals=2,

@@ -391,10 +391,10 @@ def build_sections(data: dict, followup_jobs: list[dict],
     What the menu draws: `mine_view` is your PRs with PRs that share a Jira group
     (data["groups"], triage/jira.py) folded into one group entry (`grouped`), and the
     same for others' PRs. Those split by priority.requires_action into `action_mine`
-    and `action_others` (the priority sections, `action_rows`) and `notes` (Not on you
-    right now, ordered by
-    priority.NOTE_ORDER). A group goes by its most severe child, and its submenu keeps
-    every child.
+    and `action_others` (the priority sections, `action_rows`) and `notes`, ordered by
+    priority.NOTE_ORDER and split into `notes_mine` (listed by `mine_rows`) and
+    `notes_others` (the collapsed NOT_ON_YOU_NAME submenu). A group goes by its most
+    severe child, and its submenu keeps every child.
 
     Each PR appears in exactly one section. My PRs go by group (Needs you, Waiting on
     others, Ready: priority.MINE_GROUPS), then as below. Inside a section
@@ -475,6 +475,8 @@ def build_sections(data: dict, followup_jobs: list[dict],
         "action_mine": [e for e in mine_view if priority.requires_action(e)],
         "action_others": [e for e in others if priority.requires_action(e)],
         "notes": notes,
+        "notes_mine": [e for e in notes if e in mine_view],
+        "notes_others": [e for e in notes if e not in mine_view],
         "mine": mine_rows,
         "mine_drafts": mine_drafts,
         "followups": followups,
@@ -556,7 +558,7 @@ def fmt_dur(seconds: float) -> str:
 
 
 _LEADING_KEYS = re.compile(
-    r"^\[?[A-Z][A-Z0-9]+-\d+(?:\s*[,/&]\s*[A-Z][A-Z0-9]+-\d+)*\]?\s*:?\s*")
+    r"^\[?\s*[A-Z][A-Z0-9]+-\d+(?:\s*[,/&]\s*[A-Z][A-Z0-9]+-\d+)*\s*\]?\s*:?\s*")
 
 
 def _title(item: dict) -> str:
@@ -1403,39 +1405,45 @@ def _pr_count(entries: list[dict]) -> int:
 
 
 def action_rows(sections: dict, nick: dict[str, str], required: int = 2) -> None:
-    """The rows that need you, by priority (priority.PRIORITY_NAMES): Do now (red) and
-    Do soon (yellow) listed in the menu itself, then When you have time (green)
-    collapsed into one submenu. Inside a priority your PRs come first, then
-    follow-ups, then reviews you owe in ranked order (build_sections). A Jira group goes
-    by its most severe PR and keeps all its PRs."""
+    """Everything that needs you, listed in full by priority (priority.PRIORITY_NAMES):
+    Do now (red), Do soon (yellow), When you have time (green), each under its own
+    header. Inside a priority your PRs come first, then follow-ups, then reviews you
+    owe in ranked order (build_sections). A Jira group goes by its most severe PR and
+    keeps all its PRs."""
     rows = sections["action_mine"] + sections["action_others"]
     by = {c: [e for e in rows if e.get("color") == c] for c in priority.COLORS}
-    for c in (priority.RED, priority.YELLOW):
+    for c in (priority.RED, priority.YELLOW, priority.GREEN):
         if by[c]:
             emit(f"{priority.PRIORITY_NAMES[c]} ({_pr_count(by[c])})", color="#888888",
                  size="12")
             for e in by[c]:
                 entry_block(e, nick, required)
-    if not by[priority.RED] and not by[priority.YELLOW]:
+    if not any(by.values()):
         emit("Nothing needs you right now", color="#6b6b70")
-    green = by[priority.GREEN]
-    if green:
-        emit(f"{priority.dot(priority.GREEN)} {priority.PRIORITY_NAMES[priority.GREEN]} "
-             f"({_pr_count(green)})")
-        nested(lambda: [entry_block(e, nick, required) for e in green])
+
+
+def mine_rows(sections: dict, nick: dict[str, str], required: int = 2) -> None:
+    """Your PRs: every open PR of yours that isn't already above with an action dot,
+    listed under its own header (waits, then Ready), so the state of your own work is
+    always in view."""
+    rows = sections.get("notes_mine") or []
+    if rows:
+        emit(f"{priority.MINE_WAITING_NAME} ({_pr_count(rows)})", color="#888888", size="12")
+        for e in rows:
+            entry_block(e, nick, required)
 
 
 def note_rows(sections: dict, nick: dict[str, str], required: int = 2) -> None:
     """What doesn't need you: FYIs (⚪) and Done for you (✅) listed, then collapsed
-    submenus: Not on you right now (waiting on someone else, ready, dismissed, Claude
-    still drafting; your PRs and others' together in priority.NOTE_ORDER), your GitHub
-    drafts, Already N+ approvals (N) and Nothing needed (N)."""
+    submenus: others' PRs not on you yet (waiting on their author, dismissed, Claude
+    still drafting your review), your GitHub drafts, Already N+ approvals (N) and
+    Nothing needed (N)."""
     fyi_rows(sections.get("fyi") or [])
     done_rows(sections.get("done") or [], nick)
-    notes = sections["notes"]
-    if notes:
-        emit(f"{priority.NOT_ON_YOU_NAME} ({_pr_count(notes)})", color="#888888")
-        nested(lambda: [entry_block(e, nick, required) for e in notes])
+    others = sections.get("notes_others") or []
+    if others:
+        emit(f"{priority.NOT_ON_YOU_NAME} ({_pr_count(others)})", color="#888888")
+        nested(lambda: [entry_block(e, nick, required) for e in others])
     if sections["mine_drafts"]:
         mine_drafts_block(sections["mine_drafts"])
     for key, name in (("approved", priority.approved_name(required)),
@@ -1473,6 +1481,9 @@ def render_menu(sections: dict, *, spinner: bool, error: str | None,
     else:
         action_rows(sections, nick, required)
         print("---")
+        mine_rows(sections, nick, required)
+        if sections.get("notes_mine"):
+            print("---")
         note_rows(sections, nick, required)
 
     # --- footer actions ---

@@ -107,6 +107,19 @@ def _raise_for_api_errors(resp: requests.Response) -> None:
             when = f" Try again after {reset_dt:%Y-%m-%d %H:%M:%S %Z}."
         raise DigestError(f"GitHub rate limit exceeded.{when}")
 
+    # A secondary (abuse) rate limit is a 403 with requests still remaining, and says
+    # so in its message or a Retry-After header.
+    try:
+        body = resp.json().get("message", "") or ""
+    except ValueError:
+        body = resp.text or ""
+    if resp.status_code in (403, 429) and ("secondary rate limit" in body.lower()
+                                           or resp.headers.get("Retry-After")):
+        wait = resp.headers.get("Retry-After")
+        raise DigestError("GitHub's secondary rate limit (too many searches at once). "
+                          + (f"Retrying after {wait}s is enough." if wait and wait.isdigit()
+                             else "It clears on its own within a few minutes."))
+
     if resp.status_code == 403:
         raise DigestError(
             "Access forbidden (403). Your token may lack the required scope.\n"
