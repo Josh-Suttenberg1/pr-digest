@@ -257,11 +257,11 @@ Comment rules:
 - The first sentence names the concrete wrong outcome ("two radios end up checked", "the dropdown spins forever"). No metaphors standing in for the bad state.
 - Before emitting a suggestion block, read the line it produces as if it were already in the file and check every claim in it against the diff. A suggestion that rewrites a comment must be true of the code after this PR, not before it.
 - Max 4 sentences per comment. One comment per issue. If the same issue repeats, comment once and name the other spots.
-- Severity: prefix every style-guide item with "nit: ". Leave the prefix off only for a defect the author must fix before merge (wrong behavior, a broken build). The guide's own etiquette is default approve.
+- Label: start every comment with its label word, no emoji. "Nit: " for every style-guide item. "Blocking: " only for a defect the author must fix before merge (wrong behavior, a broken build). "Suggestion: " for a real problem short of that, which the author has to decide on. "Product question: " for how the feature should behave, when the ticket doesn't settle it. "Code question: " for why the author wrote something this way, when the choice looks deliberate and the code can't say why; never for something reading the code would answer. For a problem this PR didn't introduce, put "(pre-existing)" after the label word ("Suggestion (pre-existing): ") and say why it's raised here. The guide's own etiquette is default approve.
 How to review. The style guide is law, not advice:
 - Walk the guide rule by rule and scan the whole diff for violations of each rule. Do not skip a violation because it looks small or the fix feels pedantic.
 - Flag every violation. When one rule is broken in several places, write one comment on the first site and name the other sites in it.
-- Rules the guide marks strongest ([consensus], [durable], or "the five things" / "the spine") are never skipped. They are still "nit: " unless the code is wrong. Severity comes from the consequence, not from where the rule sits in the guide.
+- Rules the guide marks strongest ([consensus], [durable], or "the five things" / "the spine") are never skipped. They are still "Nit: " unless the code is wrong. Severity comes from the consequence, not from where the rule sits in the guide.
 - Also flag real defects (bugs, broken logic, missed edge cases) even when no rule names them.
 - No opinions beyond the guide. Return zero comments only when the rule-by-rule pass truly finds nothing.
 

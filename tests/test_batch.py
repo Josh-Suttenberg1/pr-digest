@@ -16,7 +16,7 @@ def _f(sev, status="open", path="src/a/b/c/D.elm", line=10, summary="**Bug** · 
 
 def _rec(findings, head="abc123"):
     return {"key": "WS-9", "head": head, "findings": findings,
-            "counts": {"blocking": 0, "advisory": 0, "nit": 0, "decision": 0}}
+            "counts": {"blocking": 0, "suggestion": 0, "nit": 0, "decision": 0}}
 
 
 def _pr(head="abc123", state="open", decision=None):
@@ -39,13 +39,13 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(B.classify(_pr(), _rec([_f("nit")]), "me"), "nits")
         self.assertEqual(B.classify(_pr(), _rec([]), "me"), "clean")
 
-    def test_open_advisory_is_discuss_but_addressed_one_is_not(self):
-        self.assertEqual(B.classify(_pr(), _rec([_f("advisory")]), "me"), "discuss")
-        self.assertEqual(B.classify(_pr(), _rec([_f("advisory", "addressed")]), "me"), "clean")
+    def test_open_suggestion_is_discuss_but_addressed_one_is_not(self):
+        self.assertEqual(B.classify(_pr(), _rec([_f("suggestion")]), "me"), "discuss")
+        self.assertEqual(B.classify(_pr(), _rec([_f("suggestion", "addressed")]), "me"), "clean")
 
     def test_decision_is_discuss_and_blocking_is_changes(self):
         self.assertEqual(B.classify(_pr(), _rec([_f("decision")]), "me"), "discuss")
-        self.assertEqual(B.classify(_pr(), _rec([_f("advisory"), _f("blocking", "partly")]), "me"),
+        self.assertEqual(B.classify(_pr(), _rec([_f("suggestion"), _f("blocking", "partly")]), "me"),
                          "changes")
 
     def test_stale_or_missing_draft_is_reviewing(self):
@@ -59,27 +59,27 @@ class ClassifyTest(unittest.TestCase):
 
 class FormatTest(unittest.TestCase):
     def test_finding_line_keeps_reviewer_words(self):
-        line = B.finding_line(_f("advisory"))
+        line = B.finding_line(_f("suggestion"))
         self.assertEqual(line, "  🟡 b/c/D.elm:10 · Bug · It breaks.")
 
     def test_count_words(self):
-        self.assertEqual(B.count_words({"blocking": 0, "advisory": 1, "decision": 0, "nit": 2}),
-                         "1 advisory, 2 nits")
-        self.assertEqual(B.count_words({"blocking": 0, "advisory": 0, "decision": 0, "nit": 0}), "clean")
+        self.assertEqual(B.count_words({"blocking": 0, "suggestion": 1, "decision": 0, "nit": 2}),
+                         "1 suggestion, 2 nits")
+        self.assertEqual(B.count_words({"blocking": 0, "suggestion": 0, "decision": 0, "nit": 0}), "clean")
 
     def test_clean_title(self):
         self.assertEqual(B.clean_title("[WS-1, WS-2] Read x"), "Read x")
         self.assertEqual(B.clean_title("CONN-12: Fix y"), "Fix y")
 
     def test_report_groups_lists_every_open_finding_and_links(self):
-        rec = _rec([_f("nit", summary="**Convention** · nit: long line."), _f("advisory"),
-                    _f("advisory", "addressed", summary="**Bug** · Fixed one.")])
+        rec = _rec([_f("nit", summary="**Convention** · nit: long line."), _f("suggestion"),
+                    _f("suggestion", "addressed", summary="**Bug** · Fixed one.")])
         rows = [{"group": "discuss", "pr": _pr(), "rec": rec, "page": "file:///d.html",
-                 "note": "1 advisory, 1 nit"},
+                 "note": "1 suggestion, 1 nit"},
                 {"group": "reviewing", "pr": _pr(head="x"), "rec": None, "page": None,
                  "note": "no draft: review started"}]
         out = B.format_report(rows)
-        self.assertIn("💬 Discuss (1)\n\nWS-9 · ui#1 · Do the thing · 1 advisory, 1 nit\n"
+        self.assertIn("💬 Discuss (1)\n\nWS-9 · ui#1 · Do the thing · 1 suggestion, 1 nit\n"
                       "  🟡 b/c/D.elm:10 · Bug · It breaks.\n"
                       "  🔵 b/c/D.elm:10 · Convention · nit: long line.\n🔗\nfile:///d.html\n", out)
         self.assertNotIn("Fixed one", out)

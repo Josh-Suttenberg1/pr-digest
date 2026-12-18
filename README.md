@@ -410,7 +410,7 @@ With `[review] auto_draft = true`, the watcher's tick also runs `review/auto_dra
 ### A batch of PRs at once
 
 When someone hands you a list of PRs to review, `bin/review-batch` sorts them by what
-their drafts say: ✅ no findings, 🔵 nits only, 💬 discuss (an open advisory or
+their drafts say: ✅ no findings, 🔵 nits only, 💬 discuss (an open suggestion or
 decision), 🛑 changes needed (an open blocking finding), ⏳ reviewing, 👍 you approved,
 ⚫ closed. Every open finding, nits included, is listed under its PR in the reviewer's
 words, and each drafted PR links its draft page. It starts a review (`menubar.sh --review`) only for a PR whose draft is

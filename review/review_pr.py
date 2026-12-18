@@ -57,7 +57,7 @@ PR_HEADER_RE = re.compile(
 )
 SEVERITY_RE = re.compile(r"^SEVERITY: (substantive|nits-only|clean)\s*$", re.M)
 FINDING_RE = re.compile(r"^\s*\d+\.\s*(🔴|🟡|🔵|⚠️)", re.M)
-SEVERITY_NAMES = {"🔴": "blocking", "🟡": "advisory", "🔵": "nit", "⚠️": "decision"}
+SEVERITY_NAMES = {"🔴": "blocking", "🟡": "suggestion", "🔵": "nit", "⚠️": "decision"}
 
 EXIT_AUTH, EXIT_CLAUDE, EXIT_OUTPUT = 2, 3, 4
 
@@ -84,7 +84,7 @@ def severity_of(text: str) -> str:
     if found:
         return found[-1]
     counts = count_findings(text)
-    if counts["blocking"] or counts["advisory"] or counts["decision"]:
+    if counts["blocking"] or counts["suggestion"] or counts["decision"]:
         return "substantive"
     return "nits-only" if counts["nit"] else "clean"
 

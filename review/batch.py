@@ -10,7 +10,7 @@ prints the PRs in groups:
 
   ✅ No findings        the current draft has no open finding at all
   🔵 Nits only          open nits and nothing bigger
-  💬 Discuss            an open advisory or decision
+  💬 Discuss            an open suggestion or decision
   🛑 Changes needed     an open blocking finding
   ⏳ Reviewing          no draft for the current head: one is already running, or this
                         run started one (review-drafter/menubar.sh --review, the menu's
@@ -62,7 +62,7 @@ GROUPS = [
 ]
 
 DRAFTED = ("clean", "nits", "discuss", "changes")
-ORDER = {"blocking": 0, "advisory": 1, "decision": 2, "nit": 3}
+ORDER = {"blocking": 0, "suggestion": 1, "decision": 2, "nit": 3}
 
 
 def parse_targets(text: str) -> list[tuple[str, str, int]]:
@@ -96,13 +96,14 @@ def classify(pr: dict, rec: dict | None, me: str) -> str:
     c = review_record.counts(open_findings(rec)) if rec.get("findings") is not None else rec["counts"]
     if c["blocking"]:
         return "changes"
-    if c["advisory"] or c["decision"]:
+    if c["suggestion"] or c["decision"]:
         return "discuss"
     return "nits" if c["nit"] else "clean"
 
 
 def count_words(c: dict) -> str:
-    parts = [f"{c[k]} {k}" for k in ("blocking", "advisory", "decision") if c.get(k)]
+    parts = [f"{c[k]} {k}{'s' if k != 'blocking' and c[k] != 1 else ''}"
+             for k in ("blocking", "suggestion", "decision") if c.get(k)]
     if c.get("nit"):
         parts.append(f"{c['nit']} nit{'s' if c['nit'] != 1 else ''}")
     return ", ".join(parts) or "clean"

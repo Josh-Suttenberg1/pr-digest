@@ -20,7 +20,7 @@ DRAFT = """Reviewer: pr-reviewer · coworker review · 2026-11-02
 
 ### Actions required
 1. 🔴 `svc/Service.scala:10` — Guard misses Count(). Breaks a calc. *Fix:* include it.
-2. 🟡 `other/Thing.scala:5`: advisory, a name. *Fix:* rename.
+2. 🟡 `other/Thing.scala:5`: suggestion, a name. *Fix:* rename.
 3. 🔵 `svc/Service.scala:30` — nit: spacing.
 4. ⚠️ — Should this ship behind a flag?
 
@@ -45,7 +45,7 @@ class RecordTest(unittest.TestCase):
         found = record.parse_findings(DRAFT)
         self.assertEqual([(f["id"], f["severity"], f["path"], f["line"]) for f in found], [
             ("f1", "blocking", "svc/Service.scala", 10),
-            ("f2", "advisory", "other/Thing.scala", 5),
+            ("f2", "suggestion", "other/Thing.scala", 5),
             ("f3", "nit", "svc/Service.scala", 30),
             ("f4", "decision", None, None)])
 
@@ -59,8 +59,8 @@ class RecordTest(unittest.TestCase):
         fs[0]["status"] = "addressed"
         fs[1]["status"] = "partly"
         c = record.counts(fs)
-        self.assertEqual(c, {"blocking": 0, "advisory": 1, "nit": 1, "decision": 1})
-        self.assertEqual(record.severity({"blocking": 0, "advisory": 0, "nit": 1, "decision": 0}),
+        self.assertEqual(c, {"blocking": 0, "suggestion": 1, "nit": 1, "decision": 1})
+        self.assertEqual(record.severity({"blocking": 0, "suggestion": 0, "nit": 1, "decision": 0}),
                          "nits-only")
 
     def test_write_drafts_keeps_findings_and_history(self):
@@ -101,7 +101,7 @@ class ParseTest(unittest.TestCase):
                          {"id": "f3", "status": "maybe"}],
             "comments": [{"id": 1, "verdict": "addressed", "mechanical": True, "evidence": []},
                          {"id": 2, "verdict": "kinda"}],
-            "new_findings": [{"severity": "advisory", "path": "a.py", "line": "4", "text": "x. *Fix:* y."},
+            "new_findings": [{"severity": "suggestion", "path": "a.py", "line": "4", "text": "x. *Fix:* y."},
                              {"severity": "huge", "text": "z"}]})
         r = U.parse_result("noise " + text, ["f1", "f3"], [1, 2])
         self.assertEqual(list(r["findings"]), ["f1"])
@@ -188,7 +188,7 @@ class RunTest(unittest.TestCase):
                                {"id": "f4", "status": "partly", "note": "flag added, default on"}],
                   "comments": [{"id": 1, "verdict": "addressed", "mechanical": True, "evidence": [],
                                 "note": "now a set"}],
-                  "new_findings": [{"severity": "advisory", "path": "src/main/svc/Service.scala",
+                  "new_findings": [{"severity": "suggestion", "path": "src/main/svc/Service.scala",
                                     "line": 12, "text": "Set loses order. Output reorders. *Fix:* use a ListSet.",
                                     "evidence": "Service.scala:12"}]}
         verified = ("Reviewer: pr-reviewer\n\n## ABC-9 () · avetta/api#7 · @dev · head " + NEW +
@@ -216,7 +216,7 @@ class RunTest(unittest.TestCase):
         self.assertEqual({f["id"]: f["status"] for f in out["findings"]},
                          {"f1": "addressed", "f2": "open", "f3": "not", "f4": "partly",
                           "u2222222-1": "open"})
-        self.assertEqual(out["counts"], {"blocking": 0, "advisory": 2, "nit": 1, "decision": 1})
+        self.assertEqual(out["counts"], {"blocking": 0, "suggestion": 2, "nit": 1, "decision": 1})
         self.assertEqual(out["history"][-1]["kind"], "update")
         self.assertEqual(out["history"][-1]["cost_usd"], 0.75)
         self.assertEqual(out["comment_verdicts"][0]["verdict"], "addressed")

@@ -232,7 +232,7 @@ def approve_parts(approve: dict | None) -> tuple[str, str]:
     return button, box
 
 
-_MARKS = {"blocking": "🔴", "advisory": "🟡", "nit": "🔵", "decision": "⚠️"}
+_MARKS = {"blocking": "🔴", "suggestion": "🟡", "nit": "🔵", "decision": "⚠️"}
 
 
 def review_panel(path: Path, cfg: dict | None = None) -> str:

@@ -6,7 +6,7 @@ both started from the draft's page (review/view_draft.py):
 
   prepare   one headless Claude run (`[models] followup`) rewrites every finding as the
             inline comment the author would read, following ~/avetta/.claude/review/
-            after-review.md (address the author, no meta, "Pre-existing" and nit markers,
+            after-review.md (address the author, no meta, a leading label word per finding,
             a concrete fix). Saved beside the draft as <draft>.comments.json, tied to the
             draft's hash and the head it reviewed. Nothing posts.
   post      the page shows each prepared comment's exact text with a checkbox and a
@@ -128,10 +128,15 @@ Rules:
 - Strip reviewer-facing meta: no "I verified", "as you asked", evidence logs, cost or verifier
   notes, mentions of the draft or of Claude, and no "**Bug** ·"-style type label at the start
   of a finding.
-- A finding about behavior the PR preserves starts with "Pre-existing — " plus one clause on
-  why it's in scope anyway.
-- A finding marked nit starts with "Nit: "; no other finding does. A "decision" finding
-  is a question for product or the author: say what needs deciding and the options.
+- Every comment starts with the label word for its finding's severity, no emoji:
+  "Blocking: " (blocking), "Suggestion: " (suggestion), "Nit: " (nit). A decision
+  starts with "Product question: " when it asks how the feature should behave, or
+  "Code question: " when it asks why the author wrote the code this way; say what needs
+  deciding and the options.
+- A finding about a problem the PR didn't introduce (the draft says "pre-existing") puts
+  "(pre-existing)" after the label word ("Suggestion (pre-existing): "), then one clause on
+  why it's raised on this PR. A blocking one says how the PR makes it worse; any other says
+  a follow-up ticket is fine.
 - Never ask the author to confirm something; state the finding.
 - Never a bare acceptance-criteria label: write "AC-02 (what it says)".
 - When the draft's "Decisions for you" already proposes a finding's comment text, use that

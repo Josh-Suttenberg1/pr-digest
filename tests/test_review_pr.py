@@ -50,7 +50,7 @@ class SeverityTests(unittest.TestCase):
 
     def test_counts(self):
         counts = review_pr.count_findings(SINGLE)
-        self.assertEqual(counts, {"blocking": 1, "advisory": 0, "nit": 1, "decision": 0})
+        self.assertEqual(counts, {"blocking": 1, "suggestion": 0, "nit": 1, "decision": 0})
         self.assertEqual(review_pr.summary_line(counts), "1 blocking · 1 nit")
 
 
@@ -207,7 +207,7 @@ class SplitNotesTests(unittest.TestCase):
     def test_the_parsers_still_read_the_draft(self):
         human = review_pr.split_notes(self.REPORT)
         self.assertEqual(review_pr.split_pr_blocks(human)[0]["head"], "1234567")
-        self.assertEqual(review_pr.count_findings(human)["advisory"], 1)
+        self.assertEqual(review_pr.count_findings(human)["suggestion"], 1)
         from review import record
         [f] = record.parse_findings(human)
         self.assertEqual((f["path"], f["line"]), ("a/B.scala", 3))

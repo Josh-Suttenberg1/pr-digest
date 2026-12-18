@@ -13,7 +13,7 @@ cost_usd, generated_at, run_dir, ...):
             PR's own diff.
   findings  every finding the draft has raised, in the draft's numbering:
             {id ("f<n>", or "u<sha7>-<n>" for one an update review raised), n,
-             severity (blocking | advisory | nit | decision), path, line (int or
+             severity (blocking | suggestion | nit | decision), path, line (int or
              None), summary, status, status_note, status_head}
             status is "open" until an update review judges it: "addressed",
             "partly", "not" or "no_longer_relevant". status_head is the head it was
@@ -48,7 +48,7 @@ import settings  # noqa: E402
 
 INDEX_DIR = settings.STATE_DIR / "reviews"
 
-SEVERITIES = {"🔴": "blocking", "🟡": "advisory", "🔵": "nit", "⚠️": "decision"}
+SEVERITIES = {"🔴": "blocking", "🟡": "suggestion", "🔵": "nit", "⚠️": "decision"}
 MARKS = {v: k for k, v in SEVERITIES.items()}
 OPEN = ("open", "partly", "not")
 STATUSES = ("addressed", "partly", "not", "no_longer_relevant")
@@ -72,9 +72,29 @@ def path_of(repo: str, number: int, index_dir: Path | None = None) -> Path:
 def load(repo: str, number: int, index_dir: Path | None = None) -> dict | None:
     """The PR's record, its findings in step with the draft's text (`synced`)."""
     try:
-        return synced(json.loads(path_of(repo, number, index_dir).read_text()))
+        return synced(renamed(json.loads(path_of(repo, number, index_dir).read_text())))
     except (OSError, ValueError):
         return None
+
+
+# Severity names a record may carry that SEVERITIES no longer uses, and their names now.
+RENAMED = {"advisory": "suggestion"}
+
+
+def renamed(rec: dict) -> dict:
+    """`rec` with any severity name from RENAMED, in its findings and its counts,
+    replaced by the current one."""
+    if not isinstance(rec, dict):
+        return rec
+    for f in rec.get("findings") or []:
+        if f.get("severity") in RENAMED:
+            f["severity"] = RENAMED[f["severity"]]
+    c = rec.get("counts")
+    if isinstance(c, dict):
+        for old, new in RENAMED.items():
+            if old in c:
+                c[new] = c.get(new, 0) + c.pop(old)
+    return rec
 
 
 def _shape(f: dict) -> tuple:
@@ -158,7 +178,7 @@ def counts(findings: list[dict]) -> dict[str, int]:
 
 
 def severity(c: dict[str, int]) -> str:
-    if c["blocking"] or c["advisory"] or c["decision"]:
+    if c["blocking"] or c["suggestion"] or c["decision"]:
         return "substantive"
     return "nits-only" if c["nit"] else "clean"
 

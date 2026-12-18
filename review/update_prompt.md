@@ -73,7 +73,7 @@ Output ONLY a JSON object, no prose, no code fences:
                 "mechanical": true | false,
                 "evidence": [{{"file": "...", "line": 0, "sha": "<short sha>", "note": "..."}}],
                 "note": "<one sentence>"}}],
-  "new_findings": [{{"severity": "blocking" | "advisory" | "nit" | "decision",
+  "new_findings": [{{"severity": "blocking" | "suggestion" | "nit" | "decision",
                     "path": "<path>", "line": 0,
                     "text": "**<Type>** · <claim, at most 70 characters>. <What goes wrong because of it.> *Fix:* <change>.",
                     "evidence": "<file:line at {new_short} and what it shows>"}}]}}

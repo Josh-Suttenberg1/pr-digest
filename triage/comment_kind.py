@@ -33,17 +33,23 @@ _PLURAL = {"blocking": "blocking", "suggestion": "suggestions", "question": "que
 _ALIASES = {"nit": "nit", "nitpick": "nit", "minor": "nit",
             "suggestion": "suggestion", "suggest": "suggestion",
             "question": "question", "q": "question",
+            "product question": "question", "product-question": "question",
+            "code question": "question", "code-question": "question",
             "blocking": "blocking", "blocker": "blocking", "must fix": "blocking",
             "must-fix": "blocking"}
 
 # A leading label: optional markdown emphasis or brackets, an optional numbering such
-# as "Comment 3 · ", the word, an optional ", non-blocking" or "(non-blocking)"
-# qualifier, then ":" or a closing bracket. "Nit picking aside" doesn't match;
-# "**Nit:**", "[nit]", "Nit, non-blocking:" and "**Comment 3 · Suggestion:**" do.
+# as "Comment 3 · ", the word, an optional ", non-blocking", "(non-blocking)" or
+# "(pre-existing)" qualifier, then ":" or a closing bracket. "Product question" and
+# "Code question" are both questions. "Nit picking aside"
+# doesn't match; "**Nit:**", "[nit]", "Nit, non-blocking:", "Blocking (pre-existing):"
+# and "**Comment 3 · Suggestion:**" do. A pre-existing comment keeps the kind of its
+# label: "Blocking (pre-existing):" is blocking.
 _LABEL = re.compile(
     r"^[\s*_\[(]*(?:comment\s*\d+\s*[·•\-–—]\s*)?"
-    r"(nitpick|nit|minor|suggestion|suggest|question|q|blocking|blocker|must[- ]fix)"
-    r"(?:\s*[,(]\s*(?:non[- ]?blocking|optional|minor)\s*\)?)?"
+    r"(product[- ]question|code[- ]question|nitpick|nit|minor|suggestion|suggest|question|q"
+    r"|blocking|blocker|must[- ]fix)"
+    r"(?:\s*[,(]\s*(?:non[- ]?blocking|optional|minor|pre[- ]?existing)\s*\)?)?"
     r"\s*(?:[:\])]|\*\*\s*:|:\s*\*\*)[\s*_\])]*",
     re.IGNORECASE,
 )
