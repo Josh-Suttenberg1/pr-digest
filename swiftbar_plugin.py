@@ -642,9 +642,16 @@ TREE_INDENT = "\u2800\u2800"
 NO_DOT = "\u2800\u2003\u200a"
 
 
-def subhead(name: str) -> None:
-    """A sub-header inside a section: '── Needs you ──'."""
-    emit(f"── {name} ──", color="#888888", size="12")
+# Section titles are bold sky blue, the one color no row uses: the dots are red, yellow and
+# green, row text is the menu's own, and fine print is grey. SwiftBar takes a light,dark pair.
+TITLE_COLOR = "#0060DF,#64D2FF"
+
+
+def section_title(text: str) -> None:
+    """A section's title ('Do now (2)', 'Your PRs: waiting or ready (4)'), drawn so it
+    stands apart from the rows under it. Also the label of a collapsed section's
+    submenu, which this keeps clickable: a line with no parameters is drawn disabled."""
+    emit(f"**{text}**", color=TITLE_COLOR, md="true")
 
 
 TITLE_ROW_MAX = 60
@@ -1147,7 +1154,7 @@ def _jira_url(key: str) -> str:
 
 
 def mine_drafts_block(entries: list[dict]) -> None:
-    emit(f"Your GitHub drafts ({len(entries)})")
+    section_title(f"Your GitHub drafts ({len(entries)})")
     for e in entries:
         emit(f"--{row_text(e)}", href=e["url"])
 
@@ -1414,8 +1421,7 @@ def action_rows(sections: dict, nick: dict[str, str], required: int = 2) -> None
     by = {c: [e for e in rows if e.get("color") == c] for c in priority.COLORS}
     for c in (priority.RED, priority.YELLOW, priority.GREEN):
         if by[c]:
-            emit(f"{priority.PRIORITY_NAMES[c]} ({_pr_count(by[c])})", color="#888888",
-                 size="12")
+            section_title(f"{priority.PRIORITY_NAMES[c]} ({_pr_count(by[c])})")
             for e in by[c]:
                 entry_block(e, nick, required)
     if not any(by.values()):
@@ -1428,7 +1434,7 @@ def mine_rows(sections: dict, nick: dict[str, str], required: int = 2) -> None:
     always in view."""
     rows = sections.get("notes_mine") or []
     if rows:
-        emit(f"{priority.MINE_WAITING_NAME} ({_pr_count(rows)})", color="#888888", size="12")
+        section_title(f"{priority.MINE_WAITING_NAME} ({_pr_count(rows)})")
         for e in rows:
             entry_block(e, nick, required)
 
@@ -1442,14 +1448,14 @@ def note_rows(sections: dict, nick: dict[str, str], required: int = 2) -> None:
     done_rows(sections.get("done") or [], nick)
     others = sections.get("notes_others") or []
     if others:
-        emit(f"{priority.NOT_ON_YOU_NAME} ({_pr_count(others)})", color="#888888")
+        section_title(f"{priority.NOT_ON_YOU_NAME} ({_pr_count(others)})")
         nested(lambda: [entry_block(e, nick, required) for e in others])
     if sections["mine_drafts"]:
         mine_drafts_block(sections["mine_drafts"])
     for key, name in (("approved", priority.approved_name(required)),
                       ("nothing", priority.NOTHING_NAME)):
         if sections.get(key):
-            emit(f"{name} ({len(sections[key])})", color="#888888")
+            section_title(f"{name} ({len(sections[key])})")
             for e in sections[key]:
                 other_block(e, nick, depth=1)
 

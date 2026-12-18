@@ -108,7 +108,7 @@ class MenuRenderTest(unittest.TestCase):
         s = menu.build_sections(data, [], nick=NICK, now=NOW, autofix_jobs=jobs)
         self.assertEqual(s["title"], "🔴1")
         lines = self.render(menu.action_rows, s, NICK, 2)
-        self.assertEqual(lines[0].split(" | ")[0], "Do now (1)")
+        self.assertEqual(lines[0].split(" | ")[0], "**Do now (1)**")
         self.assertTrue(lines[1].startswith(
             "🔴 Answer 1 nit (auto-fix stopped): total the cart (api) · Woods · "))
         self.assertIn("Why it's red: Claude couldn't auto-fix Woods's nit: Claude disagrees",
@@ -133,7 +133,7 @@ class MenuRenderTest(unittest.TestCase):
         top = [x.split(" | ")[0] for x in lines if not x.startswith("--")]
         self.assertTrue(top[0].startswith("✅ total the cart (api) · "))
         done_at = next(i for i, x in enumerate(top) if x.startswith("✅ total the cart"))
-        self.assertLess(done_at, top.index("Already 2+ approvals (1)"))
+        self.assertLess(done_at, top.index("**Already 2+ approvals (1)**"))
         row_line = next(x for x in lines if x.startswith("✅ total the cart"))
         self.assertIn("Fixed Woods's nit · pushed a1b2c3d, replied, resolved", row_line)
         self.assertIn("----Commit a1b2c3d | href=https://github.com/acme/api/commit/a1b2c3d4e5", lines)

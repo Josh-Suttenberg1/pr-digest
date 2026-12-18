@@ -118,7 +118,7 @@ class GroupedTest(unittest.TestCase):
             menu.mine_rows(s, {}, 2)
         lines = [x.split(" | ")[0] for x in out.getvalue().splitlines()]
         top = [x for x in lines if not x.startswith("--")]
-        self.assertEqual(top[0], "Your PRs: waiting or ready (2)")   # no dot on either PR
+        self.assertEqual(top[0], "**Your PRs: waiting or ready (2)**")   # no dot on either PR
         self.assertEqual(top[1], "📘 ABC-1 the story · story · 2 sub-tasks")
         self.assertTrue(top[2].startswith(menu.TREE_INDENT + "├ " + menu.NO_DOT + "be part (api) · "))
         self.assertTrue(top[3].startswith(menu.TREE_INDENT + "└ " + menu.NO_DOT + "fe part (web) · "))

@@ -165,7 +165,7 @@ class BuildSectionsTest(unittest.TestCase):
                 unittest.mock.patch.object(menu, "_reviews_on", return_value=False):
             menu.note_rows(s, {}, required=3)
         top = [x.split(" | ")[0] for x in out.getvalue().splitlines() if not x.startswith("--")]
-        self.assertEqual(top[-2:], ["Already 3+ approvals (1)", "Nothing needed (1)"])
+        self.assertEqual(top[-2:], ["**Already 3+ approvals (1)**", "**Nothing needed (1)**"])
 
     def test_others_prs_split_between_action_and_notifications(self):
         import contextlib
@@ -186,12 +186,12 @@ class BuildSectionsTest(unittest.TestCase):
                if not x.startswith("--") and "Dismiss" not in x]
         # the review you owe is green: folded into When you have time
         # the green review you owe is listed in full under its header, not folded away
-        self.assertEqual(top[0], "When you have time (1)")
+        self.assertEqual(top[0], "**When you have time (1)**")
         self.assertTrue(top[1].startswith("🟢 Review: thing (api) · dev"))
-        self.assertEqual(top[2], "Others' PRs, not on you yet (1)")
+        self.assertEqual(top[2], "**Others' PRs, not on you yet (1)**")
         self.assertTrue(any(x.startswith("--" + menu.NO_DOT) and "(api) · Waiting on dev" in x
                             for x in out.getvalue().splitlines()))
-        self.assertEqual(top[-1], "Already 2+ approvals (1)")
+        self.assertEqual(top[-1], "**Already 2+ approvals (1)**")
         nested = [x for x in out.getvalue().splitlines() if x.startswith("--⚪ ") and "pull/3" in x]
         self.assertEqual(len(nested), 1)        # the ⚪ row sits inside the submenu
         self.assertIn("href=https://github.com/acme/api/pull/3", nested[0])  # the row opens it
@@ -589,3 +589,14 @@ class GitHubErrorTest(unittest.TestCase):
         with self.assertRaises(gh_prs.DigestError) as err:
             gh_prs._raise_for_api_errors(self.response(403, "Resource not accessible"))
         self.assertIn("scope", str(err.exception))
+
+
+class SectionTitleTest(unittest.TestCase):
+    def test_a_title_is_bold_blue_and_never_a_bare_disabled_line(self):
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            menu.section_title("Do now (2)")
+        self.assertEqual(out.getvalue().strip(),
+                         f"**Do now (2)** | color={menu.TITLE_COLOR} md=true")

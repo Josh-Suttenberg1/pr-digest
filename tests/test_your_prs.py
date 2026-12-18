@@ -212,10 +212,10 @@ class YourPrsSectionTest(unittest.TestCase):
             menu.note_rows(s, {}, 2)
         top = [x.split(" | ")[0].strip("─ ") for x in out.getvalue().splitlines()
                if not x.startswith("--") and "Dismiss" not in x]
-        self.assertEqual(top[0], "Do now (1)")
+        self.assertEqual(top[0], "**Do now (1)**")
         self.assertTrue(top[1].startswith("🔴 Answer 1 question: thing 4 (UI) · "))
         # every other PR of yours stays in view, under its own header
-        self.assertEqual(top[2], "Your PRs: waiting or ready (2)")
+        self.assertEqual(top[2], "**Your PRs: waiting or ready (2)**")
         self.assertEqual([x.split(" · ")[0].strip(menu.NO_DOT) for x in top[3:]],
                          ["thing 2 (UI)", "thing 1 (UI)"])
 
