@@ -129,11 +129,12 @@ def response_needs_you(response: str) -> bool:
 
 # What a nit is, for Claude's `optional` verdict: a change that can be ignored.
 NIT_DEFINITION = (
-    "a nit: formatting, naming, removing duplication or pulling shared code into a "
-    "helper, or a similar change that leaves behavior and meaning alone. Updating an "
-    "out-of-date or wrong PR description is a nit too. In-code documentation (a comment, "
-    "docstring, README or doc file) that says something wrong is not a nit, nor is anything "
-    "that changes what the code does")
+    "a nit: the wording of a comment, a variable or function name, formatting, or a small "
+    "local repeat: a change that leaves behavior and meaning alone and is safe to apply "
+    "without review. Updating an out-of-date or wrong PR description is a nit too. "
+    "In-code documentation (a comment, docstring, README or doc file) that says something "
+    "wrong is not a nit, nor is larger code structure, replacing custom code with a library, "
+    "or anything that changes what the code does")
 
 
 def is_optional(body: str, judged: bool | None = None, required: bool = False) -> bool:
