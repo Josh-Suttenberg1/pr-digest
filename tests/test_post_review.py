@@ -71,13 +71,44 @@ class PayloadTest(unittest.TestCase):
             {"n": 3, "path": "a", "line": 11, "body": "not ticked"}]}
         body = P.payload(data, [1, 2], "REQUEST_CHANGES", {"a": {10, 11}})
         self.assertEqual(body["comments"], [{"path": "a", "line": 10, "side": "RIGHT",
-                                             "body": f"in\n\n{P.FOOTER}"}])
-        self.assertIn("**`b:5`**: out", body["body"])
+                                             "body": f"**Comment 1:** in\n\n{P.FOOTER}"}])
+        self.assertIn("**Comment 2:** (`b:5`) out", body["body"])
         self.assertTrue(body["body"].startswith("S."))
         self.assertTrue(body["body"].endswith(P.FOOTER))
         self.assertNotIn("not ticked", json.dumps(body))
         self.assertEqual(body["event"], "REQUEST_CHANGES")
         self.assertEqual(body["commit_id"], HEAD)
+
+    def test_comments_are_numbered_from_start_and_lead_with_their_label(self):
+        data = {"head": HEAD, "summary": "", "comments": [
+            {"n": 2, "path": "a", "line": 10, "body": "Suggestion (pre-existing): use the helper."},
+            {"n": 5, "path": "a", "line": 11, "body": "**Nit:** rename it."},
+            {"n": 7, "path": "b", "line": 1, "body": "Blocking: out of the diff."}]}
+        body = P.payload(data, [2, 5, 7], "COMMENT", {"a": {10, 11}}, start=4)
+        self.assertEqual([c["body"].split("\n")[0] for c in body["comments"]],
+                         ["**Comment 4 · Suggestion (pre-existing):** use the helper.",
+                          "**Comment 5 · Nit:** rename it."])
+        self.assertIn("**Comment 6 · Blocking:** (`b:1`) out of the diff.", body["body"])
+
+    def test_references_resolve_to_posted_numbers_and_link_when_known(self):
+        num = {3: 8, 4: 9}
+        urls = {2: "https://x/r2", 9: "https://x/r9"}
+        self.assertEqual(
+            P.render("Same as {{comment:3}} and {{comment:4}}; see comment 2.", num, urls),
+            "Same as comment 8 and [comment 9](https://x/r9); see [comment 2](https://x/r2).")
+        self.assertEqual(P.render("Like {{comment:6}}.", num, urls), "Like a related point.")
+        self.assertEqual(P.render("[comment 2](https://x/r2) stays.", num, urls),
+                         "[comment 2](https://x/r2) stays.")
+
+    def test_earlier_numbers_come_from_your_comments_and_review_bodies(self):
+        mine = [{"body": "**Comment 1 · Nit:** a", "html_url": "u#discussion_r1"},
+                {"body": "Unnumbered, from before.", "html_url": "u#discussion_r2"},
+                {"body": "S.\n\n**Comment 2 · Blocking:** (`b:1`) c", "html_url": "u#pullrequestreview-3"},
+                {"body": "Reply that mentions comment 7 later", "html_url": "u#discussion_r4"}]
+        self.assertEqual(P.earlier(mine), {1: "u#discussion_r1", 2: "u#pullrequestreview-3"})
+
+    def test_the_page_shows_placeholders_by_draft_number(self):
+        self.assertEqual(P.shown("As in {{comment:2}}."), "As in comment [#2].")
 
     def test_a_bare_file_name_resolves_to_the_one_changed_file(self):
         lines = {"src/main/Foo.scala": {3}, "src/test/Bar.scala": {1}, "a/Dup.scala": {1},
@@ -102,18 +133,28 @@ class PostTest(Base):
         self.sha = P.text_sha(P.comments_path(self.draft).read_text())
         self.live = {"state": "OPEN", "headRefOid": HEAD, "author": {"login": "dev"}}
 
+    mine: list = []
+    posted: list = []
+
     def gh(self, args, lines=False):
         if args[0] == "pr":
             return self.live
         self.assertTrue(lines)       # --paginate prints one object per line
-        return [{"filename": "src/A.scala", "patch": "@@ -1 +10 @@\n+x"}]
+        path = args[2]
+        if path.endswith("/files"):
+            return [{"filename": "src/A.scala", "patch": "@@ -1 +10 @@\n+x"},
+                    {"filename": "src/B.scala", "patch": "@@ -1 +99 @@\n+z"}]
+        if "/reviews/" in path:
+            return self.posted
+        return [c for c in self.mine if path.endswith(c["kind"])]
 
     def post(self, picks=(1,), event="REQUEST_CHANGES", sha=None):
         runs = []
 
         def run(argv, **kw):
             runs.append(argv)
-            return mock.Mock(returncode=0, stdout="https://github.com/acme/api/pull/7#r1\n")
+            return mock.Mock(returncode=0,
+                             stdout="https://github.com/acme/api/pull/7#pullrequestreview-55\n")
         rc = P.post(self.draft, list(picks), event, sha or self.sha, CFG, gh=self.gh, run=run)
         posts = [a for a in runs if a[:4] == ["gh", "api", "-X", "POST"]]
         return rc, posts, runs
@@ -130,6 +171,32 @@ class PostTest(Base):
         self.assertEqual(saved["posted_picks"], [1])
         rc, posts, _ = self.post(sha=P.text_sha(P.comments_path(self.draft).read_text()))
         self.assertEqual((rc, posts), (1, []))           # already posted
+
+    def test_numbers_follow_earlier_rounds_and_references_get_linked(self):
+        data = json.loads(P.comments_path(self.draft).read_text())
+        data["comments"][1]["body"] = "Nit: rename it, as in {{comment:1}}."
+        P.comments_path(self.draft).write_text(json.dumps(data))
+        sha = P.text_sha(P.comments_path(self.draft).read_text())
+        self.mine = [{"kind": "comments", "body": "**Comment 2 · Nit:** old",
+                      "html_url": "https://github.com/acme/api/pull/7#discussion_r2"}]
+        self.posted = [
+            {"id": 31, "body": "**Comment 3:** This drops rows; keep them.\n\n" + P.FOOTER,
+             "html_url": "https://github.com/acme/api/pull/7#discussion_r31"},
+            {"id": 32, "body": "**Comment 4 · Nit:** rename it, as in comment 3.\n\n" + P.FOOTER,
+             "html_url": "https://github.com/acme/api/pull/7#discussion_r32"}]
+        rc, posts, runs = self.post(picks=(1, 2), event="COMMENT", sha=sha)
+        self.assertEqual(rc, 0)
+        [argv] = posts
+        sent = json.loads(Path(argv[argv.index("--input") + 1]).read_text())
+        self.assertEqual([c["body"].split("\n")[0] for c in sent["comments"]],
+                         ["**Comment 3:** This drops rows; keep them.",
+                          "**Comment 4 · Nit:** rename it, as in comment 3."])
+        [patch] = [a for a in runs if a[:4] == ["gh", "api", "-X", "PATCH"]]
+        self.assertEqual(patch[4], "repos/acme/api/pulls/comments/32")
+        self.assertIn("as in [comment 3](https://github.com/acme/api/pull/7#discussion_r31).",
+                      patch[6])
+        saved = json.loads(P.comments_path(self.draft).read_text())
+        self.assertEqual(saved["posted_numbers"], {"1": 3, "2": 4})
 
     def test_nothing_posts_when_anything_changed(self):
         cases = {

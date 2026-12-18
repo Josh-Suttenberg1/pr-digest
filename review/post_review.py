@@ -16,6 +16,13 @@ both started from the draft's page (review/view_draft.py):
             the PR moved on, or it isn't open. A comment whose line GitHub can't anchor
             (outside the diff) goes into the review body under its `file:line`.
 
+Numbering and links. Each posted comment leads with "Comment N · <label>:", N counting on
+from the highest number already on your earlier comments on the PR, so a reviewer can say
+"comment 3" across rounds. A prepared comment refers to another finding with a
+`{{comment:<draft n>}}` placeholder; posting turns it into "comment N", then edits the
+posted comments once GitHub has given them URLs so every reference links to its comment.
+A plain "comment N" that names one of your earlier comments is linked the same way.
+
 A self-review (your own PR) never gets either step.
 """
 
@@ -36,6 +43,16 @@ import settings  # noqa: E402
 from review import record as rec_mod  # noqa: E402
 
 FOOTER = "Drafted with Claude 🤖"
+# A prepared comment's reference to another finding, by the draft's finding number.
+REF = re.compile(r"\{\{\s*comment\s*:\s*(\d+)\s*\}\}", re.I)
+# A comment's own number, at the start of a line of one of your comments.
+_OWN_NUMBER = re.compile(r"(?im)^[\s*_\[(]*comment\s*#?(\d+)\b")
+# A plain "comment 3" in running text that isn't already a link.
+_PLAIN_REF = re.compile(r"(?<![\[\w])([Cc]omment\s+#?(\d+))\b(?!\]\()")
+# The label a prepared comment leads with, and any "(pre-existing)" qualifier.
+_LEAD_LABEL = re.compile(
+    r"^\s*\**\s*(blocking|suggestion|nit|product question|code question)"
+    r"((?:\s*\([^)\n]{1,40}\))?)\s*:\s*\**\s*", re.I)
 EVENTS = ("COMMENT", "REQUEST_CHANGES", "APPROVE")
 _HEADER = re.compile(r"·\s*(?P<owner>[\w.-]+)/(?P<repo>[\w.-]+)#(?P<number>\d+)\s*·.*?head\s+(?P<head>[0-9a-f]{7,40})")
 
@@ -128,6 +145,10 @@ Rules:
 - Strip reviewer-facing meta: no "I verified", "as you asked", evidence logs, cost or verifier
   notes, mentions of the draft or of Claude, and no "**Bug** ·"-style type label at the start
   of a finding.
+- When a comment refers to another finding in the list, write {{{{comment:N}}}} with that
+  finding's number, e.g. "the same fix as {{{{comment:2}}}}". Never write "comment N", "see
+  above" or "as I said" without the placeholder: posting numbers the comments and turns
+  each placeholder into a link. Don't number the comments yourself.
 - Every comment starts with the label word for its finding's severity, no emoji:
   "Blocking: " (blocking), "Suggestion: " (suggestion), "Nit: " (nit). A decision
   starts with "Product question: " when it asks how the feature should behave, or
@@ -277,23 +298,122 @@ def resolve_path(path: str | None, lines: dict[str, set[int]]) -> str | None:
     return tails[0] if len(tails) == 1 else path
 
 
-def payload(data: dict, picks: list[int], event: str, lines: dict[str, set[int]]) -> dict:
+def earlier(mine: list[dict]) -> dict[int, str]:
+    """Comment number -> URL, from your comments already on the PR (`{body, html_url}`
+    for inline comments and review bodies). An inline comment's number is the one it
+    leads with; a review body can hold several, one per line."""
+    out: dict[int, str] = {}
+    for c in mine:
+        body, url = c.get("body") or "", c.get("html_url") or ""
+        found = _OWN_NUMBER.findall(body)
+        if "#discussion_r" in url:
+            found = found[:1] if _OWN_NUMBER.match(body) else []
+        for k in found:
+            out.setdefault(int(k), url)
+    return out
+
+
+def numbering(chosen: list[int], start: int) -> dict[int, int]:
+    """Draft finding number -> posted comment number, in draft order from `start`."""
+    return {n: start + i for i, n in enumerate(sorted(chosen))}
+
+
+def render(body: str, num: dict[int, int], urls: dict[int, str]) -> str:
+    """`body` with its references resolved: a placeholder becomes "comment N", linked
+    when N's URL is known; a plain "comment N" naming a known comment is linked."""
+    def plain(m):
+        url = urls.get(int(m.group(2)))
+        return f"[{m.group(1)}]({url})" if url else m.group(0)
+
+    def placeholder(m):
+        k = num.get(int(m.group(1)))
+        if k is None:
+            return "a related point"
+        return f"[comment {k}]({urls[k]})" if k in urls else f"comment {k}"
+    return REF.sub(placeholder, _PLAIN_REF.sub(plain, body))
+
+
+def headed(body: str, k: int, where: str = "") -> str:
+    """`body` led by "**Comment k · <label>:**", and its `where` after that when the
+    comment goes in the review body."""
+    m = _LEAD_LABEL.match(body)
+    label = ""
+    if m:
+        word = " ".join(w.capitalize() if i == 0 else w.lower()
+                        for i, w in enumerate(m.group(1).split()))
+        label = f" · {word}{m.group(2)}"
+        body = body[m.end():]
+    head = f"**Comment {k}{label}:**"
+    return f"{head} {where} {body}" if where else f"{head} {body}"
+
+
+def shown(body: str) -> str:
+    """A prepared comment as the draft page shows it: placeholders by draft number."""
+    return REF.sub(lambda m: f"comment [#{m.group(1)}]", body)
+
+
+def payload(data: dict, picks: list[int], event: str, lines: dict[str, set[int]],
+            start: int = 1, urls: dict[int, str] | None = None) -> dict:
     """The review's JSON for GitHub: ticked comments inline where their line is in the
-    diff, the rest in the body under their `file:line`."""
-    chosen = [c for c in data["comments"] if c["n"] in picks]
+    diff, the rest in the body under their `file:line`, each numbered from `start`
+    with its references resolved against `urls`."""
+    urls = urls or {}
+    chosen = sorted((c for c in data["comments"] if c["n"] in picks), key=lambda c: c["n"])
+    num = numbering([c["n"] for c in chosen], start)
     inline, loose = [], []
     for c in chosen:
+        text = render(c["body"], num, urls)
         path = resolve_path(c.get("path"), lines)
         if path and c.get("line") and int(c["line"]) in lines.get(path, set()):
             inline.append({"path": path, "line": int(c["line"]), "side": "RIGHT",
-                           "body": with_footer(c["body"])})
+                           "body": with_footer(headed(text, num[c["n"]]))})
         else:
             where = f"`{c['path']}:{c['line']}`" if c.get("path") and c.get("line") else (
                 f"`{c['path']}`" if c.get("path") else "")
-            loose.append(f"**{where}**: {c['body']}" if where else c["body"])
-    parts = [data.get("summary") or ""] + loose
+            loose.append(headed(text, num[c["n"]], f"({where})" if where else ""))
+    parts = [render(data.get("summary") or "", num, urls)] + loose
     body = with_footer("\n\n".join(p for p in parts if p)) if any(parts) else FOOTER
     return {"commit_id": data["head"], "event": event, "body": body, "comments": inline}
+
+
+def link_posted(repo: str, number: int, review_url: str, data: dict, picks: list[int],
+                event: str, lines: dict[str, set[int]], start: int, old: dict[int, str],
+                sent: dict, gh, run) -> list[str]:
+    """Edit the review just posted so each reference to one of its own comments links
+    to it. Returns what failed, for a banner; the review itself already went out."""
+    m = re.search(r"pullrequestreview-(\d+)", review_url)
+    if not m:
+        return ["the review's id isn't in its URL"]
+    rid = m.group(1)
+    posted = gh(["api", "--paginate", f"repos/{repo}/pulls/{number}/reviews/{rid}/comments",
+                 "--jq", ".[] | {id, body, html_url}"], lines=True) or []
+    urls = dict(old)
+    by_k = {}
+    for c in posted:
+        hit = _OWN_NUMBER.match(c.get("body") or "")
+        if hit:
+            urls[int(hit.group(1))] = c["html_url"]
+            by_k[int(hit.group(1))] = c
+    for k in _OWN_NUMBER.findall(sent["body"]):
+        urls.setdefault(int(k), review_url)
+    again = payload(data, picks, event, lines, start, urls)
+    from review import review_pr
+    env = review_pr._env()
+    failed = []
+    for c in again["comments"]:
+        hit = _OWN_NUMBER.match(c["body"])
+        live = by_k.get(int(hit.group(1))) if hit else None
+        if live and live.get("body") != c["body"]:
+            proc = run(["gh", "api", "-X", "PATCH", f"repos/{repo}/pulls/comments/{live['id']}",
+                        "-f", f"body={c['body']}"], capture_output=True, text=True, env=env)
+            if proc.returncode != 0:
+                failed.append(f"comment {hit.group(1)}")
+    if again["body"] != sent["body"]:
+        proc = run(["gh", "api", "-X", "PUT", f"repos/{repo}/pulls/{number}/reviews/{rid}",
+                    "-f", f"body={again['body']}"], capture_output=True, text=True, env=env)
+        if proc.returncode != 0:
+            failed.append("the review body")
+    return failed
 
 
 def post(draft: Path, picks: list[int], event: str, expect_sha: str, cfg: dict | None = None,
@@ -348,7 +468,15 @@ def _post(draft: Path, picks: list[int], event: str, expect_sha: str, cfg: dict,
         files = gh(["api", "--paginate", f"repos/{repo}/pulls/{data['number']}/files",
                     "--jq", ".[] | {filename, patch}"], lines=True)
         lines = anchorable({f["filename"]: f.get("patch") or "" for f in files or []})
-        body = payload(data, picks, event, lines)
+        me = cfg.get("me") or ""
+        mine = []
+        for what in ("comments", "reviews"):
+            mine += gh(["api", "--paginate", f"repos/{repo}/pulls/{data['number']}/{what}",
+                        "--jq", f'.[] | select(.user.login == "{me}") | {{body, html_url}}'],
+                       lines=True) or []
+        old = earlier(mine)
+        start = max(old, default=0) + 1
+        body = payload(data, picks, event, lines, start, old)
     except PostError as exc:
         notify.banner(title, draft.stem, str(exc)[:200], run=run)
         print(f"refused: {exc}", file=sys.stderr)
@@ -364,7 +492,19 @@ def _post(draft: Path, picks: list[int], event: str, expect_sha: str, cfg: dict,
         return 1
     url = proc.stdout.strip()
     data.update(posted_url=url, posted_at=int(time.time()), posted_picks=picks,
-                posted_event=event)
+                posted_event=event, posted_numbers=numbering(picks, start))
     path.write_text(json.dumps(data, indent=2) + "\n")
+    linked = [c for c in data["comments"] if c["n"] in picks
+              and (REF.search(c["body"]) or _PLAIN_REF.search(c["body"]))]
+    if linked or REF.search(data.get("summary") or ""):
+        try:
+            failed = link_posted(repo, data["number"], url, data, picks, event, lines, start,
+                                 old, body, gh, run)
+        except Exception as exc:  # noqa: BLE001 — the review is out; say what's missing
+            failed = [str(exc)[:120]]
+        if failed:
+            notify.banner("⚠️ Review posted, links missing", draft.stem,
+                          "Not linked: " + ", ".join(failed), href=url, run=run)
+            return 0
     notify.banner("✅ Review posted", draft.stem, url, href=url, run=run)
     return 0

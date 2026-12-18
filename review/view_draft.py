@@ -274,11 +274,13 @@ def review_panel(path: Path, cfg: dict | None = None) -> str:
             f'<label class="pick"><input type="checkbox" name="pick" value="{c["n"]}" '
             f'data-blocking="{1 if c.get("severity") == "blocking" else 0}">'
             f'<div><span class="where">{c["n"]}. {mark} {html.escape(where)}</span>'
-            f'<pre>{html.escape(pr_mod.with_footer(c["body"]))}</pre></div></label>')
+            f'<pre>{html.escape(pr_mod.with_footer(pr_mod.shown(c["body"])))}</pre></div></label>')
     summary = html.escape(data.get("summary") or "")
     return f"""<div class="send-box"><h3>Post review: tick the comments to post</h3>
 <p class="hint">Posts to {target}. Review body: {summary} (plus the footer). A comment whose
-line isn't in the diff goes in the review body under its file:line.</p>
+line isn't in the diff goes in the review body under its file:line. Posting numbers the
+ticked comments ("Comment N · Label:"), counting on from your earlier comments on this PR,
+and turns each "comment [#n]" into a link to that comment.</p>
 {''.join(rows)}
 <div class="post-row">
   <select id="event">

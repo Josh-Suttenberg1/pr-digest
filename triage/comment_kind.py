@@ -38,19 +38,23 @@ _ALIASES = {"nit": "nit", "nitpick": "nit", "minor": "nit",
             "blocking": "blocking", "blocker": "blocking", "must fix": "blocking",
             "must-fix": "blocking"}
 
-# A leading label: optional markdown emphasis or brackets, an optional numbering such
-# as "Comment 3 · ", the word, an optional ", non-blocking", "(non-blocking)" or
-# "(pre-existing)" qualifier, then ":" or a closing bracket. "Product question" and
-# "Code question" are both questions. "Nit picking aside"
-# doesn't match; "**Nit:**", "[nit]", "Nit, non-blocking:", "Blocking (pre-existing):"
-# and "**Comment 3 · Suggestion:**" do. A pre-existing comment keeps the kind of its
-# label: "Blocking (pre-existing):" is blocking.
+# A leading label, in any of the forms reviewers write it. In order:
+#   - optional markdown emphasis or brackets
+#   - an optional comment number, in any spelling: "Comment 3 · ", "**Comment 3** · ",
+#     "Comment #3: ", "3. ", "#3 "
+#   - the label word: "Product question" and "Code question" are both questions
+#   - an optional qualifier: ", non-blocking" or any short parenthetical, such as
+#     "(pre-existing)" or "(pre-existing, follow-up)"; the label's kind stands, so
+#     "Blocking (pre-existing):" is blocking
+#   - ":", a closing bracket, or a dash followed by a space ("Nit — rename it")
+# "Nit picking aside" and "2 calls here" don't match.
+_NUMBER = r"(?:(?:comment\s*)?#?\d+[\s*_\])]*[·•:.)\-–—]?[\s*_\[(]*)?"
 _LABEL = re.compile(
-    r"^[\s*_\[(]*(?:comment\s*\d+\s*[·•\-–—]\s*)?"
+    r"^[\s*_\[(]*" + _NUMBER +
     r"(product[- ]question|code[- ]question|nitpick|nit|minor|suggestion|suggest|question|q"
     r"|blocking|blocker|must[- ]fix)"
-    r"(?:\s*[,(]\s*(?:non[- ]?blocking|optional|minor|pre[- ]?existing)\s*\)?)?"
-    r"\s*(?:[:\])]|\*\*\s*:|:\s*\*\*)[\s*_\])]*",
+    r"(?:\s*,\s*(?:non[- ]?blocking|optional|minor)|\s*\([^)\n]{1,40}\))?"
+    r"[\s*_]*(?::|[\])]|[-–—](?=\s))[\s*_\])]*",
     re.IGNORECASE,
 )
 
