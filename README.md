@@ -410,10 +410,10 @@ With `[review] auto_draft = true`, the watcher's tick also runs `review/auto_dra
 ### A batch of PRs at once
 
 When someone hands you a list of PRs to review, `bin/review-batch` sorts them by what
-their drafts say: ✅ approve as is (no open finding above a nit), 💬 discuss (open
-advisories and decisions, each listed in the reviewer's words), 🛑 changes needed (an
-open blocking finding), ⏳ reviewing, 👍 you approved, ⚫ closed. Each drafted PR links
-its draft page. It starts a review (`menubar.sh --review`) only for a PR whose draft is
+their drafts say: ✅ no findings, 🔵 nits only, 💬 discuss (an open advisory or
+decision), 🛑 changes needed (an open blocking finding), ⏳ reviewing, 👍 you approved,
+⚫ closed. Every open finding, nits included, is listed under its PR in the reviewer's
+words, and each drafted PR links its draft page. It starts a review (`menubar.sh --review`) only for a PR whose draft is
 missing or out of date, and calls no model itself.
 
 ```bash
@@ -556,7 +556,7 @@ The tool exits non-zero with a clear message on:
 | `swiftbar_plugin.py` | The SwiftBar menu: fetch, sort into sections, render. |
 | `review/review_pr.py`, `bin/review-pr` | Runs the reviewer and verifier agents and saves the draft. |
 | `review/auto_draft.py`, `review/interdiff.py`, `review/update_review.py`, `review/record.py` | Automatic drafts and their updates on new commits; the per-PR record of what was reviewed. |
-| `review/batch.py`, `bin/review-batch` | Sorts a pasted batch of PRs into approve / discuss / changes from their drafts. |
+| `review/batch.py`, `bin/review-batch` | Sorts a pasted batch of PRs into no findings / nits only / discuss / changes from their drafts. |
 | `review/view_draft.py`, `url-handler/` | Draft pages in the browser + the `prdigest://` handler for Discuss with Claude. |
 | `status_report.py` | Writes `output/status/` on each menu refresh: one plain-text file per PR saying where the menu put it and why, plus `index.md`, for Claude sessions to read. |
 | `triage/` | Whose move is it: reviews you owe (`reviews.py`), your PRs waiting on you (`mine.py`). |

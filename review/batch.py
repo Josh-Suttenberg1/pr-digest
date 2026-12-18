@@ -8,17 +8,18 @@ For a list of PRs someone asks you to review, all at once. It finds every GitHub
 link (or `repo#n`) in the text, checks each PR's draft against the PR's live head, and
 prints the PRs in groups:
 
-  ✅ Approve as is      the current draft has no open finding above a nit
-  💬 Discuss            an open advisory or decision; each one is listed, in the
-                        reviewer's own words, so you can tell whether it's worth a session
-  🛑 Changes needed     an open blocking finding (listed the same way)
+  ✅ No findings        the current draft has no open finding at all
+  🔵 Nits only          open nits and nothing bigger
+  💬 Discuss            an open advisory or decision
+  🛑 Changes needed     an open blocking finding
   ⏳ Reviewing          no draft for the current head: one is already running, or this
                         run started one (review-drafter/menubar.sh --review, the menu's
                         own path, so the menu shows its progress)
   👍 You approved       your latest decision on the PR is an approval
   ⚫ Closed             merged or closed
 
-Each drafted PR links its draft page (review/view_draft.py, re-rendered here so it is
+Every open finding of a drafted PR is listed under it, one line each in the reviewer's
+own words (its first sentence), nits included. Each drafted PR links its draft page (review/view_draft.py, re-rendered here so it is
 current), which has the PR link, the Post review panel and Discuss with Claude. Nothing
 here calls a model or posts anything; the only side effect is starting reviews for PRs
 whose draft is missing or out of date.
@@ -49,13 +50,17 @@ _KEY = re.compile(r"\b([A-Z][A-Z0-9]+-\d+)\b")
 _KIND = re.compile(r"^\*\*([^*]+)\*\*\s*·\s*")
 
 GROUPS = [
-    ("approve", "✅ Approve as is"),
+    ("clean", "✅ No findings"),
+    ("nits", "🔵 Nits only"),
     ("discuss", "💬 Discuss"),
     ("changes", "🛑 Changes needed"),
     ("reviewing", "⏳ Reviewing"),
     ("approved", "👍 You approved"),
     ("closed", "⚫ Closed"),
 ]
+
+DRAFTED = ("clean", "nits", "discuss", "changes")
+ORDER = {"blocking": 0, "advisory": 1, "decision": 2, "nit": 3}
 
 
 def parse_targets(text: str) -> list[tuple[str, str, int]]:
@@ -91,7 +96,7 @@ def classify(pr: dict, rec: dict | None, me: str) -> str:
         return "changes"
     if c["advisory"] or c["decision"]:
         return "discuss"
-    return "approve"
+    return "nits" if c["nit"] else "clean"
 
 
 def count_words(c: dict) -> str:
@@ -153,9 +158,9 @@ def format_report(rows: list[dict]) -> str:
             if r.get("note"):
                 head += f" · {r['note']}"
             out.append(head)
-            if group in ("discuss", "changes"):
-                out.extend(finding_line(f) for f in open_findings(rec)
-                           if f.get("severity") != "nit")
+            if group in DRAFTED:
+                out.extend(finding_line(f) for f in sorted(
+                    open_findings(rec), key=lambda f: ORDER.get(f.get("severity"), 9)))
             link = r.get("page") or pr["url"]
             out.append("🔗")
             out.append(link)
@@ -237,7 +242,7 @@ def main(argv: list[str] | None = None) -> int:
         rec = review_record.load(repo, number)
         group = classify(pr, rec, me)
         note = ""
-        if group in ("approve", "discuss", "changes"):
+        if group in DRAFTED:
             note = count_words(review_record.counts(open_findings(rec)))
         elif group == "reviewing":
             stale = bool(rec and rec.get("head"))

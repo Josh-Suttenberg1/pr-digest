@@ -35,12 +35,13 @@ class ParseTest(unittest.TestCase):
 
 
 class ClassifyTest(unittest.TestCase):
-    def test_nits_only_is_approve(self):
-        self.assertEqual(B.classify(_pr(), _rec([_f("nit")]), "me"), "approve")
+    def test_nits_only_and_clean(self):
+        self.assertEqual(B.classify(_pr(), _rec([_f("nit")]), "me"), "nits")
+        self.assertEqual(B.classify(_pr(), _rec([]), "me"), "clean")
 
     def test_open_advisory_is_discuss_but_addressed_one_is_not(self):
         self.assertEqual(B.classify(_pr(), _rec([_f("advisory")]), "me"), "discuss")
-        self.assertEqual(B.classify(_pr(), _rec([_f("advisory", "addressed")]), "me"), "approve")
+        self.assertEqual(B.classify(_pr(), _rec([_f("advisory", "addressed")]), "me"), "clean")
 
     def test_decision_is_discuss_and_blocking_is_changes(self):
         self.assertEqual(B.classify(_pr(), _rec([_f("decision")]), "me"), "discuss")
@@ -70,19 +71,21 @@ class FormatTest(unittest.TestCase):
         self.assertEqual(B.clean_title("[WS-1, WS-2] Read x"), "Read x")
         self.assertEqual(B.clean_title("CONN-12: Fix y"), "Fix y")
 
-    def test_report_groups_lists_non_nit_findings_and_links(self):
-        rec = _rec([_f("advisory"), _f("nit", summary="**Convention** · nit: long line.")])
+    def test_report_groups_lists_every_open_finding_and_links(self):
+        rec = _rec([_f("nit", summary="**Convention** · nit: long line."), _f("advisory"),
+                    _f("advisory", "addressed", summary="**Bug** · Fixed one.")])
         rows = [{"group": "discuss", "pr": _pr(), "rec": rec, "page": "file:///d.html",
                  "note": "1 advisory, 1 nit"},
                 {"group": "reviewing", "pr": _pr(head="x"), "rec": None, "page": None,
                  "note": "no draft: review started"}]
         out = B.format_report(rows)
         self.assertIn("💬 Discuss (1)\n\nWS-9 · ui#1 · Do the thing · 1 advisory, 1 nit\n"
-                      "  🟡 b/c/D.elm:10 · Bug · It breaks.\n🔗\nfile:///d.html\n", out)
-        self.assertNotIn("long line", out)
+                      "  🟡 b/c/D.elm:10 · Bug · It breaks.\n"
+                      "  🔵 b/c/D.elm:10 · Convention · nit: long line.\n🔗\nfile:///d.html\n", out)
+        self.assertNotIn("Fixed one", out)
         self.assertIn("⏳ Reviewing (1)", out)
         self.assertIn("🔗\nhttps://github.com/avetta/ui/pull/1\n", out)
-        self.assertNotIn("Approve as is", out)
+        self.assertNotIn("Nits only", out)
 
 
 if __name__ == "__main__":
