@@ -193,8 +193,12 @@ mention** on others' PRs; **Address change request**, **Answer 2 nits, 1 questio
 kind, with "(auto-fix stopped)" when auto-fix gave up), **Nudge Mykal**, **Waiting on
 Kyler**, **Ready** on yours. A review's action names its draft only when it isn't
 ready ("First review (draft failed)"). The title drops its ticket keys and is the only
-part cut to fit. A row's submenu starts with repo#number, who opened it and the full
-title, then why it has its dot. A Jira story or a ticket with several PRs shows as a
+part cut to fit. Hovering a row shows its full title and why it has its dot. A row
+opens its PR, except a Replies to you row, which opens the newest reply (a PR comment
+or thread reply in words, before a bare push). Every line in a submenu does something
+when clicked: it opens a review, comment, reply, fix or page, or runs an action; facts
+with nothing to open (an auto-fix's steps, a reply as posted, what holds an approval
+back) are on hover instead. A Jira story or a ticket with several PRs shows as a
 📘 header row with its PRs under it.
 
 What each kind of row means:
@@ -223,7 +227,8 @@ What each kind of row means:
        🔴: a mention, a re-request, or an answer to (or code change under) any of your
        comments, blocking or not. The watcher
        drafts a reply to each response and each mention, and the submenu lists them,
-       then **Read Claude's follow-up** and **Open in Claude**. A response line opens
+       then **Read Claude's follow-up** (named "… and re-approve" or "… and send its
+       reply" when its page carries that button) and **Open in Claude**. A response line opens
        the author's exact reply (or, when they only pushed, the fix) and ends "· fixed
        in abc1234" when Claude found the commit that addressed your comment; hovering it
        shows 💬 their reply, 🔧 each fixing commit's diff scrolled to the line, and ↩︎

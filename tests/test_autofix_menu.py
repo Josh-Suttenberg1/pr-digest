@@ -111,12 +111,16 @@ class MenuRenderTest(unittest.TestCase):
         self.assertEqual(lines[0].split(" | ")[0], "**Your PRs (1)**")
         self.assertTrue(lines[1].startswith("🔴 api · Answer 1 nit (auto-fix stopped) · "))
         self.assertIn("total the cart · Woods", lines[1])
+        # why it's red is on hover over the row
         self.assertIn("Why it's red: Claude couldn't auto-fix Woods's nit: Claude disagrees",
-                      "\n".join(lines))
+                      lines[1])
         self.assertTrue(any("couldn’t auto-fix: Claude disagrees" in x for x in lines
                             if x.startswith("--Nit")))
-        self.assertIn("--Auto-fix (1) | color=#888888", lines)
-        self.assertTrue(any(x.startswith("----✗ assess") for x in lines))
+        # one line per comment: its auto-fix steps are on hover, not a second line
+        [nit] = [x for x in lines if x.startswith("--Nit")]
+        self.assertIn("Auto-fix: ✗ assess: Claude disagrees", nit)
+        self.assertFalse(any(x.startswith("--Auto-fix") for x in lines))
+        self.assertFalse(any(x.startswith("----") and x != "-----" for x in lines))
 
     def test_done_for_you_is_a_notification_before_nothing_needed_with_its_proof(self):
         done = fix("T1", "done", done_at=at(1), commit_sha="a1b2c3d4e5", resolved=True,
@@ -137,8 +141,9 @@ class MenuRenderTest(unittest.TestCase):
         row_line = next(x for x in lines if x.startswith("✅ api"))
         self.assertIn("Fixed Woods's nit · pushed a1b2c3d, replied, resolved", row_line)
         self.assertIn("----Commit a1b2c3d | href=https://github.com/acme/api/commit/a1b2c3d4e5", lines)
-        self.assertTrue(any(x.startswith("----Done — renamed t") for x in lines))
-        self.assertTrue(any(x.startswith("----Open the resolved thread") for x in lines))
+        thread = next(x for x in lines if x.startswith("----Open the resolved thread"))
+        self.assertIn(", re-requested Woods", thread)
+        self.assertIn("Done — renamed t", thread)       # the reply as posted, on hover
         dismiss = next(x for x in lines if "Dismiss · ABC-123" in x)
         self.assertIn("param1=--dismiss-done param2=a:jT1", dismiss)
 

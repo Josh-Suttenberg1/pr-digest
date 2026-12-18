@@ -723,42 +723,6 @@ def row_text(e: dict, limit: int = ROW_MAX) -> str:
     return head + " · ".join(before + [truncate(title, room)] + after)
 
 
-def opened(e: dict, nick: dict[str, str], now: datetime | None = None) -> str:
-    """'opened Nov 6 (6d) by Kyler' for a menu entry; no 'by' on your own PR. The
-    date is the triage's `opened_at` (created, or last marked ready for review, the
-    same stamp an owed row's age counts from), else when the PR was created: from the
-    review triage, your PR's row, or a follow-up job's PR snapshot. '' when neither
-    the date nor the author is known."""
-    st = e.get("st") or {}
-    row = e.get("row") or {}
-    pr = ((e.get("jobs") or [{}])[0].get("pr") or {}) if e.get("jobs") else {}
-    stamp = (st.get("opened_at") or st.get("created_at") or row.get("created_at")
-             or pr.get("created_at") or "")
-    author = "" if row else (st.get("author") or pr.get("author") or "")
-    parts = []
-    if stamp:
-        now = now or datetime.now().astimezone()
-        dt = priority._parse(stamp)
-        day = f"{dt.astimezone():%b} {dt.astimezone().day}" if dt else ""
-        a = priority.age(stamp, now)
-        if day:
-            parts.append("opened today" if a == "today" else f"opened {day} ({a})")
-    if author:
-        parts.append(f"by {_who(author, nick)}")
-    return " ".join(parts)
-
-
-def _pr_header(e: dict, nick: dict[str, str], sub: str = "--") -> None:
-    """The submenu's first lines: repo#number, when it was opened and by whom
-    (`opened`), and the full title; then why. `sub` is the submenu's prefix ("----"
-    for a row nested one level down)."""
-    o = opened(e, nick)
-    mid = f" · {sanitize(o)}" if o else ""
-    emit(f"{sub}{_key(e['url'])}{mid} · {truncate(sanitize(_title(e)), 80)}", href=e["url"])
-    if e.get("why"):
-        emit(f"{sub}{sanitize(e['why'])}", color="#888888")
-
-
 def _draft_actions(key: str, head: str, url: str, sub: str = "--",
                    offer_review: bool = True) -> None:
     """The review draft's actions: running (cancel), Read draft, Review with Claude
@@ -766,19 +730,20 @@ def _draft_actions(key: str, head: str, url: str, sub: str = "--",
     or the last attempt failed, and Open in Claude. `sub` is the submenu's prefix ("----"
     for a row nested one level down). `offer_review` False (a PR that needs nothing from
     you) leaves out Review with Claude and Re-run review: the auto-drafter starts one if
-    the PR comes back to you, and Open in Claude says when the draft is out of date."""
+    the PR comes back to you, and Open in Claude says when the draft is out of date.
+    Every line is something to click; a review the auto-drafter is running shows no line
+    (the row's action already says Claude is drafting it)."""
     status = review_status(key, head)
     if "running" in status:
         run = status["running"]
-        emit(f"{sub}Review running: {sanitize(run['step'])} · {fmt_dur(run['elapsed'])}",
-             color="#d29922")
         if not run.get("auto"):   # menubar.sh --cancel stops only a review it started
-            emit(f"{sub}Cancel this review", bash=str(REVIEW_MENU), param1="--cancel",
+            emit(f"{sub}Cancel the review ({sanitize(run['step'])}, "
+                 f"{fmt_dur(run['elapsed'])} in)", bash=str(REVIEW_MENU), param1="--cancel",
                  param2=key, terminal="false", refresh="true")
         return
     draft = status.get("draft")
     if draft and draft["path"]:
-        _read_item(f"{sub}Read draft", draft["path"])
+        _read_item(f"{sub}{_draft_label(draft)}", draft["path"])
     # A current draft needs no re-run: the auto-drafter redoes it when the PR moves.
     if _reviews_on() and offer_review and not draft:
         emit(f"{sub}Review with Claude", bash=str(REVIEW_MENU), param1="--review",
@@ -794,20 +759,13 @@ def _draft_actions(key: str, head: str, url: str, sub: str = "--",
                      _status_prompt(f"Let's look at the PR {url}.", url))
 
 
-def _draft_line(key: str, head: str) -> str:
-    """"Claude's draft: …" in words."""
-    status = review_status(key, head)
-    if "running" in status:
-        return f"Claude's draft: running, {fmt_dur(status['running']['elapsed'])} in"
-    draft = status.get("draft")
-    if draft:
-        summary = f" ({draft['severity']}: {draft['counts']})" if draft["counts"] else (
-            f" ({draft['severity']})" if draft["severity"] else "")
-        return ("Claude's draft: current" if draft["current"]
-                else "Claude's draft: for an older commit") + summary
-    if "failed" in status:
-        return f"Claude's draft: the last attempt failed ({sanitize(status['failed'])[:80]})"
-    return "Claude's draft: none yet"
+def _draft_label(draft: dict) -> str:
+    """"Read draft (nits only: 2 nits)", or "Read draft (older commit)" when the draft
+    is for an earlier head than the PR's."""
+    found = (f"{draft['severity']}: {draft['counts']}" if draft.get("counts")
+             else draft.get("severity") or "")
+    notes = [x for x in ("" if draft.get("current") else "older commit", found) if x]
+    return "Read draft" + (f" ({', '.join(notes)})" if notes else "")
 
 
 def _dismiss(e: dict, jobs: list[dict] = ()) -> None:
@@ -823,19 +781,20 @@ def _dismiss(e: dict, jobs: list[dict] = ()) -> None:
                   **params)
 
 
+def _tooltip(e: dict, *more: str) -> str:
+    """What a row shows on hover: the full title, why it has its dot, and any extra
+    facts. The submenu holds only things to click."""
+    parts = [_title(e), e.get("why") or "", e.get("tooltip") or "", *more]
+    return sanitize(" · ".join(x for x in parts if x))
+
+
 def owed_block(e: dict, nick: dict[str, str]) -> None:
-    """A review you owe: the reason in words, then the review draft and its actions."""
+    """A review you owe: the row opens the PR; its submenu holds the review draft's
+    actions. The PR's size and why it has its dot are in the row's tooltip."""
     st = e["st"]
     url = e["url"]
-    key = _key(url)
-    emit(row_text(e), href=url, tooltip=sanitize(e.get("tooltip") or ""))
-    _pr_header(e, nick)
-    if st.get("size"):
-        emit(f"--{st['size']}", color="#888888")
-    if _reviews_on():
-        emit(f"--{_draft_line(key, st.get('head_sha') or '')}", color="#888888")
-    emit("-----")
-    _draft_actions(key, st.get("head_sha") or "", url)
+    emit(row_text(e), href=url, tooltip=_tooltip(e, st.get("size") or ""))
+    _draft_actions(_key(url), st.get("head_sha") or "", url)
     _dismiss(e)
 
 
@@ -897,58 +856,46 @@ def draft_note(job: dict) -> str:
 
 
 def review_lines(row: dict, nick: dict[str, str], required: int) -> list[tuple[str, str]]:
-    """Where review of one of your PRs stands, as (text, link) lines: approvals with
-    their dates, change requests and whose move each is, and who hasn't reviewed."""
+    """Where review of one of your PRs stands, as (text, link) lines, each opening the
+    review it names: the approvals with their dates, and each change request with whose
+    move it is. Who hasn't reviewed yet is in the row itself ("Waiting on Kyler")."""
     url = row["url"]
-    requested = list(row.get("requested") or [])
     approvals = row.get("approvals") or []
-    decided = {a["author"] for a in approvals}
     lines = []
     if approvals:
         each = ", ".join(
             f"{_who(a['author'], nick)} {when(a.get('at'))}".strip()
             + ("" if a.get("on_head", True) else " (before the latest push)")
             for a in approvals)
-        lines.append((f"Approvals: {len(approvals)} of {required} ({each})",
+        count = (f"{len(approvals)}" if len(approvals) > required
+                 else f"{len(approvals)} of {required}")
+        lines.append((f"Approvals: {count} ({each})",
                       approvals[-1].get("url") or url))
-    else:
-        lines.append((f"Approvals: 0 of {required}", ""))
-    crs = []
     for b in row.get("blockers") or []:
-        decided.add(b["author"])
-        crs.append(f"{_who(b['author'], nick)} ({when(b.get('at'))}, answer, then re-request)")
+        lines.append((f"Change request: {_who(b['author'], nick)} {when(b.get('at'))}"
+                      " · answer, then re-request", b.get("url") or url))
     for b in row.get("answered_change_requests") or []:
-        decided.add(b["author"])
-        crs.append(f"{_who(b['author'], nick)} (you re-requested "
-                   f"{when(b.get('rerequested_at'))}, waiting on them)")
-    if crs:
-        lines.append(("Change requests: " + "; ".join(crs), ""))
-    pending = [r for r in requested if r not in decided]
-    if pending:
-        lines.append((f"Not reviewed yet: {_names(pending, nick)}", ""))
-    elif not decided:
-        lines.append(("No reviews yet and no one requested", ""))
+        lines.append((f"Change request: {_who(b['author'], nick)} · you re-requested "
+                      f"{when(b.get('rerequested_at'))}, waiting on them", b.get("url") or url))
     return lines
 
 
 def mine_block(e: dict, nick: dict[str, str], required: int) -> None:
-    """One of your PRs: the row, then a submenu with why it's red, where review
-    stands, every comment to answer (by its assessed category and effort, else its kind;
+    """One of your PRs: the row (why it has its dot on hover), then a submenu with where
+    review stands, every comment to answer (by its assessed category and effort, else its kind;
     linked to its thread), and a Claude session for working through them."""
     from triage import comment_kind as ck
     row = e["row"]
     url = row["url"]
-    emit(row_text(e), href=url)
-    _pr_header(e, nick)
+    emit(row_text(e), href=url, tooltip=_tooltip(e))
     for text, link in review_lines(row, nick, required):
-        emit(f"--{sanitize(text)}", href=link, color="" if link else "#888888")
+        emit(f"--{sanitize(text)}", href=link)
     asks = to_answer(row)
     fixes = shown_fixes(e.get("autofix") or [])
     by_thread = {j.get("thread_id"): j for j in fixes}
     drafts = answer_drafts(row, e.get("answers") or [])
     if asks:
         emit("-----")
-        emit(f"--To answer ({len(asks)})", color="#888888")
         for i in asks:
             where = f" · {Path(i['path']).name}" if i["path"] else ""
             job = by_thread.get(i["thread_id"]) if i["thread_id"] else None
@@ -956,9 +903,10 @@ def mine_block(e: dict, nick: dict[str, str], required: int) -> None:
             note = fix_state(job) if job else (draft_note(draft) if draft else "")
             note = f" · {truncate(sanitize(note), 60)}" if note else ""
             rated = job if (job or {}).get("effort") else (draft if (draft or {}).get("effort") else job)
+            tip = truncate(sanitize(i["body"]), 600) + (f" · Auto-fix: {fix_steps(job)}" if job else "")
             emit(f"--{comment_label(i['kind'], rated)} · {_who(i['author'], nick)}{where} — "
                  f"{truncate(sanitize(i['summary']), 80)}{note}",
-                 href=i["url"] or url, tooltip=truncate(sanitize(i["body"]), 600))
+                 href=i["url"] or url, tooltip=tip)
     for b in row.get("blockers") or []:
         draft = drafts.get(b.get("url") or "")
         if draft:
@@ -975,8 +923,10 @@ def mine_block(e: dict, nick: dict[str, str], required: int) -> None:
         for j in ready:
             _read_item(f"----{_who(j.get('actor') or '', nick)} · "
                        f"{truncate(sanitize(ck.summary(j.get('body') or '')), 60)}", j["report"])
-    if fixes:
-        autofix_lines(fixes, nick)
+    listed = {i["thread_id"] for i in asks if i["thread_id"]}
+    loose = [j for j in fixes if j.get("thread_id") not in listed]
+    if loose:
+        autofix_lines(loose, nick)
     emit("-----")
     if asks or row.get("blockers"):
         _claude_item("--Go through these with Claude", _respond_prompt(url), e, mine=True)
@@ -1027,30 +977,29 @@ def fix_state(job: dict) -> str:
 
 
 def autofix_lines(fixes: list[dict], nick: dict[str, str]) -> None:
-    """The PR's auto-fixes that aren't finished, each with a submenu of the steps it
-    went through, where it stopped and, for a dry run, the commit it would make."""
+    """The PR's auto-fixes that aren't finished and whose comment has no line of its own
+    above (`mine_block`), one line each, opening the comment it was fixing. The steps it went through, where it stopped and, for a dry run, the
+    commit it would make are in the line's tooltip."""
     from triage import comment_kind as ck
     emit("-----")
-    emit(f"--Auto-fix ({len(fixes)})", color="#888888")
     for j in fixes:
         where = Path(j.get("path") or "").name + (f":{j['line']}" if j.get("line") else "")
-        text = (f"{ck.WORDS.get(j.get('kind'), j.get('kind') or '')} · "
+        text = (f"Auto-fix · {ck.WORDS.get(j.get('kind'), j.get('kind') or '')} · "
                 f"{_who(j.get('reviewer') or '', nick)} · {where} · {fix_state(j)}")
-        emit(f"--{truncate(sanitize(text), 110)}", tooltip=sanitize(j.get("reason") or ""))
-        if j.get("comment_url"):
-            emit("----Open the comment on GitHub", href=j["comment_url"])
-        for s in j.get("steps") or []:
-            detail = f": {s['detail']}" if s.get("detail") else ""
-            emit(f"----{'✓' if s.get('ok') else '✗'} {s.get('step')}{truncate(sanitize(detail), 90)}",
-                 color="#888888", tooltip=sanitize(s.get("detail") or ""))
-        if j.get("detail"):
-            emit(f"----{truncate(sanitize(j['detail']), 90)}", color="#888888",
-                 tooltip=truncate(sanitize(j["detail"]), 600))
-        if j.get("would_commit"):
-            emit("----Would commit:", color="#888888")
-            for line in j["would_commit"].strip().splitlines():
-                if line.strip():
-                    emit(f"----{truncate(sanitize(line), 90)}", color="#888888")
+        emit(f"--{truncate(sanitize(text), 110)}", href=j.get("comment_url") or "",
+             tooltip=fix_steps(j))
+
+
+def fix_steps(j: dict) -> str:
+    """An auto-fix's steps, where it stopped and, for a dry run, the commit it would
+    make, as one line of hover text."""
+    steps = [f"{'✓' if s.get('ok') else '✗'} {s.get('step')}"
+             + (f": {s['detail']}" if s.get("detail") else "") for s in j.get("steps") or []]
+    if j.get("detail"):
+        steps.append(j["detail"])
+    if j.get("would_commit"):
+        steps.append("Would commit: " + " ".join(j["would_commit"].split()))
+    return truncate(sanitize(" · ".join(steps) or j.get("reason") or ""), 900)
 
 
 def done_block(e: dict, nick: dict[str, str], org: str = "avetta") -> None:
@@ -1060,8 +1009,7 @@ def done_block(e: dict, nick: dict[str, str], org: str = "avetta") -> None:
     from triage import comment_kind as ck
     url = e["url"]
     emit(row_text({**e, "reason": f"{e.get('reason') or ''} · {when(e.get('done_at'))}"}),
-         href=url)
-    _pr_header(e, nick)
+         href=url, tooltip=_tooltip(e))
     repo = url.rstrip("/").split("/")[-3]
     for j in e.get("fixes") or []:
         where = Path(j.get("path") or "").name
@@ -1071,25 +1019,22 @@ def done_block(e: dict, nick: dict[str, str], org: str = "avetta") -> None:
         sha = j.get("commit_sha") or ""
         if sha:
             emit(f"----Commit {sha[:7]}", href=f"https://github.com/{org}/{repo}/commit/{sha}")
-        if j.get("reply_text"):
-            emit("----Reply as posted:", color="#888888")
-            for line in j["reply_text"].strip().splitlines():
-                if line.strip():
-                    emit(f"----{truncate(sanitize(line), 90)}", tooltip=sanitize(line))
         thread = j.get("reply_url") or j.get("comment_url") or url
-        emit("----Open the resolved thread" if j.get("resolved")
-             else "----Open the thread (not resolved)", href=thread)
-        if j.get("rerequested"):
-            emit(f"----Re-requested {_who(j.get('reviewer') or '', nick)}", color="#888888")
+        again = f", re-requested {_who(j.get('reviewer') or '', nick)}" if j.get("rerequested") else ""
+        emit(("----Open the resolved thread" if j.get("resolved")
+              else "----Open the thread (not resolved)") + again, href=thread,
+             tooltip=sanitize(" ".join((j.get("reply_text") or "").split())))
     for j in e.get("reapprovals") or []:
         emit(f"--Re-approved: {_who(j.get('actor') or '', nick)} did what you asked · "
              f"{when(j.get('reapproved_at') or j.get('finished_at'))}",
              href=j.get("posted_url") or url)
     for j in e.get("would") or []:
-        emit(f"--Would have re-approved: {truncate(sanitize(j.get('summary') or 'every comment of yours is done as asked'), 100)}",
-             color="#888888", tooltip=sanitize(j.get("would_post") or ""))
+        text = (f"--Would have re-approved: "
+                f"{truncate(sanitize(j.get('summary') or 'every comment of yours is done as asked'), 100)}")
         if j.get("report"):
-            _read_item("--Read Claude's follow-up", j["report"])
+            _read_item(text, j["report"], tooltip=sanitize(j.get("would_post") or ""))
+        else:
+            emit(text, href=url, tooltip=sanitize(j.get("would_post") or ""))
     for a in e.get("acks") or []:
         where = Path(a.get("path") or "").name or "PR comment"
         verb = "Cleared" if a.get("resolved_at") else "Would have cleared"
@@ -1238,7 +1183,8 @@ def _claude_item(text: str, prompt: str, e: dict | None = None, mine: bool = Fal
          terminal="false", **extra)
 
 
-def _read_item(text: str, md_path: str, approve: dict | None = None) -> None:
+def _read_item(text: str, md_path: str, approve: dict | None = None,
+               tooltip: str = "") -> None:
     """Open a draft or report as a rendered page in the browser (review/view_draft.py).
     `approve` (watcher/approval.py status, when ready) puts its Approve button on the
     page: the bar itself never posts."""
@@ -1246,6 +1192,8 @@ def _read_item(text: str, md_path: str, approve: dict | None = None) -> None:
     if approve and approve.get("ready"):
         extra = {"param3": "--approve", "param4": approve["pr_id"], "param5": approve["head"],
                  "param6": approve["verb"], "param7": approve["repo"]}
+    if tooltip:
+        extra["tooltip"] = tooltip
     emit(text, bash=str(REPO_DIR / ".venv" / "bin" / "python"),
          param1=str(REPO_DIR / "review" / "view_draft.py"), param2=md_path, terminal="false",
          **extra)
@@ -1262,15 +1210,30 @@ def _dismiss_line(label: str, **action: str) -> None:
          sfimage="xmark.circle", **action)
 
 
+def _unquoted(body: str) -> str:
+    """A comment without its leading quoted lines ("> written by AI …"), so its summary
+    starts at what the author wrote."""
+    lines = (body or "").splitlines()
+    while lines and (not lines[0].strip() or lines[0].lstrip().startswith(">")):
+        lines.pop(0)
+    return "\n".join(lines)
+
+
 def _response_text(job: dict, nick: dict[str, str]) -> str:
     """'Blocking · Types.elm:42 · Mykal replied: "Moved the check…" · addressed'."""
     from triage import comment_kind as ck
     if job.get("trigger") == "settle":
         state = {"queued": "Claude is checking…", "running": "Claude is checking…",
                  "failed": "check failed"}.get(job["status"], "")
-        needs = "; ".join(job.get("needs") or [])
-        return (f"Your comments · {_who(job.get('actor') or '', nick)} answered · "
-                + (state or f"Claude: {needs or job.get('summary') or 'checked'}"))
+        said = next((r.get("body") for r in job.get("responses") or []
+                     if r.get("trigger") != "pushed" and r.get("body")), "")
+        n = len(job.get("needs") or [])
+        verdict = state or (f"{n} point{'s' if n != 1 else ''} left for you" if n
+                            else "Claude found it all addressed")
+        what = (f'commented: "{ck.summary(_unquoted(said), 60)}"' if said
+                else "pushed commits" if "pushed" in (job.get("triggers") or [])
+                else "answered your comments")
+        return f"{_who(job.get('actor') or '', nick)} {what} · {verdict}"
     where = (f"{Path(job.get('path') or '').name}" + (f":{job['line']}" if job.get("line") else "")
              if job.get("path") else "thread")
     actor = _who(job.get("actor") or "", nick)
@@ -1295,7 +1258,7 @@ def _response_text(job: dict, nick: dict[str, str]) -> str:
                       if c.get("author") == job.get("actor")), "")
         what = f'{actor} replied: "{ck.summary(reply, 50)}"' if reply else f"{actor} replied"
     else:
-        what = "code changed under your comment"
+        what = "code changed"
     return f"{ck.WORDS.get(kind, kind)} · {where} · {what} · {state}"
 
 
@@ -1320,54 +1283,81 @@ def approval_text(ok: dict) -> str:
     return sanitize(re.sub(r"\[([0-9a-f]+)\]\([^)]*\)", r"\1", text))
 
 
+def response_link(job: dict, pr_url: str) -> str:
+    """Where one response opens: the author's reply, else the fix Claude cited, else
+    the comment or thread the job is about."""
+    links = []
+    if job.get("trigger") in _LINKED:
+        try:
+            from watcher import followup
+            links = followup.job_links(job)
+        except Exception:  # noqa: BLE001 — fall back to the job's own link
+            links = []
+    first = next((l for l in links if l[0] in ("reply", "fix")), None)
+    return first[2] if first else (job.get("url") or pr_url)
+
+
+def _said_something(job: dict) -> bool:
+    """Whether the response includes words from the author, not only a push."""
+    if job.get("trigger") in ("reply", "mention"):
+        return True
+    if job.get("trigger") == "change_request":
+        return any(r.get("trigger") != "pushed" and r.get("body")
+                   for r in job.get("responses") or [])
+    if job.get("trigger") == "settle":
+        return "commented" in (job.get("triggers") or [])
+    return False
+
+
+def latest_reply_link(jobs: list[dict], pr_url: str) -> str:
+    """Where a follow-up row opens: the newest response in which the author said
+    something (a reply, an answer to your change request, a PR comment), else the
+    newest response of any kind, else the PR."""
+    newest = sorted(jobs, key=lambda j: j.get("created_at") or "", reverse=True)
+    said = [j for j in newest if _said_something(j)]
+    pick = (said or newest or [None])[0]
+    return response_link(pick, pr_url) if pick else pr_url
+
+
 def followup_block(e: dict, nick: dict[str, str]) -> None:
-    """Others' PR you reviewed, where someone responded: every response in one place,
-    each linked to its thread, then the PR's actions. Nothing here posts: a drafted
-    reply goes out from its page (review/view_draft.py "Send reply"), and when Claude
-    found everything your review asked for addressed (the entry's `approval`,
+    """Others' PR you reviewed, where someone responded. The row opens the newest
+    reply (`latest_reply_link`); why it has its dot, a re-request and anything holding
+    an approval back are in its tooltip. The submenu lists each response, linked to its
+    reply or fix, then the follow-up page and the PR's actions. Nothing here posts: a
+    drafted reply goes out from its page (review/view_draft.py "Send reply"), and when
+    Claude found everything your review asked for addressed (the entry's `approval`,
     watcher/approval.py), the same page carries "Approve" or "Re-approve", which posts
-    `approval_text` (the click is your approval). Otherwise a grey line says what holds
-    an approval back."""
+    `approval_text` (the click is your approval)."""
     url = e["url"]
     st = e.get("st") or {}
     jobs = e.get("jobs") or []
     ok = e.get("approval") or {}
-    emit(row_text(e), href=url)
-    _pr_header(e, nick)
-    if ok.get("why"):
-        emit(f"--Not ready to approve: {truncate(sanitize(ok['why']), 100)}",
-             color="#888888", tooltip=sanitize(ok["why"]))
-    if st.get("rerequested_at"):
-        emit(f"--{_who(st.get('author', ''), nick)} re-requested your review "
-             f"{when(st['rerequested_at'])}", color="#888888")
-    if jobs:
-        emit(f"--Responses and mentions ({len(jobs)})"
-             if any(j.get("trigger") == "mention" for j in jobs)
-             else f"--Responses ({len(jobs)})", color="#888888")
-        for job in jobs:
-            response_row(job, nick, url)
-        replies = [j for j in jobs if j["status"] == "ready" and j.get("reply_file")]
-        if replies:
-            one = len(replies) == 1
-            emit(f"--Claude drafted {'a reply' if one else f'{len(replies)} replies'}: send "
-                 f"{'it' if one else 'each'} from Read Claude's follow-up", color="#888888")
-        held = reapproval_hold(jobs)
-        if held:
-            emit(f"--{truncate(sanitize(held), 110)}", color="#888888")
+    hover = [f"Not ready to approve: {ok['why']}" if ok.get("why") else "",
+             f"{_who(st.get('author', ''), nick)} re-requested your review "
+             f"{when(st['rerequested_at'])}" if st.get("rerequested_at") else "",
+             reapproval_hold(jobs)]
+    emit(row_text(e), href=latest_reply_link(jobs, url), tooltip=_tooltip(e, *hover))
+    for job in jobs:
+        response_row(job, nick, url)
     emit("-----")
     ready = [j for j in jobs if j["status"] == "ready"]
-    verb = "re-approve" if ok.get("verb") == "reapprove" else "approve"
-    if ok.get("ready") and ready:
-        emit(f"--Ready to {verb}: the button is on Claude's follow-up", color="#888888",
-             tooltip=approval_text(ok))
+    verb = "Re-approve" if ok.get("verb") == "reapprove" else "Approve"
+    replies = [j for j in ready if j.get("reply_file")]
+    approvable = bool(ok.get("ready") and ready)
+    page = ("Read Claude's follow-up" + (f" and {verb.lower()}" if approvable
+            else " and send its reply" if len(replies) == 1
+            else f" and send its {len(replies)} replies" if replies else ""))
+    tip = approval_text(ok) if approvable else ""
     if len(ready) == 1:
-        _read_item("--Read Claude's follow-up", ready[0]["report"], ok)
+        _read_item(f"--{page}", ready[0]["report"], ok, tooltip=tip)
     elif ready:
-        emit("--Read Claude's follow-up")
+        emit(f"--{page}", tooltip=tip)
         for j in ready:
             where = Path(j.get("path") or "").name + (f":{j['line']}" if j.get("line") else "")
             if j.get("trigger") == "change_request":
                 where = "your change request"
+            elif j.get("trigger") == "settle":
+                where = "your comments"
             _read_item(f"----{where or 'thread'}", j["report"], ok)
     head = st.get("head_sha") or ((jobs[0].get("pr") or {}).get("head") if jobs else "") or ""
     if ready:
@@ -1408,7 +1398,7 @@ def response_row(job: dict, nick: dict[str, str], pr_url: str) -> None:
 
 
 def other_block(e: dict, nick: dict[str, str], depth: int = 0) -> None:
-    """A row with nothing for you to do; the submenu says why. `depth` 1 nests it in
+    """A row with nothing for you to do; why is in its tooltip. `depth` 1 nests it in
     the Already N+ approvals or Nothing needed submenu. A PR from the review triage (a parked review, one
     already well approved, …) keeps Read draft and Open in Claude; only a parked review,
     which is still owed, also offers a review run. A PR you approved offers no draft at all: the auto-drafter stops updating its
@@ -1417,9 +1407,7 @@ def other_block(e: dict, nick: dict[str, str], depth: int = 0) -> None:
     url = e["url"]
     top, sub = "--" * depth, "--" * (depth + 1)
     st = e.get("st") or {}
-    emit(top + row_text(e), href=url)
-    _pr_header(e, nick, sub)
-    emit(sub + "---")
+    emit(top + row_text(e), href=url, tooltip=_tooltip(e))
     if st.get("bucket") == "done":
         _claude_item(f"{sub}Open in Claude", _status_prompt(f"Let's look at the PR {url}.", url), e)
     elif st.get("pr_url") and st.get("head_sha"):

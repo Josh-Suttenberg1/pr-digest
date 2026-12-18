@@ -368,43 +368,6 @@ class StateDirTest(unittest.TestCase):
             self.assertEqual(menu.state_dir(), menu.REPO_DIR / "state")
 
 
-class OpenedTest(unittest.TestCase):
-    NOW = menu.datetime(2026, 11, 13, 20, 0, tzinfo=menu.timezone.utc)
-    URL = "https://github.com/acme/api/pull/860"
-
-    def test_a_review_names_when_it_was_opened_and_by_whom(self):
-        e = {"url": self.URL, "st": st(860, author="kyler", opened_at="2026-11-07T17:00:00Z",
-                                       created_at="2026-11-02T17:00:00Z")}
-        self.assertEqual(menu.opened(e, {"kyler": "Kyler"}, self.NOW),
-                         "opened Nov 7 (6d) by Kyler")
-
-    def test_falls_back_to_created_then_the_follow_up_snapshot(self):
-        e = {"url": self.URL, "st": st(860, author="dev", created_at="2026-11-12T17:00:00Z")}
-        self.assertEqual(menu.opened(e, {}, self.NOW), "opened Nov 12 (1d) by dev")
-        job = {"pr": {"author": "woods", "created_at": "2026-11-13T15:00:00Z"}}
-        self.assertEqual(menu.opened({"url": self.URL, "st": None, "jobs": [job]}, {}, self.NOW),
-                         "opened today by woods")
-
-    def test_your_own_pr_has_no_by(self):
-        e = {"url": self.URL, "row": {**mine_row(860, False), "created_at": "2026-11-03T17:00:00Z"}}
-        self.assertEqual(menu.opened(e, {}, self.NOW), "opened Nov 3 (10d)")
-
-    def test_unknown_date_still_names_the_author_and_nothing_known_is_empty(self):
-        self.assertEqual(menu.opened({"url": self.URL, "st": {"author": "dev"}}, {}, self.NOW),
-                         "by dev")
-        self.assertEqual(menu.opened({"url": self.URL, "fixes": []}, {}, self.NOW), "")
-
-    def test_the_header_puts_it_between_the_key_and_the_title(self):
-        e = {"url": self.URL, "title": "ABC-860: thing",
-             "st": st(860, author="dev", opened_at="2026-11-07T17:00:00Z")}
-        lines = []
-        with unittest.mock.patch.object(menu, "emit", lambda t="", **k: lines.append(t)), \
-                unittest.mock.patch.object(menu, "datetime", wraps=menu.datetime) as dt:
-            dt.now.return_value = self.NOW
-            menu._pr_header(e, {})
-        self.assertRegex(lines[0], r"^--api#860 · opened Nov 7 \(\d+d\) by dev · ")
-
-
 class MineAnalyzeTest(unittest.TestCase):
     def test_bot_only_thread_is_not_waiting_on_me(self):
         pr = gql_pr(threads=[[gql_comment("copilot-pull-request-reviewer", "2026-01-01T00:00:00Z",
@@ -518,8 +481,7 @@ class ReviewStatusTest(unittest.TestCase):
                                            side_effect=lambda t, **kw: lines.append(t)):
             self.assertTrue(menu.review_status("api#1", "abc")["running"]["auto"])
             menu._draft_actions("api#1", "abc", "https://github.com/acme/api/pull/1")
-        self.assertTrue(lines[0].startswith("--Review running: automatic full draft"))
-        self.assertEqual(len(lines), 1)    # no Cancel, no Review with Claude
+        self.assertEqual(lines, [])   # nothing to click: no Cancel, no Review with Claude
 
     def test_re_run_review_shows_only_for_a_stale_or_failed_draft(self):
         def items(status):
@@ -560,8 +522,8 @@ class SettleMenuTest(unittest.TestCase):
         from datetime import datetime, timezone
         [e] = P.done_for_you([], [j], {}, datetime.now(timezone.utc))
         out = self.render(menu.done_block, e, {})
-        self.assertIn("--Would have re-approved: Both of your asks are done", out)
-        self.assertIn("--Read Claude's follow-up |", out)
+        # the line itself opens the follow-up page
+        self.assertIn("--Would have re-approved: Both of your asks are done | bash=", out)
         self.assertIn("param2=f:s1", out)
         for gone in ("param1=approve", "param1=post", "--Approve", "--Re-approve |"):
             self.assertNotIn(gone, out)
@@ -589,10 +551,26 @@ class SettleMenuTest(unittest.TestCase):
         self.assertEqual(dismissed["done"], [])
 
     def test_a_check_in_a_follow_up_reads_plainly(self):
-        j = {"trigger": "settle", "status": "ready", "actor": "dev",
-             "needs": ["T1 (top-level): pushback (keeping the 404)"]}
+        j = {"trigger": "settle", "status": "ready", "actor": "dev", "triggers": ["commented"],
+             "needs": ["T1 (top-level): pushback (keeping the 404)"],
+             "responses": [{"trigger": "commented",
+                            "body": "> 🤖 Written by AI.\n\n**Rev 3, after review.** Kept the 404."}]}
+        # what the author said, minus the quoted preamble, and how much is left for you
         self.assertEqual(menu._response_text(j, {}),
-                         "Your comments · dev answered · Claude: T1 (top-level): pushback (keeping the 404)")
+                         'dev commented: "Rev 3, after review. Kept the 404." · 1 point left for you')
+        pushed = {**j, "triggers": ["pushed"], "responses": [], "needs": []}
+        self.assertEqual(menu._response_text(pushed, {}),
+                         "dev pushed commits · Claude found it all addressed")
+
+    def test_a_follow_up_row_opens_the_newest_reply_not_the_pr(self):
+        pr = "https://github.com/acme/api/pull/1"
+        push = {"trigger": "outdated", "created_at": "2026-12-18T09:00:00Z",
+                "url": pr + "#discussion_r5", "pr": {"url": pr}}
+        said = {"trigger": "settle", "created_at": "2026-12-18T08:00:00Z",
+                "triggers": ["commented", "pushed"], "url": pr + "#issuecomment-9"}
+        # a reply in words wins over a newer push
+        self.assertEqual(menu.latest_reply_link([push, said], pr), pr + "#issuecomment-9")
+        self.assertEqual(menu.latest_reply_link([], pr), pr)
 
 
 class GitHubErrorTest(unittest.TestCase):

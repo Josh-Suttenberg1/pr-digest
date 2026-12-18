@@ -236,7 +236,7 @@ class MenuTest(unittest.TestCase):
         st = A.status(A.needs(snap([MY_CR], [T_BLOCK]), ME), [cr_job(), t_job()])
         lines = self.render(st)
         self.assertFalse(any("param1=approve" in l or l.startswith("--Approve") for l in lines))
-        self.assertTrue(any(l.startswith("--Ready to approve: the button is on Claude's follow-up")
+        self.assertTrue(any(l.startswith("--Read Claude's follow-up and approve")
                             for l in lines))
         reads = [l for l in lines if "view_draft.py" in l]
         self.assertEqual(len(reads), 2)
@@ -248,8 +248,10 @@ class MenuTest(unittest.TestCase):
         st = A.status(A.needs(snap([MY_CR], [T_BLOCK]), ME), [cr_job("partly"), t_job()])
         lines = self.render(st)
         self.assertFalse(any(l.startswith("--Approve") or "--approve" in l for l in lines))
-        self.assertTrue(any(l.startswith("--Not ready to approve: Claude found your change "
-                                         "request partly addressed") for l in lines))
+        # on hover over the row, not as a line in its submenu
+        self.assertIn("Not ready to approve: Claude found your change request partly addressed",
+                      lines[0])
+        self.assertFalse(any(l.startswith("--Not ready") for l in lines))
 
     def test_build_sections_holds_saved_needs_against_live_jobs(self):
         st = {"pr_url": URL, "author": AUTHOR, "title": "t", "bucket": "needs_you",

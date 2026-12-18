@@ -125,7 +125,7 @@ class GroupedTest(unittest.TestCase):
         self.assertTrue(top[3].startswith(menu.TREE_INDENT + "└ " + menu.NO_DOT + "web · "))
         self.assertIn("fe part", top[3])
         # each PR keeps its own submenu, right under its row
-        self.assertTrue(lines[lines.index(top[2]) + 1].startswith("--api#1 · "))
+        self.assertTrue(lines[lines.index(top[2]) + 1].startswith("--"))
 
     def test_one_ticket_across_repos_reads_as_prs_not_sub_tasks(self):
         rows = [mine_row(1, "[ABC-4] api", repo="api"), mine_row(2, "[ABC-4] web")]

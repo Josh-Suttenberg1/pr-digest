@@ -260,10 +260,10 @@ class NoReplyMenuTest(unittest.TestCase):
             reply = Path(tmp) / "j2.reply.md"
             reply.write_text("@a the check still misses zh_TW.\n\nDrafted with Claude 🤖\n")
             out = self.render([self.job("j1", None), {**self.job("j2", str(reply)), "verdict": "partly"}])
-        self.assertIn("--Claude drafted a reply: send it from Read Claude's follow-up", out)
+        self.assertIn("--Read Claude's follow-up and send its reply", out)
         for gone in ("param1=post", "Post", "Edit first", "Drafted reply"):
             self.assertNotIn(gone, out)
-        self.assertIn("x.js:3 · code changed under your comment · partly | href=https://github.com/avetta/r/pull/1#discussion_r1", out)
+        self.assertIn("x.js:3 · code changed · partly | href=https://github.com/avetta/r/pull/1#discussion_r1", out)
 
 
 class SendTests(unittest.TestCase):
