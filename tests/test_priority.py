@@ -438,8 +438,8 @@ class OrderAndTitleTest(unittest.TestCase):
         es = [{"color": P.RED}, {"color": P.RED}, {"color": P.YELLOW}, {"color": P.GREEN},
               {"color": None}]
         self.assertEqual(P.title(es), "🔴2 🟡1")
-        self.assertEqual(P.title(es, new=3), "🔴2 🟡1 new3")
-        self.assertEqual(P.title([], new=2), "new2")
+        self.assertEqual(P.title(es, new=3), "🔴2 🟡1 🆕3")
+        self.assertEqual(P.title([], new=2), "🆕2")
         self.assertEqual(P.title([{"color": P.GREEN}]), "✓")      # new requests don't count
         self.assertEqual(P.title([{"color": None}]), "✓")
 

@@ -153,7 +153,7 @@ GITHUB_TOKEN=ghp_xxx python3 pr_digest.py
 For a glanceable view instead of a file, there's a [SwiftBar](https://swiftbar.app)
 plugin. Every PR gets **one row**, in a section that says what kind of work it is,
 with a dot that says how urgent it is. The menu-bar title counts what's waiting:
-`🔴1 🟡1 new5` is one high-priority row, one medium, and five new reviews (`✓` when
+`🔴1 🟡1 🆕5` is one high-priority row, one medium, and five new reviews (`✓` when
 there's nothing).
 
 The sections, in the order to work through them (empty ones are left out):

@@ -1231,11 +1231,11 @@ def counts(entries: list[dict]) -> dict[str, int]:
 
 
 def title(entries: list[dict], new: int = 0) -> str:
-    """The menu-bar title: '🔴2 🟡1 new3', counting the COUNTED colors and `new`, the
+    """The menu-bar title: '🔴2 🟡1 🆕3', counting the COUNTED colors and `new`, the
     new reviews you owe that aren't already counted by color, and omitting any that are
     zero; '✓' when all are."""
     n = counts(entries)
-    parts = [f"{DOTS[c]}{n[c]}" for c in COUNTED if n[c]] + ([f"new{new}"] if new else [])
+    parts = [f"{DOTS[c]}{n[c]}" for c in COUNTED if n[c]] + ([f"🆕{new}"] if new else [])
     return " ".join(parts) or "✓"
 
 

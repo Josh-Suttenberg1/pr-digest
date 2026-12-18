@@ -148,7 +148,7 @@ class BuildSectionsTest(unittest.TestCase):
         self.assertEqual([(e["url"].rsplit("/", 1)[1], e["color"]) for e in s["others_needs"]],
                          [("1", "red"), ("2", "red"), ("3", "yellow"), ("4", "green")])
         # the fresh review is new: counted as new, not by its green dot
-        self.assertEqual(s["title"], "🔴2 🟡1 new1")
+        self.assertEqual(s["title"], "🔴2 🟡1 🆕1")
         self.assertEqual([e["url"] for e in s["replies"]],
                          [st(1)["pr_url"], st(2)["pr_url"]])
         self.assertEqual(s["new_reviews"]["rest"], [next(e for e in s["owed"]
