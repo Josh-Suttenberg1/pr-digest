@@ -423,6 +423,10 @@ bin/review-batch --no-start <url> ...    # report only
 
 In a Claude session, `/review-batch` with the pasted list runs it and shows the output as is.
 
+In Herdr, Cmd-clicking one of those draft links shows the Markdown draft in the file-viewer
+beside the terminal (Herdr can't render the HTML page). That's the `review-page` mod in
+`herdr-mods/`; `herdr-mods/install.sh` links it into Herdr and puts its handler first.
+
 Other people's comments on PRs you haven't engaged with never appear. Bots (GitHub
 Apps, `*[bot]` logins, and the `bots` list in `~/.config/pr-digest/config.toml`) never
 count as someone waiting on you.
@@ -557,6 +561,7 @@ The tool exits non-zero with a clear message on:
 | `review/review_pr.py`, `bin/review-pr` | Runs the reviewer and verifier agents and saves the draft. |
 | `review/auto_draft.py`, `review/interdiff.py`, `review/update_review.py`, `review/record.py` | Automatic drafts and their updates on new commits; the per-PR record of what was reviewed. |
 | `review/batch.py`, `bin/review-batch` | Sorts a pasted batch of PRs into no findings / nits only / discuss / changes from their drafts. |
+| `herdr-mods/` | Herdr mods (`review-page`) and `install.sh`, which links them into `~/.config/herdr-app/mods`. |
 | `review/view_draft.py`, `url-handler/` | Draft pages in the browser + the `prdigest://` handler for Discuss with Claude. |
 | `status_report.py` | Writes `output/status/` on each menu refresh: one plain-text file per PR saying where the menu put it and why, plus `index.md`, for Claude sessions to read. |
 | `triage/` | Whose move is it: reviews you owe (`reviews.py`), your PRs waiting on you (`mine.py`). |

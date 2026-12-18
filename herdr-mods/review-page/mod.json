@@ -1,0 +1,9 @@
+{
+  "place": "none",
+  "link_handlers": [
+    {
+      "kind": "file",
+      "pattern": "/pr-digest/output/drafts-html/[^/]+\\.html$"
+    }
+  ]
+}
