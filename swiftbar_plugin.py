@@ -699,8 +699,10 @@ TITLE_ROW_MAX = 60
 # yet, some, or enough. ANSI codes; `emit` switches SwiftBar's ansi mode on for them.
 _APPROVAL_COLORS = {"none": "\x1b[31m", "some": "\x1b[33m", "enough": "\x1b[32m"}
 _ANSI_RESET = "\x1b[0m"
-# A row's ticket key is bright blue, so the eye finds which ticket a row is about first.
-_KEY_COLOR = "\x1b[94m"
+# A row's ticket key is the section titles' light blue (TITLE_COLOR's dark-menu #64D2FF),
+# so the eye finds which ticket a row is about first. SwiftBar 2.1.1 reads no 24-bit ANSI,
+# and its own 256-color math draws index 74 as #77CAFF, the nearest it has to that blue.
+_KEY_COLOR = "\x1b[38;5;74m"
 
 
 def approvals_text(n: int | None, required: int) -> str:
