@@ -1013,12 +1013,12 @@ def reapproval_blockers(snap: dict, job: dict, jobs: list[dict], me: str) -> lis
     return why
 
 
-def reapprove(job: dict, shas: list[str]) -> str | None:
-    """Post the APPROVE review on the job's head. Returns its URL, or None on failure."""
+def reapprove(job: dict, body: str) -> str | None:
+    """Post the APPROVE review with `body` on the job's head. Returns its URL, or None
+    on failure."""
     pr = job["pr"]
     payload = JOBS_DIR / f"{job['id']}.reapprove.json"
-    payload.write_text(json.dumps({"commit_id": job["head"], "event": "APPROVE",
-                                   "body": reapproval_body(pr["repo"], shas, org_of(pr))}))
+    payload.write_text(json.dumps({"commit_id": job["head"], "event": "APPROVE", "body": body}))
     proc = subprocess.run(["gh", "api", "-X", "POST",
                            f"repos/{org_of(pr)}/{pr['repo']}/pulls/{pr['number']}/reviews",
                            "--input", str(payload), "--jq", ".html_url"],
@@ -1416,15 +1416,20 @@ def run_settle(job: dict, cfg: dict, snapshot: dict | None = None,
 
 MERGED_PR_QUERY = """
 query($owner: String!, $repo: String!, $n: Int!) { repository(owner: $owner, name: $repo) {
-  pullRequest(number: $n) { number title url state baseRefName
-    reviews(last: 100, states: APPROVED) { nodes { author { login } } } } } }
+  pullRequest(number: $n) { number title url state baseRefName author { login }
+    mergeCommit { oid }
+    reviews(last: 100) { nodes { state author { login } } } } } }
 """
 
 
 def merged_pr_info(pr: dict, numbers: list[int], cfg: dict, graphql=None) -> list[dict]:
-    """{number, title, url, approvers} for each PR the push squash-merged into this PR's
-    branch (watcher/settle.py merged_prs) that GitHub shows as merged, so the menu can say
-    the new code was reviewed there. A lookup that fails leaves that PR out."""
+    """{number, title, url, merge_commit, approvers, changes_requested, approved} for each
+    PR the push squash-merged into this PR's branch (watcher/settle.py merged_prs) that
+    GitHub shows as merged, so the check can tell reviewed code from the author's own.
+    `approvers` and `changes_requested` go by each reviewer's latest decision, the PR's
+    author left out; `approved` is at least the required approvals
+    (`[watcher] required_approvals`) and no change request standing. A lookup that fails
+    leaves that PR out."""
     if not numbers:
         return []
     from watcher import gh
@@ -1442,12 +1447,38 @@ def merged_pr_info(pr: dict, numbers: list[int], cfg: dict, graphql=None) -> lis
         node = ((data or {}).get("repository") or {}).get("pullRequest") or {}
         if node.get("state") != "MERGED" or node.get("number") == pr.get("number"):
             continue
-        approvers = list(dict.fromkeys(
-            (r.get("author") or {}).get("login") for r in (node.get("reviews") or {}).get("nodes") or []
-            if (r.get("author") or {}).get("login")))
+        author = (node.get("author") or {}).get("login")
+        latest: dict[str, str] = {}
+        for r in (node.get("reviews") or {}).get("nodes") or []:
+            login = (r.get("author") or {}).get("login")
+            if login and login != author and r.get("state") in (
+                    "APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+                latest[login] = r["state"]
+        approvers = [a for a, st in latest.items() if st == "APPROVED"]
+        blocked = [a for a, st in latest.items() if st == "CHANGES_REQUESTED"]
+        required = int(((cfg.get("watcher") or {}).get("required_approvals")) or 2)
         out.append({"number": node["number"], "title": node.get("title") or "",
-                    "url": node.get("url") or "", "approvers": approvers})
+                    "url": node.get("url") or "",
+                    "merge_commit": (node.get("mergeCommit") or {}).get("oid") or "",
+                    "approvers": approvers, "changes_requested": blocked,
+                    "approved": len(approvers) >= required and not blocked})
     return out
+
+
+def merge_reapproval_body(merged: list[dict], base_merges: int = 0) -> str:
+    """The re-approval for a PR whose only changes since your approval are merges: PRs
+    their own reviewers approved (named by number, which GitHub links) and, when there
+    were any, merges from the base branch."""
+    links = [f"#{m['number']}" for m in merged if m.get("approved")]
+    parts = []
+    if links:
+        parts.append("the merge of " + (links[0] if len(links) == 1
+                                        else ", ".join(links[:-1]) + " and " + links[-1])
+                     + ", reviewed and approved there")
+    if base_merges or not parts:
+        parts.append("merges from the base branch")
+    what = " and ".join(parts) if len(parts) < 2 else f"{parts[0]}, and {parts[1]}"
+    return f"Reapproving: the only changes since my approval are {what}.\n\n{FOOTER}"
 
 
 def settle_outcome(job: dict, r: dict, cfg: dict) -> None:
@@ -1468,12 +1499,16 @@ def settle_outcome(job: dict, r: dict, cfg: dict) -> None:
                verdict="addressed" if r["decision"] == "approve" else "checked",
                mechanical=r["decision"] == "approve", report=str(stem.with_suffix(".md")),
                reply_file=None, finished_at=int(time.time()), mode=mode)
-    job["merged_prs"] = merged_pr_info(pr, r.get("merged") or [], cfg)
+    job.update(merged_prs=r.get("merged") or [], merges_only=bool(r.get("merges_only")),
+               own_commits=len(r.get("own_commits") or []))
     stem.with_suffix(".json").write_text(json.dumps({**r, "job": job["id"]}, indent=2) + "\n")
     if r["decision"] == "approve":
         clone = settings.path_of(cfg["repos_root"]) / pr["repo"]
         shas = resolve_shas(clone, base, job["head"], settle.evidence_shas(r["asks"], r["result"]))
-        if not shas:
+        body = reapproval_body(pr["repo"], shas) if shas else ""
+        if not shas and r.get("merges_only"):
+            body = merge_reapproval_body(job["merged_prs"], r.get("base_merges") or 0)
+        if not body:
             # Only nits were left undone and nothing was fixed: there's no commit for the
             # re-approval to cite, so the re-request is yours to answer.
             job.update(decision="hold", reapproval="no fixing commit to cite", verdict="checked",
@@ -1482,18 +1517,20 @@ def settle_outcome(job: dict, r: dict, cfg: dict) -> None:
                            "nothing to cite in a re-approval (no comment of yours was fixed), "
                            "so re-approve by hand"])
         elif mode == "on" and cfg["watcher"].get("auto_reapprove", False):
-            url = reapprove(job, shas)
+            url = reapprove(job, body)
             if url:
                 job.update(status="reapproved", posted_url=url, reapproved_at=int(time.time()))
                 import names
                 who = names.book(fetch=True).get(job["actor"], job["actor"])
-                notify.banner(f"✅ Re-approved: {who} did what you asked", render.subtitle(pr),
-                              f"Fixed in {', '.join(x[:7] for x in shas)}", href=url)
+                title = (f"✅ Re-approved: {who} only merged" if not shas
+                         else f"✅ Re-approved: {who} did what you asked")
+                detail = (f"Fixed in {', '.join(x[:7] for x in shas)}" if shas
+                          else "No code of their own since your approval")
+                notify.banner(title, render.subtitle(pr), detail, href=url)
             else:
                 job.update(decision="hold", reapproval="posting the approval failed; decide yourself")
         else:
-            job.update(would="re-approve", would_post=reapproval_body(pr["repo"], shas),
-                       would_shas=shas)
+            job.update(would="re-approve", would_post=body, would_shas=shas)
     stem.with_suffix(".md").write_text(settle_report(job, r, mode))
     save_job(job)
     shadow_log_settle(job, mode, cfg)
@@ -1777,6 +1814,54 @@ def _approve(pr_id: str, head: str, cfg: dict, expect_verb: str = "") -> int:
             clear(j["id"], "you approved the PR")
     notify.banner("✅ Re-approved" if st["verb"] == "reapprove" else "✅ Approved",
                   render.subtitle(snap), url, href=url)
+    return 0
+
+
+def post_reapproval(jid: str, expect_sha: str, cfg: dict) -> int:
+    """Post a settle check's proposed re-approval (`would_post`) from its follow-up
+    page's "Re-approve" while auto_settle is in shadow (the click is your approval of
+    that exact text). Posts only when the text still hashes to `expect_sha` and a fresh
+    read of the PR finds it open, on the head the check covered, with your latest
+    decision an approval of an older commit and no other reviewer's change request
+    standing (`reapproval_blockers`). Runs under the job's post lock."""
+    with post_lock(f"reapprove-{jid}"):
+        return _post_reapproval(jid, expect_sha, cfg)
+
+
+def _post_reapproval(jid: str, expect_sha: str, cfg: dict) -> int:
+    from watcher import gh
+    job = load_job(jid)
+    pr = job["pr"]
+    text = job.get("would_post") or ""
+    why = ("it was already re-approved" if job.get("status") == "reapproved"
+           else "nothing is proposed for this check" if job.get("would") != "re-approve" or not text
+           else "the text changed after the page opened; reopen it" if text_sha(text) != expect_sha
+           else "")
+    snap = None
+    if not why:
+        try:
+            snap = gh.details({pr["id"]: "others"}, set(cfg["watcher"]["bots"]),
+                              gh.token()).get(pr["id"])
+        except (gh.GhError, gh.gh_prs.DigestError) as exc:
+            why = f"couldn't read the PR: {exc}"[:200]
+    if not why and snap is None:
+        why = "couldn't read the PR"
+    if not why and snap.get("head") != job["head"]:
+        why = "the author pushed since the check; it runs again on the new head"
+    if not why:
+        why = "; ".join(b for b in reapproval_blockers(snap, job, all_jobs(), cfg["me"])
+                        if not b.endswith("addressed yet"))
+    if why:
+        notify.banner("⚠️ Not re-approved", render.subtitle(pr), why)
+        return 1
+    url = reapprove(job, text)
+    if not url:
+        notify.banner("⚠️ Re-approval not posted", render.subtitle(pr), "GitHub refused it")
+        return 1
+    job.update(status="reapproved", posted_url=url, reapproved_at=int(time.time()),
+               reapproved_by="you")
+    save_job(job)
+    notify.banner("✅ Re-approved", render.subtitle(pr), url, href=url)
     return 0
 
 

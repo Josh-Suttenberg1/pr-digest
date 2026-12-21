@@ -51,7 +51,7 @@ class FollowupRulesTest(unittest.TestCase):
                reason="you commented; you were re-requested")
         e = classify({"needs_you": [s]}, [job(1, "a", blocking=False)])[url(1)]
         self.assertEqual((e["section"], e["color"]), (P.FOLLOWUP, P.RED))
-        self.assertEqual(e["reason"], "Mykal re-requested you and answered your comment · "
+        self.assertEqual(e["reason"], "Mykal re-requested your review and answered your comment · "
                                      "0 of 2 approvals · today")
 
     def test_a_rerequest_is_red_whatever_your_earlier_decision(self):
@@ -547,13 +547,19 @@ class SettleQuietTest(unittest.TestCase):
     def test_a_rerequest_answered_by_a_check_is_quiet(self):
         s = st(1, mine=("APPROVED", "abc"), bucket="well_approved",
                rerequested_at="2026-11-04T17:00:00Z")
-        for check in (self.check(would="re-approve", needs_you=False),
-                      self.check(needs_you=False, decision="hold",
+        for check in (self.check(needs_you=False, decision="hold",
                                  reapproval="rev's change request is still unanswered"),
                       self.check(status="reapproved")):
             with self.subTest(check):
                 e = classify({"well_approved": [s]}, [check])[url(1)]
                 self.assertNotEqual(e["section"], P.FOLLOWUP)
+
+    def test_a_proposed_reapproval_keeps_the_rerequest_as_a_re_approve_row(self):
+        s = st(1, mine=("APPROVED", "abc"), bucket="well_approved",
+               rerequested_at="2026-11-04T17:00:00Z")
+        e = classify({"well_approved": [s]}, [self.check(would="re-approve", needs_you=False,
+                                                         merges_only=True)])[url(1)]
+        self.assertEqual((e["section"], e["color"], e["action"]), (P.FOLLOWUP, P.RED, "Re-approve"))
 
     def test_a_check_that_needs_you_is_red_and_says_what(self):
         s = st(1, mine=("APPROVED", "abc"), bucket="well_approved",
@@ -572,6 +578,10 @@ class SettleQuietTest(unittest.TestCase):
                  "what": "your blocking comment", "why": ""}
         full = {"needs_you": [], "author": [], "well_approved": [s], "done": [], "unreadable": []}
         out = P.classify([], full, [done, check], nick=NICK, now=NOW, approvals={url(1): ready})
+        # in shadow the proposed re-approval is yours to click
+        self.assertEqual((out[0]["section"], out[0]["action"]), (P.FOLLOWUP, "Re-approve"))
+        out = P.classify([], full, [done, {**check, "status": "reapproved", "would": None}],
+                         nick=NICK, now=NOW, approvals={url(1): ready})
         self.assertNotEqual(out[0]["section"], P.FOLLOWUP)
         out = P.classify([], full, [done], nick=NICK, now=NOW,
                          approvals={url(1): {**ready, "verb": "approve", "label": "Ready to approve"}})
@@ -633,8 +643,11 @@ class DoneForYouSettleTest(unittest.TestCase):
                 {"pr_url": url(2), "title": "ABC-2: mine", "author": "plaxdan", "body": "ok",
                  "url": "u/b", "at": "2026-11-04T10:00:00Z", "dismissed_at": 5, "key": "u/b"}]
         out = {e["url"]: e for e in P.done_for_you([], [would], NICK, NOW, acks=acks)}
-        self.assertEqual(out[url(1)]["reason"], "Would have re-approved: Mykal did what you asked")
-        self.assertEqual(out[url(1)]["would"], [would])
+        self.assertNotIn(url(1), out)   # a proposed re-approval is a Replies to you row
+        done = {**would, "status": "reapproved", "reapproved_at": int(NOW.timestamp()),
+                "merges_only": True}
+        self.assertEqual(P.done_for_you([], [done], NICK, NOW)[0]["reason"],
+                         "Re-approved: Mykal only merged")
         self.assertEqual(out[url(2)]["reason"], "Would have cleared: Kyler's acknowledgement")
         resolved = [{**acks[0], "resolved_at": int(NOW.timestamp())}]
         self.assertEqual(P.done_for_you([], [], NICK, NOW, acks=resolved)[0]["reason"],

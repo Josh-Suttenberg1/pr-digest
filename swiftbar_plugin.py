@@ -1301,7 +1301,8 @@ def _response_text(job: dict, nick: dict[str, str]) -> str:
                  "failed": "check failed"}.get(job["status"], "")
         said = next((r.get("body") for r in job.get("responses") or []
                      if r.get("trigger") != "pushed" and r.get("body")), "")
-        verdict = state or (priority.settle_left(job, nick) if job.get("needs")
+        verdict = state or (priority.settle_left(job, nick)
+                            if job.get("needs") or priority.proposes_reapproval(job)
                             else "Claude found it all addressed")
         what = (f'{_who(job.get("actor") or "", nick)} commented: "{ck.summary(_unquoted(said), 60)}"'
                 if said else priority.settle_did(job, nick))
@@ -1430,10 +1431,14 @@ def followup_block(e: dict, nick: dict[str, str]) -> None:
     verb = "Re-approve" if ok.get("verb") == "reapprove" else "Approve"
     replies = [j for j in ready if j.get("reply_file")]
     approvable = bool(ok.get("ready") and ready)
+    tip = approval_text(ok) if approvable else ""
+    proposed = next((j for j in ready if priority.proposes_reapproval(j)), None)
+    if not approvable and proposed:
+        # The page's Re-approve posts the check's proposed text (review/view_draft.py).
+        approvable, verb, tip = True, "Re-approve", proposed.get("would_post") or ""
     page = ("Read Claude's follow-up" + (f" and {verb.lower()}" if approvable
             else " and send its reply" if len(replies) == 1
             else f" and send its {len(replies)} replies" if replies else ""))
-    tip = approval_text(ok) if approvable else ""
     if len(ready) == 1:
         _read_item(f"--{page}", ready[0]["report"], ok, tooltip=tip)
     elif ready:

@@ -162,6 +162,84 @@ class SendTest(unittest.TestCase):
 
 
 
+class ReapprovePageTest(unittest.TestCase):
+    """A settle check's proposed re-approval: its page's Re-approve button and link."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name).resolve()
+        self.cfg = {"review": {"drafts_dir": str(root / "drafts")},
+                    "watcher": {"reports_dir": str(root)}}
+        self.report = root / "r-1-settle-abc.md"
+        self.report.write_text("# Check")
+        self.job = {"id": "0123456789ab", "status": "ready", "trigger": "settle",
+                    "would": "re-approve", "report": str(self.report),
+                    "pr": {"id": "P", "repo": "web", "number": 1, "title": "t"},
+                    "would_post": "Reapproving: the only changes since my approval are merges."}
+
+    def reparts(self, job):
+        from unittest import mock
+        from watcher import followup
+        with mock.patch.object(followup, "job_for_report", return_value=job):
+            return v.reapprove_parts(self.report, self.cfg)
+
+    def test_shows_the_exact_text_and_a_signed_link_with_its_hash(self):
+        from watcher import followup
+        button, box = self.reparts(self.job)
+        sha = followup.text_sha(self.job["would_post"])
+        self.assertIn(f"prdigest://reapprove?job=0123456789ab&amp;sha={sha}", button)
+        self.assertIn("Re-approve posts exactly this", box)
+        self.assertIn("only changes since my approval are merges", box)
+
+    def test_nothing_unless_a_reapproval_is_proposed(self):
+        for job in (None, {**self.job, "would": None}, {**self.job, "status": "reapproved"},
+                    {**self.job, "trigger": "answer"}):
+            with self.subTest(job=job):
+                self.assertEqual(self.reparts(job), ("", ""))
+
+    def test_reapprove_links_are_checked_and_handed_to_the_watcher(self):
+        from unittest import mock
+        good = v.reapprove_url("0123456789ab", "f" * 64)
+        self.assertEqual(v.validated_reapprove(good), ("0123456789ab", "f" * 64))
+        for url in (good.replace("sig=", "sig=0"), v.send_url("0123456789ab", "f" * 64),
+                    "prdigest://reapprove?job=0123456789ab&sha=" + "f" * 64):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                v.validated_reapprove(url)
+        with mock.patch.object(v.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
+            self.assertEqual(v.main(["--handle-url", good]), 0)
+        self.assertEqual(run.call_args.args[0][1:], ["reapprove", "0123456789ab", "--expect", "f" * 64])
+
+    def test_posting_refuses_text_that_changed_and_reads_nothing(self):
+        from unittest import mock
+        from watcher import followup, gh
+        with mock.patch.object(followup, "load_job", return_value=self.job), \
+                mock.patch.object(followup, "notify") as note, \
+                mock.patch.object(gh, "details") as details, \
+                mock.patch.object(followup, "reapprove") as post:
+            self.assertEqual(followup._post_reapproval("0123456789ab", "0" * 64,
+                                                       {"me": "me", "watcher": {"bots": []}}), 1)
+        details.assert_not_called()
+        post.assert_not_called()
+        self.assertIn("text changed", note.banner.call_args.args[2])
+
+    def test_posting_refuses_a_pr_that_moved(self):
+        from unittest import mock
+        from watcher import followup, gh
+        job = {**self.job, "head": "h1"}
+        snap = {"head": "h2", "state": "OPEN"}
+        with mock.patch.object(followup, "load_job", return_value=job), \
+                mock.patch.object(followup, "notify") as note, \
+                mock.patch.object(gh, "token", return_value="t"), \
+                mock.patch.object(gh, "details", return_value={"P": snap}), \
+                mock.patch.object(followup, "reapprove") as post:
+            rc = followup._post_reapproval("0123456789ab", followup.text_sha(job["would_post"]),
+                                           {"me": "me", "watcher": {"bots": []}})
+        self.assertEqual(rc, 1)
+        post.assert_not_called()
+        self.assertIn("pushed since the check", note.banner.call_args.args[2])
+
+
 class ApprovePageTest(unittest.TestCase):
     HEAD = "c" * 40
 

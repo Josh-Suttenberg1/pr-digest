@@ -254,7 +254,11 @@ def author_commits(clone: Path, number: int, base_ref: str, arm: str, head: str)
     rng = [f"{arm}..{head}", "--no-merges", "--not", f"origin/{base_ref}"]
     commits = followup._git_out(clone, "log", "--format=%h %an: %s", "--stat=120", *rng).strip()
     diff = followup._git_out(clone, "log", "-p", "--format=commit %h %an: %s", *rng)
-    return {"rebased": False, "commits": commits, "diff": diff}
+    shas = followup._git_out(clone, "log", "--format=%H", *rng).split()
+    base_merges = len(followup._git_out(clone, "log", "--merges", "--format=%H",
+                                        f"{arm}..{head}").split())
+    return {"rebased": False, "commits": commits, "diff": diff, "shas": shas,
+            "base_merges": base_merges}
 
 
 _MERGED_PR = re.compile(r"^[0-9a-f]{7,40} [^:\n]*: .*\(#(\d+)\)\s*$", re.M)
@@ -264,6 +268,16 @@ def merged_prs(commits: str) -> list[int]:
     """PR numbers that `author_commits`' log names as merged into the branch: a commit
     headline ending "(#<n>)", the way GitHub titles a squash merge. In order, once each."""
     return list(dict.fromkeys(int(n) for n in _MERGED_PR.findall(commits or "")))
+
+
+def own_commits(shas: list[str], merged: list[dict]) -> list[str]:
+    """The commits in `shas` (author_commits' non-merge commits since your approval)
+    that the author wrote: every one that isn't GitHub's own squash or merge commit of
+    a merged PR that its reviewers approved (`merged`, followup.merged_pr_info). A
+    commit with the same title but another sha was squashed or edited by hand, so it
+    counts as the author's. Pure."""
+    reviewed = {m["merge_commit"] for m in merged if m.get("approved") and m.get("merge_commit")}
+    return [s for s in shas if s not in reviewed]
 
 
 def parse_approve_result(text: str, ids: list[str]) -> dict:
@@ -320,9 +334,13 @@ def ask_clear(ask: dict, verdict: dict) -> bool:
 
 
 def route_approval(snap: dict, me: str, asks: list[dict], result: dict | None,
-                   rebased: bool, no_new_commits: bool) -> tuple[str, list[str]]:
+                   rebased: bool, no_new_commits: bool,
+                   merges_only: bool = False) -> tuple[str, list[str]]:
     """("approve" | "hold", reasons). Pure. `result` is parse_approve_result's, None
-    when no Claude run was needed (no asks and no new commits of the author's)."""
+    when no Claude run was needed (no asks and no new commits of the author's).
+    `merges_only`: you were re-requested and every commit since your approval is a merge
+    (the base branch, or a PR its own reviewers approved), so with no ask of yours open
+    there is nothing for you to judge, and the re-request is answered by re-approving."""
     if rebased:
         return "hold", ["the branch was rebased since your approval, so the new commits "
                         "can't be told apart"]
@@ -353,7 +371,7 @@ def route_approval(snap: dict, me: str, asks: list[dict], result: dict | None,
              "verdict": "addressed", "mechanical": True} for a in settled_threads]
     rails = followup.reapproval_blockers(snap, synthetic, jobs, me)
     why += [r for r in rails if not r.endswith("addressed yet")]
-    if no_new_commits and not asks:
+    if no_new_commits and not asks and not merges_only:
         why.append("no new commits of the author's since your approval")
     return ("hold", why) if why else ("approve", [])
 
@@ -467,8 +485,13 @@ def check(snap: dict, cfg: dict, base: str, approval: dict | None,
         return {**out, "decision": "hold", "why": [f"couldn't read the commits: {exc}"],
                 "needs": [], "error": str(exc)[:300]}
     out["rebased"] = rng["rebased"]
-    out["merged"] = merged_prs(rng["commits"])
-    no_new = not rng["rebased"] and not rng["commits"]
+    out["merged"] = followup.merged_pr_info(snap, merged_prs(rng["commits"]), cfg)
+    own = own_commits(rng.get("shas") or [], out["merged"])
+    out["own_commits"] = own
+    out["merges_only"] = not rng["rebased"] and not own
+    out["base_merges"] = rng.get("base_merges") or 0
+    # Only merges since your approval: nothing of the author's own to judge beyond your asks.
+    no_new = not rng["rebased"] and (not rng["commits"] or out["merges_only"])
     if not rng["rebased"] and (asks or not no_new):
         if not use_claude:
             return {**out, "decision": "hold", "why": ["not judged (--no-claude)"], "needs": []}
@@ -491,11 +514,17 @@ def check(snap: dict, cfg: dict, base: str, approval: dict | None,
                             f"Bash(git -C {clone} log:*)", f"Bash(git -C {clone} diff:*)"],
                            int(cfg["watcher"]["followup_timeout"]))
             out["result"] = parse_approve_result(text, [a["id"] for a in asks])
+            if out["merges_only"]:
+                # Merged code was reviewed where it was written; it isn't new to judge here.
+                out["result"]["beyond"] = []
         except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
             return {**out, "decision": "hold", "why": [f"couldn't judge it: {exc}"],
                     "needs": [], "error": str(exc)[:300]}
     if approval:
-        decision, why = route_approval(snap, me, asks, out["result"], rng["rebased"], no_new)
+        from watcher import events
+        rerequested = bool(events.pending_rerequest(snap, me))
+        decision, why = route_approval(snap, me, asks, out["result"], rng["rebased"], no_new,
+                                       merges_only=out["merges_only"] and rerequested)
     else:
         decision, why = "none", []
     return {**out, "decision": decision, "why": why,

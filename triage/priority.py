@@ -641,27 +641,43 @@ _ASK_NEED = re.compile(r"^\w+ \(")
 
 
 def settle_did(job: dict, nick: dict[str, str], author: str = "") -> str:
-    """What the author did that a settle check looked at, saying plainly when no words
-    came with it: 'DaVinci replied', 'DaVinci pushed commits, no reply', 'DaVinci merged
-    #9564 into this branch, no reply' (a squash-merged PR, watcher/followup.py
-    merged_pr_info)."""
+    """What the author did that a settle check looked at, saying plainly whether words
+    came with it and whether any of the new code is theirs: 'DaVinci replied', 'DaVinci
+    only merged #9564, no code of their own', 'DaVinci pushed 2 commits of their own, no
+    reply'. A merged PR is one watcher/followup.py merged_pr_info found."""
     actor = who(job.get("actor") or author, nick)
     triggers = job.get("triggers") or []
     merged = job.get("merged_prs") or []
     if "commented" in triggers:
         return f"{actor} replied" + (" and pushed commits" if "pushed" in triggers else "")
-    if merged:
-        return (f"{actor} merged " + ", ".join(f"#{m['number']}" for m in merged)
-                + " into this branch, no reply")
+    if job.get("merges_only"):
+        what = ("merged " + ", ".join(f"#{m['number']}" for m in merged)) if merged else "merged the base branch"
+        return f"{actor} only {what}, no code of their own"
+    own = job.get("own_commits")
+    if own:
+        return f"{actor} pushed {own} commit{'s' if own != 1 else ''} of their own, no reply"
     if "pushed" in triggers:
         return f"{actor} pushed commits, no reply"
     return f"{actor} answered your comments"
 
 
 def settle_left(job: dict, nick: dict[str, str] | None = None) -> str:
-    """What a settle check leaves you, by kind: '7 new changes to review (all from
-    #9564, approved by Prof, Mykal, Kyler and Woods)', '1 of your comments still open',
-    or 'nothing left for you'."""
+    """What a settle check leaves you, by kind: 'ready to re-approve' (a proposed
+    re-approval while auto_settle is in shadow), '7 new changes to review', '1 of your
+    comments still open', or 'nothing left for you'. Merged PRs are named with who
+    approved them there."""
+    merged = job.get("merged_prs") or []
+
+    def source() -> str:
+        if not merged:
+            return ""
+        by = _unique(a for m in merged for a in m.get("approvers") or [])
+        src = ", ".join(f"#{m['number']}" for m in merged)
+        return (f" ({src} approved there by {names(by, nick or {})})" if by
+                else f" ({src} has no approvals there)")
+
+    if job.get("would") == "re-approve" and job.get("status") == "ready":
+        return "ready to re-approve" + (source() if job.get("merges_only") else "")
     needs = job.get("needs") or []
     new = sum(1 for n in needs if n.startswith(NEW_CHANGE))
     asks = sum(1 for n in needs if _ASK_NEED.match(n))
@@ -670,17 +686,17 @@ def settle_left(job: dict, nick: dict[str, str] | None = None) -> str:
     if asks:
         bits.append(f"{asks} of your comments still open")
     if new:
-        text = f"{new} new change{'s' if new != 1 else ''} to review"
-        merged = job.get("merged_prs") or []
-        if merged and "commented" not in (job.get("triggers") or []):
-            by = _unique(a for m in merged for a in m.get("approvers") or [])
-            src = ", ".join(f"#{m['number']}" for m in merged)
-            text += (f" (from {src}, approved there by {names(by, nick or {})})" if by
-                     else f" (from {src}, which nobody approved)")
-        bits.append(text)
+        bits.append(f"{new} new change{'s' if new != 1 else ''} to review")
     if other:
         bits.append(f"{other} other point{'s' if other != 1 else ''} for you")
-    return " and ".join(bits) or "nothing left for you"
+    return " and ".join(bits) + (source() if bits else "") or "nothing left for you"
+
+
+def proposes_reapproval(job: dict) -> bool:
+    """A finished settle check that would re-approve but, with auto_settle in shadow,
+    didn't: the re-approval is yours to click on its follow-up page."""
+    return (job.get("trigger") == "settle" and job.get("status") == "ready"
+            and job.get("would") == "re-approve")
 
 
 def quiet_job(job: dict) -> bool:
@@ -689,7 +705,8 @@ def quiet_job(job: dict) -> bool:
     a settle check that isn't asking anything of you. Neither colors the row. A job
     without `needs_you` (auto_settle off, or from before it existed) counts as before."""
     if job.get("trigger") == "settle":
-        return not (job.get("status") == "ready" and job.get("needs_you"))
+        return not (job.get("status") == "ready"
+                    and (job.get("needs_you") or proposes_reapproval(job)))
     return job.get("status") == "ready" and job.get("needs_you") is False
 
 
@@ -702,6 +719,8 @@ def settled_by_check(jobs: list[dict]) -> bool:
     if not checks:
         return False
     latest = max(checks, key=lambda j: j.get("finished_at") or 0)
+    if proposes_reapproval(latest):
+        return False   # the re-approval waits for your click
     return latest["status"] == "reapproved" or not latest.get("needs_you")
 
 
@@ -743,7 +762,7 @@ def followup(jobs: list[dict], nick: dict[str, str], *, author: str = "",
 
     parts, why = [], []
     if rerequested_at:
-        parts.append(f"{who(author, nick)} re-requested you")
+        parts.append(f"{who(author, nick)} re-requested your review")
         why.append(f"{who(author, nick)} re-requested your review")
     if active:
         actors = _unique(j.get("actor") or author for j in active)
@@ -821,6 +840,8 @@ def followup(jobs: list[dict], nick: dict[str, str], *, author: str = "",
     # The row's verb: what you do next, the most pressing first.
     if approval and approval.get("ready"):
         action = "Re-approve" if approval.get("verb") == "reapprove" else "Approve"
+    elif any(proposes_reapproval(j) for j in checks):
+        action = "Re-approve"
     elif rerequested_at:
         action = "Re-review"
     elif any(j.get("response") == "question" for j in urgent):
@@ -1107,8 +1128,9 @@ def done_for_you(autofix_jobs: list[dict], followup_jobs: list[dict], nick: dict
     reapprovals = [j for j in followup_jobs if j.get("status") == "reapproved"
                    and not j.get("done_dismissed_at")
                    and _on_day(j.get("reapproved_at") or j.get("finished_at"), today)]
-    would = [j for j in followup_jobs if j.get("status") == "ready"
-             and j.get("would") == "re-approve" and not j.get("done_dismissed_at")]
+    # A proposed re-approval (shadow) is a row under Replies to you with its button,
+    # not something done for you.
+    would: list[dict] = []
     shown_acks = [a for a in acks or [] if not a.get("dismissed_at")
                   and (not a.get("resolved_at") or _on_day(a["resolved_at"], today))]
     groups: dict[str, dict] = {}
@@ -1129,7 +1151,9 @@ def done_for_you(autofix_jobs: list[dict], followup_jobs: list[dict], nick: dict
             parts += [_fixed_phrase(g["fixes"], nick), _fix_proof(g["fixes"])]
         if g["reapprovals"]:
             who_ = names(_unique(j.get("actor") or "?" for j in g["reapprovals"]), nick)
-            parts.append(f"Re-approved: {who_} did what you asked")
+            did = ("only merged" if all(j.get("merges_only") for j in g["reapprovals"])
+                   else "did what you asked")
+            parts.append(f"Re-approved: {who_} {did}")
         if g["would"]:
             who_ = names(_unique(j.get("actor") or "?" for j in g["would"]), nick)
             parts.append(f"Would have re-approved: {who_} did what you asked")

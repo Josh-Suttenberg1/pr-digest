@@ -525,19 +525,24 @@ class SettleMenuTest(unittest.TestCase):
             fn(*args)
         return buf.getvalue()
 
-    def test_would_have_reapproved_shows_its_page_and_posts_nothing(self):
+    def test_a_proposed_reapproval_is_your_row_not_done_for_you(self):
         j = {"id": "s1", "trigger": "settle", "status": "ready", "would": "re-approve",
-             "summary": "Both of your asks are done", "report": "/r/s1.md", "actor": "dev",
-             "would_post": "Reapproving, the author's commit x addresses my comment.",
-             "finished_at": 1, "pr": {"url": "https://github.com/acme/api/pull/1", "title": "ABC-1: t"}}
+             "summary": "Only merges", "report": "/r/s1.md", "actor": "dev",
+             "triggers": ["pushed"], "merges_only": True,
+             "merged_prs": [{"number": 64, "approvers": ["a", "b"], "approved": True}],
+             "would_post": "Reapproving: the only changes since my approval are merges.",
+             "finished_at": 1, "pr": {"id": "P1", "url": "https://github.com/acme/api/pull/1",
+                                      "title": "ABC-1: t", "author": "dev"}}
         from datetime import datetime, timezone
-        [e] = P.done_for_you([], [j], {}, datetime.now(timezone.utc))
-        out = self.render(menu.done_block, e, {})
-        # the line itself opens the follow-up page
-        self.assertIn("--Would have re-approved: Both of your asks are done | bash=", out)
-        self.assertIn("param2=f:s1", out)
-        for gone in ("param1=approve", "param1=post", "--Approve", "--Re-approve |"):
-            self.assertNotIn(gone, out)
+        self.assertEqual(P.done_for_you([], [j], {}, datetime.now(timezone.utc)), [])
+        e = P.followup([j], {}, author="dev", rerequested_at="2026-11-04T17:00:00Z")
+        self.assertEqual(e["action"], "Re-approve")
+        self.assertIn("dev re-requested your review", e["reason"])
+        self.assertIn("dev only merged #64, no code of their own · Claude: ready to re-approve "
+                      "(#64 approved there by a and b)", e["reason"])
+        out = self.render(menu.followup_block, {**e, "url": j["pr"]["url"], "title": "ABC-1: t",
+                                                 "st": {}}, {})
+        self.assertIn("--Read Claude's follow-up and re-approve", out)
 
     def test_acks_leave_your_row_and_show_as_would_have_cleared(self):
         row = {**mine_row(7, True), "threads_waiting": [
@@ -592,8 +597,11 @@ class SettleMenuTest(unittest.TestCase):
                              "approvers": ["prof", "kyler"]}]}
         nick = {"dk": "DaVinci", "prof": "Prof", "kyler": "Kyler"}
         self.assertEqual(menu._response_text(j, nick),
-                         "DaVinci merged #64 into this branch, no reply · 7 new changes to review "
-                         "(from #64, approved there by Prof and Kyler)")
+                         "DaVinci pushed commits, no reply · 7 new changes to review "
+                         "(#64 approved there by Prof and Kyler)")
+        own = {**j, "own_commits": 2}
+        self.assertTrue(menu._response_text(own, nick).startswith(
+            "DaVinci pushed 2 commits of their own, no reply · 7 new changes"))
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             menu.response_row(j, nick, "https://github.com/acme/web/pull/11")

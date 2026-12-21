@@ -4,6 +4,8 @@
     python -m watcher status                           last poll, backoff, follow-ups
     python -m watcher post <job>[,<job>…] | dismiss <job>[,<job>…]   menu actions on follow-ups
     python -m watcher followup-run <job>               one follow-up (started by tick)
+    python -m watcher reapprove <job> --expect <sha>   post a settle check's proposed re-approval
+                                                       (its page's Re-approve, in shadow mode)
     python -m watcher approve <PR id> <head>           approve someone else's PR (the menu's
                                                        "Approve"; re-checks it's still ready)
     python -m watcher settle                           one tick once any running tick ends;
@@ -1178,6 +1180,10 @@ def main(argv: list[str] | None = None) -> int:
                    help="print the notifications instead of sending them")
     sub.add_parser("draft-run").add_argument("job", help="<repo>#<n>")
     sub.add_parser("rollup-run").add_argument("key", help="the story's ticket key")
+    rp = sub.add_parser("reapprove", help="post a settle check's proposed re-approval "
+                        "(the follow-up page's Re-approve)")
+    rp.add_argument("job", help="the settle check's job id")
+    rp.add_argument("--expect", required=True, help="sha256 of the text the page showed")
     a = sub.add_parser("autofix-run")
     a.add_argument("job", help="a job id, or (with --dry-run) a review comment link")
     a.add_argument("--dry-run", action="store_true",
@@ -1252,6 +1258,11 @@ def main(argv: list[str] | None = None) -> int:
         if job and state.lock() is not None:
             drafts_pass(cfg, only=job["pr"]["url"])
         _refresh_menu(cfg)
+        return rc
+    if args.cmd == "reapprove":
+        rc = followup.post_reapproval(args.job, args.expect, cfg)
+        _refresh_menu(cfg)
+        settle_soon()
         return rc
     if args.cmd == "rollup-run":
         from review import story_rollup

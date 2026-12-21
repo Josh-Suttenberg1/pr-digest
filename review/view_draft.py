@@ -312,6 +312,52 @@ and turns each "comment [#n]" into a link to that comment.</p>
 </script></div>"""
 
 
+def reapprove_url(job_id: str, sha: str) -> str:
+    return f"{SCHEME}://reapprove?job={job_id}&sha={sha}&sig={sign('reapprove', job_id, sha)}"
+
+
+def reapprove_parts(path: Path, cfg: dict | None = None) -> tuple[str, str]:
+    """(bar button, box above the report) for a settle check that proposes re-approving
+    while auto_settle is in shadow: the exact text and a Re-approve button
+    (`prdigest://reapprove?job=&sha=&sig=`, posted by `watcher reapprove`, which checks
+    the text still hashes to `sha` and the PR hasn't moved). ("", "") otherwise."""
+    if kind_of(path, cfg) != "followup":
+        return "", ""
+    try:
+        from watcher import followup
+        jobs = [j for j in page_jobs(path) if j.get("trigger") == "settle"
+                and j.get("status") == "ready" and j.get("would") == "re-approve"
+                and j.get("would_post")]
+    except Exception:  # noqa: BLE001 — the page must render without the watcher
+        return "", ""
+    if not jobs:
+        return "", ""
+    job = jobs[0]
+    url = reapprove_url(job["id"], followup.text_sha(job["would_post"]))
+    button = (f'<a class="btn send" href="{html.escape(url)}"'
+              f' title="Posts the re-approval below on the PR">✅ Re-approve</a>')
+    box = (f'<div class="send-box"><h3>Re-approve posts exactly this</h3>'
+           f'<pre>{html.escape(job["would_post"].strip())}</pre>'
+           f'<a class="btn send" href="{html.escape(url)}">✅ Re-approve</a></div>')
+    return button, box
+
+
+def validated_reapprove(url: str) -> tuple[str, str]:
+    """(job id, sha256) from a prdigest://reapprove URL, or ValueError."""
+    parsed = urlparse(url)
+    if parsed.scheme != SCHEME or parsed.netloc != "reapprove":
+        raise ValueError(f"not a {SCHEME}://reapprove link")
+    q = parse_qs(parsed.query)
+    jobs, shas = q.get("job") or [], q.get("sha") or []
+    if len(jobs) != 1 or len(shas) != 1:
+        raise ValueError("expected exactly one job= and one sha=")
+    if not re.fullmatch(r"[0-9a-f]{12}", jobs[0]) or not re.fullmatch(r"[0-9a-f]{64}", shas[0]):
+        raise ValueError("malformed job= or sha=")
+    if not _signed(q, "reapprove", jobs[0], shas[0]):
+        raise ValueError("bad signature")
+    return jobs[0], shas[0]
+
+
 def send_url(job_id: str, sha: str) -> str:
     return f"{SCHEME}://send?job={job_id}&sha={sha}&sig={sign('send', job_id, sha)}"
 
@@ -399,6 +445,8 @@ def render(path: Path, approve: dict | None = None) -> Path:
         full_link = f'<a class="btn" href="file://{href}">Full draft</a>'
     send_button, send_box = send_parts(path)
     approve_button, approve_box = approve_parts(approve)
+    if not approve_button:
+        approve_button, approve_box = reapprove_parts(path)
     send_button, send_box = approve_button + send_button, approve_box + send_box
     send_box += review_panel(path)
     body = markdown.markdown(_prepare(text), extensions=[
@@ -636,6 +684,10 @@ def main(argv: list[str] | None = None) -> int:
                 pr_id, head, verb = validated_approve(argv[1])
                 return subprocess.run([str(REPO_DIR / "bin" / "watcher"), "approve", pr_id,
                                        head, "--verb", verb]).returncode
+            if urlparse(argv[1]).netloc == "reapprove":
+                jid, sha = validated_reapprove(argv[1])
+                return subprocess.run([str(REPO_DIR / "bin" / "watcher"), "reapprove", jid,
+                                       "--expect", sha]).returncode
             if urlparse(argv[1]).netloc == "send":
                 jid, sha = validated_send(argv[1])
                 return subprocess.run([str(REPO_DIR / "bin" / "watcher"), "post", jid,

@@ -115,7 +115,7 @@ if you want them, Claude reviews and automatic re-approval. macOS only.
 | `[triage] team` | Your teammates' GitHub logins. Their PRs count as review requests to you even when GitHub doesn't request you: a review row and a popup, like any request. Only PRs whose title carries a key from `team_tickets` (`["WS", "CONN"]`; `[]` counts every PR). |
 | `[review] auto_draft` | Off by default. When on, every review you owe gets a draft without being asked, and the draft updates itself when the author pushes (see "Automatic review drafts"). |
 | `[watcher] auto_reapprove` | Off by default. When on, and `auto_settle` is `"on"`, it re-approves a PR you approved once the author has done everything your comments asked, nothing else changed in their commits, and no blocking comment or change request from anyone is left unanswered. The follow-up's page says what's holding it otherwise. |
-| `[watcher] auto_settle` | `"shadow"` by default: responses that need nothing from you (a fix done exactly as asked, a "thanks", an agreement not pushed yet) get no dot and no popup, and Done for you says what it would have done ("Would have re-approved", "Would have cleared"), posting nothing. `"on"` also posts the re-approval and resolves threads a reviewer only acknowledged. `"off"`: every response comes to you as before. |
+| `[watcher] auto_settle` | `"shadow"` by default: responses that need nothing from you (a fix done exactly as asked, a "thanks", an agreement not pushed yet) get no dot and no popup, a re-approval it would post waits under Replies to you with a Re-approve button on its page, and Done for you says what it would have cleared ("Would have cleared"), posting nothing. `"on"` also posts the re-approval and resolves threads a reviewer only acknowledged. `"off"`: every response comes to you as before. |
 | `[notify] sounds` | `false` makes every notification silent. |
 
 Everything else has a default in `settings.py`.
@@ -355,10 +355,17 @@ too: the author's answer to them, an @mention of you that answers them, or a pus
 them starts a check of the whole PR (watcher/settle.py), and so does a re-request on a
 PR you approved on an older commit. The check judges every ask of yours against the
 author's commits since your approval, and lists anything else those commits changed.
-When everything is done exactly as asked, nothing else changed, and no other reviewer's
-change request or blocking comment is open, it re-approves; in shadow mode it shows
-"Would have re-approved" under Done for you instead, with Claude's page and the exact
-text it would post. On your own PRs a reviewer's "thanks" or "sounds good" after your
+Commits that are only merges don't count as the author's code: merges from the base
+branch, and GitHub's own squash or merge commit of a PR that has the required approvals
+and no change request there (`settle.own_commits`). When everything is done exactly as
+asked, nothing else changed, and no other reviewer's change request or blocking comment
+is open, it re-approves; so does a re-request whose new commits are only merges ("only
+merged #9564, no code of their own"), citing the merged PR. In shadow mode it posts
+nothing: the PR stays under Replies to you as **Re-approve**, its popup opens Claude's
+page, and the page's ✅ Re-approve posts the exact text shown (`watcher reapprove`, which
+re-reads the PR first). The row says whether the author replied or only pushed ("pushed
+2 commits of their own, no reply"), and a push opens only the new commits.
+On your own PRs a reviewer's "thanks" or "sounds good" after your
 answer stops counting as a comment to answer ("Would have cleared"; "on" resolves the
 thread). A popup whose PR keeps needing you but for a different reason is replaced
 quietly with the new text, and records of popups older than 14 days are forgotten.

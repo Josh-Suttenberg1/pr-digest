@@ -285,17 +285,57 @@ class MergedPrsTest(unittest.TestCase):
         self.assertEqual(settle.merged_prs(log), [9564, 12])
         self.assertEqual(settle.merged_prs(""), [])
 
-    def test_only_merged_prs_with_their_approvers_are_kept(self):
+    def test_merged_prs_carry_their_merge_commit_and_whether_reviewers_approved(self):
         from watcher import followup
+        def rv(login, state):
+            return {"author": {"login": login}, "state": state}
         nodes = {64: {"number": 64, "title": "Users", "url": "u64", "state": "MERGED",
-                      "reviews": {"nodes": [{"author": {"login": "prof"}},
-                                            {"author": {"login": "prof"}},
-                                            {"author": {"login": "kyler"}}]}},
+                      "author": {"login": "dk"}, "mergeCommit": {"oid": "m64"},
+                      "reviews": {"nodes": [rv("prof", "CHANGES_REQUESTED"), rv("prof", "APPROVED"),
+                                            rv("kyler", "APPROVED"), rv("dk", "COMMENTED"),
+                                            rv("woods", "COMMENTED")]}},
                  65: {"number": 65, "title": "Open one", "url": "u65", "state": "OPEN",
-                      "reviews": {"nodes": []}}}
+                      "reviews": {"nodes": []}},
+                 66: {"number": 66, "title": "One approval", "url": "u66", "state": "MERGED",
+                      "author": {"login": "dk"}, "mergeCommit": {"oid": "m66"},
+                      "reviews": {"nodes": [rv("prof", "APPROVED")]}},
+                 67: {"number": 67, "title": "Blocked", "url": "u67", "state": "MERGED",
+                      "author": {"login": "dk"}, "mergeCommit": {"oid": "m67"},
+                      "reviews": {"nodes": [rv("prof", "APPROVED"), rv("kyler", "APPROVED"),
+                                            rv("woods", "CHANGES_REQUESTED")]}}}
         got = followup.merged_pr_info(
             {"repo": "web", "number": 11, "url": "https://github.com/acme/web/pull/11"},
-            [64, 65, 66], {"org": "acme"},
+            [64, 65, 66, 67], {"org": "acme", "watcher": {"required_approvals": 2}},
             graphql=lambda n: {"repository": {"pullRequest": nodes.get(n)}})
-        self.assertEqual(got, [{"number": 64, "title": "Users", "url": "u64",
-                                "approvers": ["prof", "kyler"]}])
+        self.assertEqual([(m["number"], m["merge_commit"], m["approvers"], m["approved"]) for m in got],
+                         [(64, "m64", ["prof", "kyler"], True), (66, "m66", ["prof"], False),
+                          (67, "m67", ["prof", "kyler"], False)])
+
+    def test_own_commits_are_everything_but_approved_prs_merge_commits(self):
+        from watcher import settle
+        merged = [{"merge_commit": "m64", "approved": True},
+                  {"merge_commit": "m66", "approved": False}]
+        self.assertEqual(settle.own_commits(["m64", "m66", "c1"], merged), ["m66", "c1"])
+        self.assertEqual(settle.own_commits(["m64"], merged), [])
+
+    def test_only_merges_on_a_rerequest_routes_to_approve(self):
+        from watcher import settle
+        snap = {"id": "P", "head": "h", "author": "dk", "reviews": [], "threads": [],
+                "state": "OPEN", "review_requests": []}
+        with mock.patch.object(followup, "reapproval_blockers", return_value=[]):
+            self.assertEqual(settle.route_approval(snap, "me", [], None, False, True,
+                                                   merges_only=True), ("approve", []))
+            decision, why = settle.route_approval(snap, "me", [], None, False, True)
+        self.assertEqual(decision, "hold")
+        self.assertIn("no new commits of the author's since your approval", why)
+
+    def test_merge_reapproval_names_the_reviewed_prs(self):
+        merged = [{"number": 64, "approved": True}]
+        self.assertTrue(followup.merge_reapproval_body(merged).startswith(
+            "Reapproving: the only changes since my approval are the merge of #64, reviewed "
+            "and approved there.\n"))
+        body = followup.merge_reapproval_body(merged, base_merges=2)
+        self.assertIn("the merge of #64, reviewed and approved there, and merges from the "
+                      "base branch.", body)
+        self.assertTrue(body.endswith(followup.FOOTER))
+        self.assertIn("are merges from the base branch.", followup.merge_reapproval_body([], 1))
