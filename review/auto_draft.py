@@ -723,6 +723,20 @@ def tick(cfg: dict, dry_run: bool = False, *, now: float | None = None, limit: i
     if not dry_run and not only:
         prune(jobs, {pr_key(u) for u in owed_urls + again}, now, log)
 
+    # A story whose PRs all have current drafts gets its contract check
+    # (review/story_rollup.py). Only PRs that get a draft count toward it.
+    try:
+        from review import story_rollup
+        drafted = [u for u in dict.fromkeys(owed_urls + again)
+                   if u in sts and (u in again or owes_draft(sts[u], cfg))]
+        heads = {u: (((jobs.get(pr_key(u)) or {}).get("head") or {}).get("sha")
+                     or sts[u].get("head_sha") or "") for u in drafted}
+        story_rollup.schedule(drafted, sts, cache.get("groups") or {}, jobs,
+                              records_for([sts[u] for u in drafted]), heads, cfg, now,
+                              dry_run=dry_run, log=log)
+    except Exception as exc:  # noqa: BLE001 — the drafts pass must finish either way
+        log(f"rollups: the pass failed: {str(exc)[:200]}")
+
     # Which hidden reviews now have a row, and so a notification.
     recs = records_for(list(sts.values()))
     drafts = states(list(sts.values()), jobs, recs, now, rcfg["fallback_minutes"])

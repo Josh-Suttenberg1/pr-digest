@@ -53,6 +53,8 @@ DEFAULTS: dict = {
         "lessons": "sonnet",
         # Judges whether an approval's comment only praises (watcher/fyi.py).
         "fyi": "haiku",
+        # Checks that a story's PRs agree with each other (review/story_rollup.py).
+        "rollup": "sonnet",
     },
     "watcher": {
         "poll_interval": 120,

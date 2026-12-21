@@ -238,7 +238,7 @@ def review_panel(path: Path, cfg: dict | None = None) -> str:
     """The Post review panel for a coworker review draft; "" for anything else,
     including a multi-PR story draft and a draft whose PR author isn't known to be
     someone else."""
-    if kind_of(path, cfg) != "review":
+    if kind_of(path, cfg) != "review" or path.name.endswith("-rollup.md"):
         return ""
     try:
         from review import post_review as pr_mod
@@ -593,6 +593,9 @@ def validated_approve(url: str) -> tuple[str, str, str]:
 def prompt_for(path: Path, cfg: dict | None = None) -> str:
     if kind_of(path, cfg) == "followup":
         prompt = f"Let's go over the follow-up on my review comment: {path}"
+    elif path.name.endswith("-rollup.md"):
+        return (f"Let's go over this story rollup: whether the story's PRs agree with each "
+                f"other, then each PR's brief, each linking its own draft: {path}")
     else:
         prompt = (f"Let's go over this review draft, following "
                   f"~/avetta/.claude/review/after-review.md: {path}")
@@ -613,6 +616,8 @@ def session_place(path: Path, cfg: dict | None = None) -> tuple[bool, str]:
     tab = session.tab_for(pr.group(0)) if pr else ""
     if kind_of(path, cfg) != "review":
         return False, tab
+    if path.name.endswith("-rollup.md"):
+        return False, path.name[:-len("-rollup.md")]
     from review import post_review, record
     ref = post_review.pr_of(path)
     author = ((record.load(ref["repo"], ref["number"]) or {}).get("author") if ref else "") or ""

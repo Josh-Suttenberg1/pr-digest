@@ -1155,14 +1155,51 @@ def entry_block(e: dict, nick: dict[str, str], required: int) -> None:
 
 
 def group_block(e: dict, child) -> None:
-    """A Jira story and its PRs, as a tree: a header row for the story (no dot, linked
-    to the ticket when `[jira] browse_url` is set), then each PR drawn by `child` as an
-    ordinary row with its tree marker, so each keeps its own dot and submenu."""
+    """A Jira story and its PRs, as a tree: a header row for the story (no dot), then
+    each PR drawn by `child` as an ordinary row with its tree marker, so each keeps its
+    own dot and submenu.
+
+    The header opens the ticket in Jira (when `[jira] browse_url` is set), unless the
+    story has a contract check (review/story_rollup.py): then the row says how the
+    check stands ("contract ✅") and opens the rollup page, the check and each PR's
+    brief together, with the ticket and a re-run in its submenu."""
     title = truncate(sanitize(e.get("summary") or ""), 70)
-    emit(f"📘 {e['key']} {title} · {e.get('label') or ''}".rstrip(" ·"),
-         href=_jira_url(e["key"]))
+    text = f"📘 {e['key']} {title} · {e.get('label') or ''}".rstrip(" ·")
+    rollup = _rollup_state(e["key"])
+    status = _rollup_status(rollup)
+    if not status:
+        emit(text, href=_jira_url(e["key"]))
+    else:
+        script = str(REPO_DIR / "review" / "story_rollup.py")
+        py = str(REPO_DIR / ".venv" / "bin" / "python")
+        emit(f"{text} · {status}", bash=py, param1=script, param2="--open",
+             param3=e["key"], terminal="false",
+             tooltip="Open the story's PRs together: does the contract line up, then each PR's brief")
+        emit("--Open the story's PRs together", bash=py, param1=script, param2="--open",
+             param3=e["key"], terminal="false")
+        if _jira_url(e["key"]):
+            emit(f"--Open {e['key']} in Jira", href=_jira_url(e["key"]))
+        if len(rollup.get("members") or []) >= 2 and rollup.get("status") != "running":
+            emit("--Re-run the contract check", bash=py, param1=script, param2="--rerun",
+                 param3=e["key"], terminal="false", refresh="true")
     for kid in e["children"]:
         child(kid)
+
+
+def _rollup_state(key: str) -> dict:
+    try:
+        from review import story_rollup
+        return story_rollup.load(key) or {}
+    except Exception:  # noqa: BLE001 — the menu must keep working without it
+        return {}
+
+
+def _rollup_status(st: dict) -> str:
+    try:
+        from review import story_rollup
+        return story_rollup.status_line(st) if st else ""
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _jira_url(key: str) -> str:

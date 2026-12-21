@@ -15,6 +15,8 @@
                                                        one pass of the automatic review drafts
                                                        (review/auto_draft.py), on its own
     python -m watcher draft-run <repo>#<n>             one draft or update (started by a pass)
+    python -m watcher rollup-run <KEY>                 one story's contract check across its PRs
+                                                       (review/story_rollup.py, started by a pass)
     python -m watcher notify-test [--withdraw-after S]  a red alert and a yellow banner, each with
                                                        its sound; optionally withdrawn S seconds later
     python -m watcher alert-app                        build the app red alerts go through
@@ -1175,6 +1177,7 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--print-popups", action="store_true",
                    help="print the notifications instead of sending them")
     sub.add_parser("draft-run").add_argument("job", help="<repo>#<n>")
+    sub.add_parser("rollup-run").add_argument("key", help="the story's ticket key")
     a = sub.add_parser("autofix-run")
     a.add_argument("job", help="a job id, or (with --dry-run) a review comment link")
     a.add_argument("--dry-run", action="store_true",
@@ -1248,6 +1251,11 @@ def main(argv: list[str] | None = None) -> int:
         job = auto_draft.load_job(args.job)
         if job and state.lock() is not None:
             drafts_pass(cfg, only=job["pr"]["url"])
+        _refresh_menu(cfg)
+        return rc
+    if args.cmd == "rollup-run":
+        from review import story_rollup
+        rc = story_rollup.run(args.key, cfg)
         _refresh_menu(cfg)
         return rc
     if args.cmd == "autofix-run":

@@ -200,7 +200,9 @@ or thread reply in words, before a bare push). Every line in a submenu does some
 when clicked: it opens a review, comment, reply, fix or page, or runs an action; facts
 with nothing to open (an auto-fix's steps, a reply as posted, what holds an approval
 back) are on hover instead. A Jira story or a ticket with several PRs shows as a
-📘 header row with its PRs under it.
+📘 header row with its PRs under it. The header opens the ticket in Jira, or, once the
+story has a contract check (below), says how it came out and opens the story's PRs
+together.
 
 What each kind of row means:
 
@@ -422,6 +424,18 @@ With `[review] auto_draft = true`, the watcher's tick also runs `review/auto_dra
   any new issue, at the top of the draft. When the change passes `update_max_share` of
   the PR's changed lines, or touches a file the draft never saw, a full review runs
   instead. The row goes back to `draft ready` with no second notification.
+- **A story's PRs get checked against each other.** When two or more PRs you owe a
+  review on fold under one 📘 row (a story's sub-tasks, or one ticket across repos) and
+  every one has a draft for its current head, one Sonnet run (`review/story_rollup.py`,
+  `[models] rollup`) reads the drafts and both sides of each place the PRs meet: fields,
+  endpoints, enum values, what one removes and another still calls. It writes a verdict
+  (`contract ✅` agree, `❌` disagree, `❔` can't tell) and the land order. It doesn't
+  review the PRs again. The 📘 row shows the verdict and opens one page: the
+  check first, then one section per PR with its brief and a link to its own draft page,
+  where you approve and post as before. A new push re-runs the check once the drafts are
+  current again; a PR whose draft failed is listed as not covered instead of holding it
+  back. The row's submenu has the Jira link and "Re-run the contract check". State is in
+  `state/rollups/<KEY>.json`, the page in `<drafts_dir>/<KEY>-rollup.md`.
 - `bin/watcher drafts --dry-run` says what a pass would start; `bin/watcher status`
   counts the drafts by state; `state/drafts/<repo>#<n>.json` holds each PR's
   scheduling state and `state/reviews/<repo>#<n>.json` what its draft reviewed.

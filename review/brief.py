@@ -159,6 +159,8 @@ def write(draft: Path, rec: dict | None = None) -> Path:
 def is_review_draft(path: Path, cfg: dict | None = None) -> bool:
     """A coworker or self review draft: a .md directly in review.drafts_dir (not its
     notes/ folder) with a Summary or Decisions section to brief."""
+    if path.name.endswith("-rollup.md"):   # a story rollup (review/story_rollup.py)
+        return False
     try:
         drafts = settings.path_of((cfg or settings.load())["review"]["drafts_dir"]).resolve()
         if path.suffix != ".md" or path.resolve().parent != drafts:
