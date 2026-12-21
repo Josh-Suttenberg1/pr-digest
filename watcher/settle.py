@@ -199,6 +199,9 @@ For each comment, by its id:
   Judge the code change, not the timing: a change @{me} said could wait for a follow-up,
   made in this PR as described, is "done". A request to edit the PR description is judged
   against the description above, not the commits: "done" when it now says what was asked.
+  A comment that names an outcome it would accept ("if product is fine with X, the code
+  can stay as it is") is "done", with "exactly" true, when the author reports that
+  outcome, even if a change the comment also suggested wasn't made.
 - "exactly": true only when "response" is "done" and the commits do exactly what was
   asked, as it was asked.
 - "broken": true only when a change the author made for this comment is wrong: it

@@ -339,5 +339,25 @@ class OrgTest(unittest.TestCase):
 
 
 
+class ThreadPromptTests(unittest.TestCase):
+    JOB = {"pr": {"repo": "processservice", "number": 915, "title": "t", "author": "kishor",
+                  "url": "https://github.com/avetta/processservice/pull/915"},
+           "trigger": "outdated", "actor": "kishor", "path": "a/B.scala", "line": 3,
+           "my_comment": "Drop the case, and the line in the description.",
+           "my_comment_url": "u", "thread": [{"author": "me", "body": "x"}],
+           "arm_commit": "a" * 40, "head": "b" * 40}
+    RNG = {"rebased": False, "commits": "c", "file_diff": "d", "stat": "s"}
+
+    def test_the_prompt_carries_the_pr_description_and_the_accepted_outcome_rule(self):
+        from pathlib import Path
+        p = followup.build_prompt(self.JOB, self.RNG, Path("/clone"), "me",
+                                  "No longer says the caller may not read it.")
+        self.assertIn("No longer says the caller may not read it.", p)
+        self.assertIn("judged against the description above", p)
+        self.assertIn("names an outcome it would accept", p)
+        without = followup.build_prompt(self.JOB, self.RNG, Path("/clone"), "me")
+        self.assertIn("(empty or unavailable)", without)
+
+
 if __name__ == "__main__":
     unittest.main()

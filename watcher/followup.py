@@ -208,7 +208,9 @@ follow-up ticket), "pushback" (declined or argued), "question" (they asked somet
 back), "partial" (part of it is done), "different" (the code change differs from what was
 asked), "ack" (only thanks or agreement, nothing asked still open), "none" (nothing that
 answers it yet). Judge the code change, not the timing: a change made sooner than asked,
-as described, is "done".
+as described, is "done". A comment that names an outcome it would accept ("if product is
+fine with X, the code can stay as it is") is "done" when the author reports that outcome,
+even if a change the comment also suggested wasn't made.
 
 "broken" is true only when a change the author made for this comment is wrong: it
 introduces a bug, breaks behavior it shouldn't touch, or doesn't do what the change itself
@@ -235,6 +237,12 @@ Decide whether the commits since that comment address it, and draft @{me}'s repl
 PR: {org}/{repo}#{number} — {title}
 PR author: @{author}
 File: {path}{line_suffix}
+
+The PR description as it reads now (may be cut off):
+---
+{description}
+---
+
 @{me}'s comment ({comment_url}):
 ---
 {my_comment}
@@ -274,7 +282,12 @@ follow-up ticket), "pushback" (declined or argued), "question" (they asked somet
 back), "partial" (part of it is done), "different" (the code change differs from what was
 asked), "ack" (only thanks or agreement, nothing asked still open), "none" (nothing that
 answers it yet). Judge the code change, not the timing: a change made sooner than asked,
-as described, is "done".
+as described, is "done". A comment that names an outcome it would accept ("if product is
+fine with X, the code can stay as it is") is "done" when the author reports that outcome,
+even if a change the comment also suggested wasn't made. A request to edit the PR description is
+judged against the description above, not the commits: "done" when it now says what was
+asked. Say the description still has something to remove only when you can quote
+it from the description above; when you can't find it, it's gone, and that part is done.
 
 "broken" is true only when a change the author made for this comment is wrong: it
 introduces a bug, breaks behavior it shouldn't touch, or doesn't do what the change itself
@@ -814,7 +827,22 @@ def collect_range(clone: Path, number: int, arm: str, head: str, path: str | Non
             "stat": stat[-4000:] or "(no files changed)"}
 
 
-def build_prompt(job: dict, rng: dict, clone: Path, me: str) -> str:
+DESCRIPTION_LIMIT = 8_000
+
+
+def pr_description(pr: dict) -> str:
+    """The PR's description as it reads now, for a follow-up to judge a comment that asked
+    for a description edit; "" when GitHub can't be read."""
+    try:
+        proc = subprocess.run(["gh", "api", f"repos/{org_of(pr)}/{pr['repo']}/pulls/{pr['number']}",
+                               "--jq", ".body // \"\""],
+                              capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def build_prompt(job: dict, rng: dict, clone: Path, me: str, description: str = "") -> str:
     pr = job["pr"]
     trigger_text = {
         "reply": f"@{job['actor']} replied in the thread",
@@ -827,6 +855,7 @@ def build_prompt(job: dict, rng: dict, clone: Path, me: str) -> str:
         org=org_of(pr), me=me, trigger_text=trigger_text, repo=pr["repo"], number=pr["number"], title=pr["title"],
         author=pr["author"], path=job["path"],
         line_suffix=f":{job['line']}" if job.get("line") else "",
+        description=description[:DESCRIPTION_LIMIT] or "(empty or unavailable)",
         comment_url=job.get("my_comment_url") or "", my_comment=job["my_comment"],
         thread=thread, arm_short=job["arm_commit"][:8], head_short=job["head"][:8],
         rebased_note=" — rebased, tree diff" if rng["rebased"] else "",
@@ -1244,7 +1273,7 @@ def run(jid: str, cfg: dict | None = None) -> int:
             prompt = build_cr_prompt(job, rng, clone, cfg["me"])
         else:
             rng = collect_range(clone, pr["number"], job["arm_commit"], job["head"], job["path"])
-            prompt = build_prompt(job, rng, clone, cfg["me"])
+            prompt = build_prompt(job, rng, clone, cfg["me"], pr_description(pr))
         job["prompt_sha256"] = hashlib.sha256(prompt.encode()).hexdigest()
         argv = ["claude", "-p", "--model", cfg["models"]["followup"], "--output-format", "json",
                 "--permission-mode", "dontAsk",
@@ -1682,6 +1711,9 @@ def _approve(pr_id: str, head: str, cfg: dict, expect_verb: str = "") -> int:
         notify.banner("⚠️ Not approved", "Couldn't read the PR", pr_id)
         return 1
     jobs = all_jobs()
+    from triage import mine
+    snap["last_push_required"] = mine.last_push_required(cfg["org"], snap["repo"],
+                                                         snap.get("base_ref") or "main")
     st = approval.status(approval.needs(snap, cfg["me"]), jobs)
     why = ("the author pushed since the menu showed it; check again" if snap["head"] != head
            else "" if st and st["ready"] else (st or {}).get("why") or "there's nothing to approve")

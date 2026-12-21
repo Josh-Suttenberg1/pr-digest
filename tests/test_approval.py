@@ -84,9 +84,18 @@ class NeedsTest(unittest.TestCase):
         n = A.needs(snap([MY_CR], [thread("T1", BLOCKING, 100, resolved=True), theirs]), ME)
         self.assertEqual(n["threads"], [])
 
-    def test_an_older_approval_is_a_reapproval(self):
-        n = A.needs(snap([rv(1, "APPROVED", "2026-11-11T10:00:00Z", commit="c1")], [T_NIT]), ME)
-        self.assertEqual((n["verb"], n["change_request"]), ("reapprove", None))
+    def test_an_older_approval_is_a_reapproval_where_the_repo_wants_the_latest_push(self):
+        older = snap([rv(1, "APPROVED", "2026-11-11T10:00:00Z", commit="c1")], [T_NIT])
+        n = A.needs({**older, "last_push_required": True}, ME)
+        self.assertEqual((n["verb"], n["change_request"], n["strict"]), ("reapprove", None, True))
+
+    def test_an_older_approval_that_still_counts_needs_nothing(self):
+        # A repo that counts any approval: yours on c1 still counts at c2, so there is
+        # nothing to re-approve until your review is requested again.
+        older = snap([rv(1, "APPROVED", "2026-11-11T10:00:00Z", commit="c1")], [T_NIT])
+        self.assertIsNone(A.needs(older, ME))
+        again = {**older, "review_requests": [{"reviewer": ME, "at": "2026-11-12T09:00:00Z"}]}
+        self.assertEqual(A.needs(again, ME)["verb"], "reapprove")
 
     def test_nothing_to_approve(self):
         self.assertIsNone(A.needs(snap([rv(1, "APPROVED", "2026-11-12T10:00:00Z", "c2")],
@@ -97,7 +106,7 @@ class NeedsTest(unittest.TestCase):
 
     def test_your_latest_decision_counts(self):
         later = rv(2, "APPROVED", "2026-11-12T00:00:00Z", commit="c1")
-        n = A.needs(snap([MY_CR, later], [T_BLOCK]), ME)
+        n = A.needs({**snap([MY_CR, later], [T_BLOCK]), "last_push_required": True}, ME)
         self.assertEqual((n["verb"], n["change_request"]), ("reapprove", None))
 
 
@@ -153,7 +162,8 @@ class StatusTest(unittest.TestCase):
         self.assertIsNone(A.status(self.needs, [other]))
 
     def test_with_nothing_blocking_every_answered_comment_must_be_addressed(self):
-        n = A.needs(snap([rv(1, "APPROVED", "2026-11-11T10:00:00Z", "c1")], [T_NIT]), ME)
+        n = A.needs({**snap([rv(1, "APPROVED", "2026-11-11T10:00:00Z", "c1")], [T_NIT]),
+                     "last_push_required": True}, ME)
         nit = t_job("T2", 200, jid="t2", blocking=False)
         st = A.status(n, [nit])
         self.assertTrue(st["ready"])

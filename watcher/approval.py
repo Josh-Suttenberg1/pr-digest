@@ -34,7 +34,11 @@ PENDING = ("queued", "running")
 def needs(snap: dict, me: str) -> dict | None:
     """What your approval of someone else's open PR waits on. None when there's nothing
     to approve: the PR is yours or not open, you've neither decided on it nor left an
-    unresolved comment, or your latest decision is an approval of the current head.
+    unresolved comment, your latest decision is an approval of the current head, or your
+    approval of an older commit still counts. It still counts unless your review was
+    requested again since, or the repo only counts an approval of the latest push
+    (`snap["last_push_required"]`, which the watcher sets from triage/mine.py
+    last_push_required); re-approving then would only be noise.
 
     {"pr_id", "url", "repo", "number", "head", "verb": "approve" | "reapprove",
      "change_request": your standing change request's review id, or None,
@@ -51,6 +55,11 @@ def needs(snap: dict, me: str) -> dict | None:
     latest = decisions[-1] if decisions else None
     if latest and latest["state"] == "APPROVED" and latest.get("commit") == snap["head"]:
         return None
+    strict = bool(snap.get("last_push_required"))
+    if latest and latest["state"] == "APPROVED" and not strict:
+        from watcher import events
+        if not events.pending_rerequest(snap, me):
+            return None
     threads = []
     for t in snap["threads"]:
         mine = [c for c in t["comments"] if c["author"] == me]
@@ -68,7 +77,7 @@ def needs(snap: dict, me: str) -> dict | None:
             "number": snap["number"], "head": snap["head"],
             "verb": "reapprove" if latest and latest["state"] == "APPROVED" else "approve",
             "change_request": cr, "threads": threads,
-            "decided_at": (latest or {}).get("submitted_at") or ""}
+            "decided_at": (latest or {}).get("submitted_at") or "", "strict": strict}
 
 
 WORDS = {"partly": "partly addressed", "not_addressed": "not addressed"}

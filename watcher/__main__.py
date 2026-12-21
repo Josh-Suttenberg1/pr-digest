@@ -227,15 +227,41 @@ def event_jobs(events: list[dict], jobs: list[dict], now: str) -> list[dict]:
     return out
 
 
+def push_rule(pr: dict, st: dict, cfg: dict) -> bool:
+    """Whether the PR's repo only counts an approval of the latest push on its base
+    (triage/mine.py last_push_required), read once a day per repo and base and kept in
+    `st["push_rules"]`."""
+    from triage import mine as mine_triage_
+    rules = st.setdefault("push_rules", {})
+    key = f"{pr['repo']}/{pr.get('base_ref') or 'main'}"
+    cached = rules.get(key)
+    if not cached or time.time() - cached[1] > 86400:
+        cached = [mine_triage_.last_push_required(cfg["org"], pr["repo"],
+                                                  pr.get("base_ref") or "main"),
+                  int(time.time())]
+        rules[key] = cached
+    return bool(cached[0])
+
+
+def mark_push_rule(pr: dict, st: dict, cfg: dict) -> None:
+    """Set `last_push_required` on someone else's PR you approved on an older commit,
+    which watcher/approval.py `needs` reads to tell whether that approval still counts.
+    Other PRs skip the lookup."""
+    from watcher import settle
+    if pr.get("kind") != "others":
+        return
+    d = settle.my_decision(pr, cfg["me"])
+    if d and d["state"] == "APPROVED" and d.get("commit") not in (None, "", pr["head"]):
+        pr["last_push_required"] = push_rule(pr, st, cfg)
+
+
 def settle_checks(detail: dict[str, dict], st: dict, cfg: dict, now: str) -> list[dict]:
     """Settle checks to start this tick (watcher/settle.py approval_candidate): others'
     PRs you approved on an older commit whose head has no check yet, where your review
     was re-requested since or the repo wants the latest push approved. Which repos want
-    that is read once a day per repo and base (`st["push_rules"]`)."""
-    from triage import mine as mine_triage_
+    that is read once a day per repo and base (`push_rule`)."""
     from watcher import settle
     me = cfg["me"]
-    rules = st.setdefault("push_rules", {})
     have: dict[str, set] = {}
     for j in followup.all_jobs():
         if j.get("trigger") == "settle":
@@ -247,16 +273,7 @@ def settle_checks(detail: dict[str, dict], st: dict, cfg: dict, now: str) -> lis
         d = settle.my_decision(pr, me)
         if not d or d["state"] != "APPROVED" or d.get("commit") in (None, "", pr["head"]):
             continue
-        strict = False
-        if not ev.pending_rerequest(pr, me):
-            key = f"{pr['repo']}/{pr.get('base_ref') or 'main'}"
-            cached = rules.get(key)
-            if not cached or time.time() - cached[1] > 86400:
-                cached = [mine_triage_.last_push_required(cfg["org"], pr["repo"],
-                                                          pr.get("base_ref") or "main"),
-                          int(time.time())]
-                rules[key] = cached
-            strict = bool(cached[0])
+        strict = False if ev.pending_rerequest(pr, me) else push_rule(pr, st, cfg)
         if settle.approval_candidate(pr, me, strict):
             out.append(followup.settle_job(ev._pr_ref(pr), pr["head"], now))
     return out
@@ -562,13 +579,13 @@ def tick(cfg: dict, dry_run: bool = False, since: str | None = None) -> int:
         # Every PR with a popup out is fetched on every tick, so its popup is withdrawn
         # within a tick of the work being done (watcher/popups.py).
         watched = set() if replay else popups.watched_ids(popups.load())
-        # A PR whose saved approval needs predate `decided_at` (watcher/approval.py) is
+        # A PR whose saved approval needs predate `strict` (watcher/approval.py) is
         # fetched once more so they're recomputed with it.
         todo = {pid: v["kind"] for pid, v in found["prs"].items()
                 if sweep or pid in watched or pid not in prev
                 or prev[pid].get("updated_at") != v["updated_at"]
                 or prev[pid].get("head") != v["head"]
-                or "decided_at" not in (prev[pid].get("approval") or {"decided_at": ""})}
+                or "strict" not in (prev[pid].get("approval") or {"strict": False})}
         detail = gh.details(todo, bots, tok) if todo else {}
         gone = [pid for pid in prev if pid not in found["prs"]]
         # PRs whose follow-ups are still open but that the search no longer returns:
@@ -604,6 +621,7 @@ def tick(cfg: dict, dry_run: bool = False, since: str | None = None) -> int:
 
     events, prs = [], dict(prev)
     for pid, pr in detail.items():
+        mark_push_rule(pr, st, cfg)
         found_events, prs[pid] = ev.diff_pr(pr, prev.get(pid), ctx)
         if pr["kind"] == "others":
             prs[pid]["approval"] = approval.needs(pr, me)
