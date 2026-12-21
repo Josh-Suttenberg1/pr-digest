@@ -850,6 +850,16 @@ def to_answer(row: dict) -> list[dict]:
     return items
 
 
+def mine_link(row: dict, asks: list[dict]) -> str:
+    """Where one of your PRs' rows opens: the thing its action names. The standing change
+    request when there is one ("Address change request"), else the first comment to answer
+    in `to_answer` order ("Answer 1 question"), else the PR."""
+    for b in row.get("blockers") or []:
+        if b.get("url"):
+            return b["url"]
+    return next((i["url"] for i in asks if i["url"]), row["url"])
+
+
 def answer_drafts(row: dict, jobs: list[dict]) -> dict[str, dict]:
     """Comment url -> the answer job drafting your reply to it (watcher/followup.py),
     for every comment still waiting on you on this PR that has one."""
@@ -908,10 +918,10 @@ def mine_block(e: dict, nick: dict[str, str], required: int) -> None:
     from triage import comment_kind as ck
     row = e["row"]
     url = row["url"]
-    emit(row_text(e), href=url, tooltip=_tooltip(e))
+    asks = to_answer(row)
+    emit(row_text(e), href=mine_link(row, asks), tooltip=_tooltip(e))
     for text, link in review_lines(row, nick, required):
         emit(f"--{sanitize(text)}", href=link)
-    asks = to_answer(row)
     fixes = shown_fixes(e.get("autofix") or [])
     by_thread = {j.get("thread_id"): j for j in fixes}
     drafts = answer_drafts(row, e.get("answers") or [])

@@ -225,6 +225,24 @@ class YourPrsSectionTest(unittest.TestCase):
         self.assertTrue(top[1].startswith("🔴 UI · Answer 1 question · 0/2 · ABC-4 thing 4 · "))
         self.assertEqual([x.split(" · ")[3] for x in top[2:]], ["ABC-2 thing 2", "ABC-1 thing 1"])
 
+    def test_the_row_opens_what_its_action_names(self):
+        nick = {"plaxdan": "Woods"}
+        def first_href(row):
+            s = menu.build_sections(self.data([row]), [], nick=nick)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                menu.mine_block(s["mine"][0], nick, 2)
+            return re.search(r"href=(\S+)", out.getvalue().splitlines()[0]).group(1)
+        asking = mine_row(9170, waiting=True, approvals=2,
+                          threads=[woods_thread("question", "is there an owner for this?")])
+        self.assertEqual(first_href(asking), f"{PR}#discussion_r1")
+        cr_url = f"{PR}#pullrequestreview-7"
+        blocked = mine_row(9171, waiting=True, approvals=1,
+                           threads=[woods_thread("question", "why?")],
+                           blockers=[{"author": "mthomas46", "at": "2026-10-30T06:16:00Z",
+                                      "url": cr_url, "body": "please fix"}])
+        self.assertEqual(first_href(blocked), cr_url)
+
     def test_submenu_belongs_to_the_row_not_its_dismiss_alternate(self):
         row = mine_row(9168, waiting=True, approvals=2,
                        threads=[woods_thread("suggestion", "add a test")])
