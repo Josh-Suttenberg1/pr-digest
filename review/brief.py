@@ -70,11 +70,16 @@ def _finding(f: dict) -> str:
 
 
 _ITEM = re.compile(r"^\d+\. ", re.M)
-_ORDER = {"🔴": 0, "🟡": 1, "⚠️": 2, "🔵": 3}
+_ORDER = {"blocking": 0, "suggestion": 1, "decision": 2, "nit": 3}
+
+
+_LEAD = re.compile(r"^[\s*-]*(?:\d+\.\s*)?" + review_record.SEVERITY_LEAD, re.I)
 
 
 def _rank(line: str) -> int:
-    return next((n for mark, n in _ORDER.items() if mark in line[:12]), 9)
+    """A bullet's place by the severity it leads with: circle, word, or both."""
+    m = _LEAD.match(line)
+    return _ORDER[review_record.severity_of_mark(m)] if m and (m["mark"] or m["word"]) else 9
 
 
 def new_issues(block: str) -> list[str]:

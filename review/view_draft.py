@@ -232,7 +232,6 @@ def approve_parts(approve: dict | None) -> tuple[str, str]:
     return button, box
 
 
-_MARKS = {"blocking": "🔴", "suggestion": "🟡", "nit": "🔵", "decision": "⚠️"}
 
 
 def review_panel(path: Path, cfg: dict | None = None) -> str:
@@ -243,6 +242,7 @@ def review_panel(path: Path, cfg: dict | None = None) -> str:
         return ""
     try:
         from review import post_review as pr_mod
+        from review import record as review_record
         cfg = cfg or settings.load()
         pr = pr_mod.pr_of(path)
         if not pr or pr_mod.refusal(path, cfg):
@@ -269,7 +269,7 @@ def review_panel(path: Path, cfg: dict | None = None) -> str:
     rows = []
     for c in data["comments"]:
         where = f"{c.get('path') or ''}:{c.get('line')}" if c.get("line") else (c.get("path") or "")
-        mark = _MARKS.get(c.get("severity") or "", "")
+        mark = review_record.PLAIN.get(c.get("severity") or "", "")
         rows.append(
             f'<label class="pick"><input type="checkbox" name="pick" value="{c["n"]}" '
             f'data-blocking="{1 if c.get("severity") == "blocking" else 0}">'

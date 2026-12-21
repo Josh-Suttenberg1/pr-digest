@@ -198,9 +198,9 @@ def parse_result(text: str, finding_ids: list[str], comment_ids: list[int]) -> d
 
 
 def _finding_md(n: int, f: dict) -> str:
-    where = f"`{f['path']}:{f['line']}` — " if f.get("path") and f.get("line") else (
-        f"`{f['path']}` — " if f.get("path") else "— ")
-    return f"{n}. {rec_mod.MARKS[f['severity']]} {where}{f['text']}"
+    where = f" · `{f['path']}:{f['line']}` — " if f.get("path") and f.get("line") else (
+        f" · `{f['path']}` — " if f.get("path") else " — ")
+    return f"{n}. {rec_mod.MARKS[f['severity']]}{where}{f['text']}"
 
 
 def mini_report(pr: dict, rec: dict, new: list[dict], old_head: str, new_head: str) -> str:

@@ -56,8 +56,6 @@ PR_HEADER_RE = re.compile(
     re.M,
 )
 SEVERITY_RE = re.compile(r"^SEVERITY: (substantive|nits-only|clean)\s*$", re.M)
-FINDING_RE = re.compile(r"^\s*\d+\.\s*(🔴|🟡|🔵|⚠️)", re.M)
-SEVERITY_NAMES = {"🔴": "blocking", "🟡": "suggestion", "🔵": "nit", "⚠️": "decision"}
 
 EXIT_AUTH, EXIT_CLAUDE, EXIT_OUTPUT = 2, 3, 4
 
@@ -72,9 +70,9 @@ class ReviewError(Exception):
 
 
 def count_findings(text: str) -> dict[str, int]:
-    counts = {name: 0 for name in SEVERITY_NAMES.values()}
-    for mark in FINDING_RE.findall(text):
-        counts[SEVERITY_NAMES[mark]] += 1
+    counts = {name: 0 for name in review_record.WORDS}
+    for m in review_record.FINDING_LINE_RE.finditer(text):
+        counts[review_record.severity_of_mark(m)] += 1
     return counts
 
 

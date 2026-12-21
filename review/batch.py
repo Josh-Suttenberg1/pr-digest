@@ -127,7 +127,7 @@ def finding_line(f: dict, limit: int = 220) -> str:
     first = re.split(r"(?<=[.!?])\s", summary, maxsplit=1)[0]
     if len(first) > limit:
         first = first[: limit - 1].rstrip() + "…"
-    mark = review_record.MARKS.get(f.get("severity") or "", "•")
+    mark = review_record.PLAIN.get(f.get("severity") or "", "•")
     bits = [b for b in (_short_path(f.get("path"), f.get("line")), kind, first) if b]
     return f"  {mark} " + " · ".join(bits)
 

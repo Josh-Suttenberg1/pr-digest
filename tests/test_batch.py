@@ -60,7 +60,7 @@ class ClassifyTest(unittest.TestCase):
 class FormatTest(unittest.TestCase):
     def test_finding_line_keeps_reviewer_words(self):
         line = B.finding_line(_f("suggestion"))
-        self.assertEqual(line, "  🟡 b/c/D.elm:10 · Bug · It breaks.")
+        self.assertEqual(line, "  🟡 Suggestion b/c/D.elm:10 · Bug · It breaks.")
 
     def test_count_words(self):
         self.assertEqual(B.count_words({"blocking": 0, "suggestion": 1, "decision": 0, "nit": 2}),
@@ -80,8 +80,8 @@ class FormatTest(unittest.TestCase):
                  "note": "no draft: review started"}]
         out = B.format_report(rows)
         self.assertIn("💬 Discuss (1)\n\nWS-9 · ui#1 · Do the thing · 1 suggestion, 1 nit\n"
-                      "  🟡 b/c/D.elm:10 · Bug · It breaks.\n"
-                      "  🔵 b/c/D.elm:10 · Convention · nit: long line.\n🔗\nfile:///d.html\n", out)
+                      "  🟡 Suggestion b/c/D.elm:10 · Bug · It breaks.\n"
+                      "  🔵 Nit b/c/D.elm:10 · Convention · nit: long line.\n🔗\nfile:///d.html\n", out)
         self.assertNotIn("Fixed one", out)
         self.assertIn("⏳ Reviewing (1)", out)
         self.assertIn("🔗\nhttps://github.com/avetta/ui/pull/1\n", out)

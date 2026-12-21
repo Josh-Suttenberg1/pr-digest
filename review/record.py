@@ -48,14 +48,43 @@ import settings  # noqa: E402
 
 INDEX_DIR = settings.STATE_DIR / "reviews"
 
-SEVERITIES = {"🔴": "blocking", "🟡": "suggestion", "🔵": "nit", "⚠️": "decision"}
-MARKS = {v: k for k, v in SEVERITIES.items()}
+# A finding's line leads with its severity: `1. 🔴 **Blocking** · \`path:line\` — …`.
+# Reading is forgiving: the circle, the word, or both; the word bold or plain, any case.
+# So older circle-only drafts and word-only drafts parse the same way.
+SEVERITIES = {"blocking": "blocking", "suggestion": "suggestion", "nit": "nit",
+              "question": "decision", "decision": "decision",
+              "product question": "decision", "code question": "decision",
+              "🔴": "blocking", "🟡": "suggestion", "🔵": "nit", "⚠": "decision"}
+CIRCLES = {"blocking": "🔴", "suggestion": "🟡", "nit": "🔵", "decision": "⚠️"}
+WORDS = {"blocking": "Blocking", "suggestion": "Suggestion", "nit": "Nit", "decision": "Question"}
+# What writers put at the head of a finding: PLAIN for terminal output and HTML, MARKS
+# (word in bold) for a draft or brief.
+PLAIN = {k: f"{CIRCLES[k]} {w}" for k, w in WORDS.items()}
+MARKS = {k: f"{CIRCLES[k]} **{w}**" for k, w in WORDS.items()}
 OPEN = ("open", "partly", "not")
 STATUSES = ("addressed", "partly", "not", "no_longer_relevant")
 
+_CIRCLE = r"🔴|🟡|🔵|⚠\ufe0f?"
+_WORD = r"blocking|suggestion|nit|question|decision|product question|code question"
+_WORD_SEP = r"\*{0,2}(?:" + _WORD + r"):?\*{0,2}(?=\s*(?:[·—:–`-]|$))"
+# The severity lead: an optional circle, then an optional word that a separator follows;
+# the lookahead insists on at least one of the two.
+SEVERITY_LEAD = (
+    r"(?=" + _CIRCLE + r"|" + _WORD_SEP + r")"
+    r"(?:(?P<mark>" + _CIRCLE + r")\s*)?"
+    r"(?:\*{0,2}(?P<word>" + _WORD + r"):?\*{0,2}(?=\s*(?:[·—:–`-]|$)))?")
+
 FINDING_LINE_RE = re.compile(
-    r"^\s*(?P<n>\d+)\.\s*(?P<mark>🔴|🟡|🔵|⚠️)\s*(?:`(?P<where>[^`]+)`)?\s*[—:–-]?\s*(?P<text>.*)$",
-    re.M)
+    r"^\s*(?P<n>\d+)\.\s*" + SEVERITY_LEAD +
+    r"\s*·?\s*(?:`(?P<where>[^`]+)`)?\s*[—:–-]?\s*(?P<text>.*)$",
+    re.M | re.I)
+
+
+def severity_of_mark(m: re.Match) -> str:
+    """The severity a SEVERITY_LEAD match carries: its word when it has one, else its circle."""
+    if m["word"]:
+        return SEVERITIES[m["word"].lower()]
+    return SEVERITIES[m["mark"].replace("\ufe0f", "")]
 UPDATE_START, UPDATE_END = "<!-- update:start -->", "<!-- update:end -->"
 UPDATE_BLOCK_RE = re.compile(re.escape(UPDATE_START) + r".*?" + re.escape(UPDATE_END) + r"\n*",
                              re.S)
@@ -162,7 +191,7 @@ def parse_findings(text: str, prefix: str = "f") -> list[dict]:
         path, line = _where(m["where"])
         summary = re.sub(r"\s+", " ", m["text"]).strip()
         out.append({"id": f"{prefix}{m['n']}", "n": int(m["n"]),
-                    "severity": SEVERITIES[m["mark"]], "path": path, "line": line,
+                    "severity": severity_of_mark(m), "path": path, "line": line,
                     "summary": summary[:240], "status": "open", "status_note": "",
                     "status_head": None})
     return out
@@ -170,7 +199,7 @@ def parse_findings(text: str, prefix: str = "f") -> list[dict]:
 
 def counts(findings: list[dict]) -> dict[str, int]:
     """Open findings by severity, in the draft sidecar's `counts` shape."""
-    out = {name: 0 for name in SEVERITIES.values()}
+    out = {name: 0 for name in WORDS}
     for f in findings:
         if f.get("status", "open") in OPEN:
             out[f["severity"]] += 1

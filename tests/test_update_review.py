@@ -228,7 +228,7 @@ class RunTest(unittest.TestCase):
                   "new_findings": [{"severity": "nit", "path": "a.py", "line": 1, "text": "spacing."}]}
         out, _, verified_paths = self.run_update(answer)
         self.assertEqual(verified_paths, [])
-        self.assertIn("1. 🔵 `a.py:1` — spacing.", self.draft.read_text())
+        self.assertIn("1. 🔵 **Nit** · `a.py:1` — spacing.", self.draft.read_text())
         self.assertEqual(out["history"][-1]["cost_usd"], 0.5)
 
     def test_an_unusable_answer_fails_without_touching_the_draft(self):

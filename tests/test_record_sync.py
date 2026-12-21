@@ -75,3 +75,27 @@ class RenamedTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SeverityLeadTest(unittest.TestCase):
+    def test_circle_word_or_both_lead_a_finding(self):
+        text = ("1. 🔴 **Blocking** · `a/Repo.scala:3470` — **Bug** · skips the filter.\n"
+                "2. **Suggestion** · `a/Repo.scala:3471` — **Test gap** · no test.\n"
+                "3. 🔵 `a/B.scala:1` — **Convention** · old draft.\n"
+                "4. Nit · PR title — **Docs** · stale title.\n"
+                "5. ⚠️ **Product question** — **Decision** · ship behind a flag?\n"
+                "6. ⚠ — **Decision** · no variation selector.\n"
+                "7. 🟡 blocking: — the word wins over a mismatched circle.\n"
+                "8. **Verdict: request changes.** Proposed review body:\n"
+                "9. Question about the rollout, not a finding.\n")
+        found = R.parse_findings(text)
+        self.assertEqual([(f["n"], f["severity"]) for f in found],
+                         [(1, "blocking"), (2, "suggestion"), (3, "nit"), (4, "nit"),
+                          (5, "decision"), (6, "decision"), (7, "blocking")])
+        self.assertEqual((found[0]["path"], found[0]["line"]), ("a/Repo.scala", 3470))
+        self.assertEqual(found[0]["summary"], "**Bug** · skips the filter.")
+        self.assertIsNone(found[3]["path"])
+
+    def test_writers_put_the_circle_before_the_word(self):
+        self.assertEqual(R.MARKS["nit"], "🔵 **Nit**")
+        self.assertEqual(R.PLAIN["decision"], "⚠️ Question")
