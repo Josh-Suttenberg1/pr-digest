@@ -631,6 +631,16 @@ The menu never posts. Anything that posts lives on a page that shows the exact t
 first: **Send this reply** for a drafted reply, **Approve** / **Re-approve** for a
 follow-up ready to approve, and **Post review** on a coworker's review draft.
 
+**Approve, at the top of a coworker's review draft.** With nothing open in the draft it
+posts a plain approval: no comments, no body. With findings, **Approve with N
+comments** writes the comments (about a minute) and posts them with the approval, in one
+click. To read or pick them first, use **Prepare comments to post**; the button then posts
+the ones you ticked, or all of them if you ticked none. The button then turns
+into **✓ Approved**, linked to the review, or says why it didn't post. The PR leaves your
+reviews in the menu right away and its notification is withdrawn. The click goes to a
+small helper on this machine (`review/page_server.py install`, started by launchd per
+click); without it, the browser asks to open the link handler app instead. A draft with a blocking finding has no such button; use the verdict picker below.
+
 **Posting a review from its draft.** A review draft is written for you, so its page
 first offers **Prepare comments to post**: one Claude run (`[models] followup`, about a
 minute) rewrites each finding as the comment the author reads and reopens the page. Each

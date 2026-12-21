@@ -123,6 +123,29 @@ def save_cache(payload: dict) -> None:
         pass
 
 
+# Where a PR sits in the review list once you've given that verdict; a plain comment
+# leaves the placing to the next fetch.
+_AFTER_VERDICT = {"APPROVE": "done", "REQUEST_CHANGES": "author"}
+
+
+def mark_reviewed(pr_url: str, event: str) -> bool:
+    """Move a PR you just reviewed out of the cached reviews you owe, so its row changes
+    before the next fetch confirms it. True when the cache changed. `fetched_at` stays:
+    this isn't fresh data."""
+    cache, bucket = load_cache() or {}, _AFTER_VERDICT.get(event)
+    owed = (cache.get("reviews") or {}).get("needs_you") or []
+    url = pr_url.rstrip("/")
+    hit = [r for r in owed if (r.get("pr_url") or "").rstrip("/") == url]
+    if not hit or not bucket:
+        return False
+    cache["reviews"]["needs_you"] = [r for r in owed if r not in hit]
+    cache["reviews"][bucket] = hit + (cache["reviews"].get(bucket) or [])
+    tmp = state_dir() / "cache.json.tmp"
+    tmp.write_text(json.dumps(cache, default=str), encoding="utf-8")
+    os.replace(tmp, state_dir() / "cache.json")
+    return True
+
+
 def cache_age(cache: dict | None) -> float | None:
     if not cache or not cache.get("fetched_at"):
         return None

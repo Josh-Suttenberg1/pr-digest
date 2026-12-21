@@ -340,7 +340,7 @@ class ReviewPanelTest(unittest.TestCase):
         return post_review.prepare(self.draft, self.cfg, claude=lambda p, c: answer)
 
     def test_unprepared_offers_a_signed_prepare_and_names_the_target(self):
-        panel = v.review_panel(self.draft, self.cfg)
+        panel = v.review_parts(self.draft, self.cfg)[1]
         self.assertIn("Prepare comments to post", panel)
         self.assertIn(f"sig={v.sign('prepare', str(self.draft))}", panel)
         self.assertIn("Posts to acme/api#7 at aaaaaaa", panel)
@@ -350,25 +350,111 @@ class ReviewPanelTest(unittest.TestCase):
         from review import record
         text = self.draft.read_text()
         self.draft.write_text(text + f"\n## ABC-2 (u) · acme/web#8 · @dev · head {'b' * 40}\n")
-        self.assertEqual(v.review_panel(self.draft, self.cfg), "")
+        self.assertEqual(v.review_parts(self.draft, self.cfg)[1], "")
         self.draft.write_text(text)
         record.save({**record.load("api", 7), "author": ""})
-        self.assertEqual(v.review_panel(self.draft, self.cfg), "")
+        self.assertEqual(v.review_parts(self.draft, self.cfg)[1], "")
 
     def test_prepared_shows_each_exact_comment_with_a_checkbox(self):
         from review import post_review
         self.prepare()
-        panel = v.review_panel(self.draft, self.cfg)
+        panel = v.review_parts(self.draft, self.cfg)[1]
         sha = post_review.text_sha(post_review.comments_path(self.draft).read_text())
         self.assertIn('name="pick" value="1" data-blocking="1"', panel)
         self.assertIn("Keep &lt;rows&gt;.", panel)
         self.assertIn(f"sha={sha}", panel)
         self.assertIn("Request changes", panel)
 
+    def button(self):
+        return v.review_parts(self.draft, self.cfg)[0]
+
+    def clean(self):
+        from review import record
+        self.draft.write_text(f"## ABC-1 (t) · acme/api#7 · @dev · head {self.HEAD}\n\n"
+                              "### Issues\nNone.\n\n### Decisions for you\n1. **Approve.**\n")
+        record.save({**record.load("api", 7), "findings": []})
+
+    def test_a_clean_draft_gets_a_plain_signed_approve(self):
+        import html as _html
+        import re as _re
+        self.clean()
+        button, box = v.review_parts(self.draft, self.cfg)
+        self.assertIn("no comments and no body text", box)
+        self.assertNotIn("Prepare comments", box)
+        url = _html.unescape(_re.search(r'href="([^"]+)"', button)[1])
+        action, path, q = v.validated_review_link(url, self.cfg)
+        self.assertEqual((action, path, q["head"]), ("approve-draft", self.draft, [self.HEAD]))
+        for bad in (url.replace(self.HEAD, "b" * 40), url.replace("sha=", "sha=0"),
+                    url.replace("approve-draft", "prepare")):
+            with self.subTest(url=bad), self.assertRaises(ValueError):
+                v.validated_review_link(bad, self.cfg)
+
+    def test_the_button_posts_in_place_only_when_the_helper_is_installed(self):
+        from unittest import mock
+        from review import page_server
+        self.clean()
+        root = Path(self.tmp.name)
+        plist = root / "helper.plist"
+        with mock.patch.object(v, "OUT_DIR", root / "html"), \
+                mock.patch.object(page_server, "PLIST", plist):
+            self.assertNotIn("connect-src", v.render(self.draft).read_text())
+            plist.write_text("x")
+            page = v.render(self.draft).read_text()
+        self.assertIn(f"connect-src {page_server.URL};", page)
+        self.assertIn("fetch('" + page_server.URL, page)
+
+    def test_only_a_posted_review_updates_the_menu(self):
+        from unittest import mock
+        from review import post_review
+        from watcher import __main__ as W
+        self.clean()
+        url = v.approve_draft_url(self.draft, self.HEAD,
+                                  post_review.text_sha(self.draft.read_text()))
+        with mock.patch.object(W, "settle_soon") as soon:
+            with mock.patch.object(post_review, "approve_plain", return_value=1):
+                v.run_review_link(url)
+            soon.assert_not_called()
+            with mock.patch.object(post_review, "approve_plain", return_value=0):
+                v.run_review_link(url)
+        soon.assert_called_once_with(
+            args=("reviewed", "https://github.com/acme/api/pull/7", "APPROVE"))
+
+    def test_a_posted_approval_says_so_where_the_button_was(self):
+        from review import post_review
+        data = self.prepare()
+        data.update(posted_url="https://g/r/1", posted_event="APPROVE")
+        post_review.comments_path(self.draft).write_text(__import__("json").dumps(data))
+        badge, box = v.review_parts(self.draft, self.cfg)
+        self.assertIn("✓ Approved</a>", badge)
+        self.assertIn("✓ Approved on GitHub", box)
+
+    def test_a_blocking_finding_gets_no_approve_button(self):
+        self.assertEqual(self.button(), "")
+        self.prepare()
+        self.assertEqual(self.button(), "")
+
+    def test_approve_is_one_click_and_carries_every_comment(self):
+        from review import record
+        self.draft.write_text(self.draft.read_text().replace("🔴", "🔵"))
+        record.save({**record.load("api", 7),
+                     "findings": record.parse_findings(self.draft.read_text())})
+        self.assertIn("Approve with 1 comment<", self.button())
+        import html as _html
+        import re as _re
+        url = _html.unescape(_re.search(r'href="([^"]+)"', self.button())[1])
+        self.assertEqual(v.validated_review_link(url, self.cfg)[0], "approve-comments")
+        with self.assertRaises(ValueError):
+            v.validated_review_link(url.replace("sha=", "sha=0"), self.cfg)
+        self.prepare()
+        self.assertIn("Approve with 1 comment<", self.button())
+        self.assertIn("&amp;pick=1&amp;event=APPROVE", self.button())
+        record.save({**record.load("api", 7), "head": "b" * 40})
+        self.assertEqual(self.button(), "")              # an update moved past the comments
+
     def test_your_own_pr_gets_no_panel(self):
         from review import record
         record.save({**record.load("api", 7), "author": "josh"})
-        self.assertEqual(v.review_panel(self.draft, self.cfg), "")
+        self.assertEqual(v.review_parts(self.draft, self.cfg)[1], "")
 
     def test_review_links_are_signed_for_their_draft_and_sha(self):
         from urllib.parse import quote

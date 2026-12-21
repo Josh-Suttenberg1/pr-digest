@@ -45,6 +45,22 @@ with a checkbox, a verdict picker, and "Post review"
 which posts only the ticked comments, and only if the prepared file still hashes to
 `sha` and the PR hasn't moved. Your own PR's draft gets no panel.
 
+The bar at the top carries an Approve button for the same drafts (`review_parts`):
+  nothing open     a plain approval, no body and no comments
+                   (`prdigest://approve-draft?file=&head=&sha=&sig=`, `sha` being the
+                   hash of the draft's text)
+  not prepared     writes the comments and approves with all of them in one click
+                   (`prdigest://approve-comments?file=&sha=&sig=`); "Prepare comments to
+                   post" in the panel is the way to read or pick them first
+  prepared         approves with the ticked comments, or with all of them when none is
+                   ticked; its label says how many
+A click sends the button's link to review/page_server.py on this machine and shows the
+result in the button (`APPROVE_SCRIPT`), so no app opens and the page stays put. Until
+that helper is installed, the click opens the handler app like the other links.
+A draft with a blocking finding gets no Approve button; the panel's verdict picker can
+still approve it. Neither does one with comments written for an older head than the
+draft's record is at, since those can't post.
+
 A notification can click through `prdigest://open?pr=<PR url>&page=<file>` instead of
 straight to its page: the handler reads the PR's state first and, when it has merged or
 closed since the notification went out, says so in a banner rather than opening a page
@@ -168,6 +184,9 @@ blockquote { margin:0; padding:0 1em; color:var(--muted); border-left:4px solid 
 .btn.send { background:#1a7f37; border-color:#1a7f37; color:#fff; }
 .send-box { border:2px solid #1a7f37; border-radius:8px; padding:4px 18px 12px; margin:0 0 24px; }
 .send-box pre { white-space:pre-wrap; }
+.note { color:#cf222e; font-size:14px; }
+.note:empty { display:none; }
+.btn.done { border-color:#1a7f37; color:#1a7f37; font-weight:600; }
 .send-box.done { border-color:var(--border); }
 .nosend { color:var(--muted); font-size:14px; }
 .pick { display:flex; gap:10px; align-items:flex-start; border-top:1px solid var(--border);
@@ -232,36 +251,108 @@ def approve_parts(approve: dict | None) -> tuple[str, str]:
     return button, box
 
 
+def approve_draft_url(path: Path, head: str, sha: str) -> str:
+    file_s = str(path.resolve())
+    return (f"{SCHEME}://approve-draft?file={quote(file_s, safe='')}&head={head}&sha={sha}"
+            f"&sig={sign('approve-draft', file_s, head, sha)}")
 
 
-def review_panel(path: Path, cfg: dict | None = None) -> str:
-    """The Post review panel for a coworker review draft; "" for anything else,
-    including a multi-PR story draft and a draft whose PR author isn't known to be
-    someone else."""
+def approve_comments_url(path: Path, sha: str) -> str:
+    file_s = str(path.resolve())
+    return (f"{SCHEME}://approve-comments?file={quote(file_s, safe='')}&sha={sha}"
+            f"&sig={sign('approve-comments', file_s, sha)}")
+
+
+def _approve_button(url: str, label: str, title: str) -> str:
+    return (f'<a class="btn send" id="approve" href="{html.escape(url)}" '
+            f'title="{html.escape(title)}">✅ {label}</a>'
+            '<span class="note" id="approve-note" role="status"></span>')
+
+
+# Sends the Approve button's signed link to review/page_server.py and shows how it went.
+APPROVE_SCRIPT = """<script>
+(function () {
+  var b = document.getElementById('approve'), busy = false;
+  b.addEventListener('click', function (e) {
+    e.preventDefault();
+    if (busy) return;
+    busy = true;
+    var label = b.textContent, note = document.getElementById('approve-note');
+    note.textContent = '';
+    b.textContent = b.href.indexOf('approve-comments') > 0 ? '⏳ Writing comments, then approving…' : '⏳ Approving…';
+    fetch('%s', {method: 'POST', body: b.getAttribute('href')}).then(function (r) { return r.json(); }).then(function (r) {
+      if (!r.ok) throw new Error(r.error);
+      var done = document.createElement('a');
+      done.className = 'btn done';
+      done.href = r.url;
+      done.textContent = '✓ Approved';
+      b.replaceWith(done);
+    }).catch(function (err) {
+      busy = false;
+      b.textContent = label;
+      note.textContent = 'Not approved: ' + (err instanceof TypeError ?
+        'no answer from the local helper (review/page_server.py install). Check the PR before retrying.' : err.message);
+    });
+  });
+})();
+</script>"""
+
+
+def _comments(n: int) -> str:
+    return f"{n} comment" + ("" if n == 1 else "s")
+
+
+def review_parts(path: Path, cfg: dict | None = None) -> tuple[str, str]:
+    """(Approve button for the bar, Post review panel) for a coworker review draft;
+    ("", "") for anything else, including a multi-PR story draft and a draft whose PR
+    author isn't known to be someone else."""
     if kind_of(path, cfg) != "review" or path.name.endswith("-rollup.md"):
-        return ""
+        return "", ""
     try:
         from review import post_review as pr_mod
         from review import record as review_record
         cfg = cfg or settings.load()
         pr = pr_mod.pr_of(path)
         if not pr or pr_mod.refusal(path, cfg):
-            return ""
+            return "", ""
         raw, data = pr_mod.read_current(path)
+        plain = pr_mod.plain_head(path, cfg)
+        text = path.read_text(errors="replace")
+        findings = review_record.parse_findings(text)
+        # Comments post on the head the draft's own text reviewed, so once the record has
+        # moved past it an approval carrying them would only be refused.
+        behind = not review_record.covers(
+            review_record.load(pr["repo"], pr["number"]), pr["head"])
     except Exception:  # noqa: BLE001 — the page must render without it
-        return ""
+        return "", ""
     file_s = str(path.resolve())
     file_q = quote(file_s, safe="")
     target = html.escape(f"{pr['owner']}/{pr['repo']}#{pr['number']} at {pr['head'][:7]}")
+    if plain and not (data and data.get("posted_url") and data.get("head") == plain):
+        where = html.escape(f"{pr['owner']}/{pr['repo']}#{pr['number']} at {plain[:7]}")
+        button = _approve_button(approve_draft_url(path, plain, pr_mod.text_sha(text)), "Approve",
+                                 "Posts a plain approval: no body, no comments")
+        return button, ('<div class="send-box"><p><strong>Approve</strong> (top of the page) '
+                        f'posts a plain approval on {where}: no comments and no body text.'
+                        '</p></div>')
+    blocking = any(f["severity"] == "blocking" for f in findings)
     if not data:
         url = f"{SCHEME}://prepare?file={file_q}&sig={sign('prepare', file_s)}"
-        return ('<div class="send-box"><h3>Post review</h3>'
+        button = "" if blocking or behind or not findings else _approve_button(
+            approve_comments_url(path, pr_mod.text_sha(text)),
+            f"Approve with {_comments(len(findings))}",
+            "Writes the comments (about a minute) and posts the approval with all of them")
+        return button, ('<div class="send-box"><h3>Post review</h3>'
                 f'<p>Posts to {target}. Claude rewrites each finding as the comment the '
                 'author will read (about a minute), then this page reopens with them to '
                 'pick from. Nothing posts.</p>'
                 f'<a class="btn send" href="{html.escape(url)}">✍️ Prepare comments to post</a></div>')
     if data.get("posted_url"):
-        return (f'<div class="send-box done"><h3>Review posted</h3><p><a href="'
+        done = {"APPROVE": "Approved", "REQUEST_CHANGES": "Changes requested"}.get(
+            data.get("posted_event") or "", "Review posted")
+        badge = (f'<a class="btn done" href="{html.escape(data["posted_url"])}" '
+                 f'title="See it on GitHub">✓ {done}</a>')
+        return badge, (f'<div class="send-box done"><h3>✓ {done} on GitHub</h3><p><a href="'
                 f'{html.escape(data["posted_url"])}">{html.escape(data["posted_url"])}</a></p></div>')
     sha = pr_mod.text_sha(raw)
     base = (f"{SCHEME}://post-review?file={file_q}&sha={sha}"
@@ -276,7 +367,12 @@ def review_panel(path: Path, cfg: dict | None = None) -> str:
             f'<div><span class="where">{c["n"]}. {mark} {html.escape(where)}</span>'
             f'<pre>{html.escape(pr_mod.with_footer(pr_mod.shown(c["body"])))}</pre></div></label>')
     summary = html.escape(data.get("summary") or "")
-    return f"""<div class="send-box"><h3>Post review: tick the comments to post</h3>
+    every = [c["n"] for c in data["comments"]]
+    button = "" if blocking or behind else _approve_button(
+        f"{base}&pick={','.join(map(str, every))}&event=APPROVE",
+        f"Approve with {_comments(len(every))}",
+        "Approves with the ticked comments below, or all of them when none is ticked")
+    return button, f"""<div class="send-box"><h3>Post review: tick the comments to post</h3>
 <p class="hint">Posts to {target}. Review body: {summary} (plus the footer). A comment whose
 line isn't in the diff goes in the review body under its file:line. Posting numbers the
 ticked comments ("Comment N · Label:"), counting on from your earlier comments on this PR,
@@ -299,9 +395,15 @@ and turns each "comment [#n]" into a link to that comment.</p>
   function sync() {{
     var on = boxes.filter(function (b) {{ return b.checked; }});
     document.getElementById('count').textContent = on.length + (on.length === 1 ? ' comment' : ' comments') + ' ticked';
+    var top = document.getElementById('approve'), use = on.length ? on : boxes;
+    if (top) {{
+      top.href = base + '&pick=' + use.map(function (b) {{ return b.value; }}).join(',') + '&event=APPROVE';
+      top.textContent = '✅ Approve with ' + use.length + (use.length === 1 ? ' comment' : ' comments');
+    }}
     if (!touched) ev.value = on.some(function (b) {{ return b.dataset.blocking === '1'; }}) ? 'REQUEST_CHANGES' : 'COMMENT';
   }}
   boxes.forEach(function (b) {{ b.addEventListener('change', sync); }});
+  sync();
   document.getElementById('post').addEventListener('click', function (e) {{
     e.preventDefault();
     var picks = boxes.filter(function (b) {{ return b.checked; }}).map(function (b) {{ return b.value; }});
@@ -416,14 +518,16 @@ def send_parts(path: Path, cfg: dict | None = None) -> tuple[str, str]:
 
 
 def csp(html_text: str) -> str:
-    """The page's Content-Security-Policy: no network, no remote images, and only the
-    inline scripts this module wrote (by hash), so nothing quoted from a comment runs."""
+    """The page's Content-Security-Policy: no network beyond the
+    Approve button's local helper, no remote images, and only the inline scripts this module wrote (by hash), so nothing quoted from a comment runs."""
     import base64
     import hashlib
     hashes = " ".join(
         "'sha256-" + base64.b64encode(hashlib.sha256(m.encode()).digest()).decode() + "'"
         for m in re.findall(r"<script>(.*?)</script>", html_text, flags=re.S))
-    return ("default-src 'none'; style-src 'unsafe-inline'; img-src data:; "
+    from review import page_server
+    connect = f"connect-src {page_server.URL}; " if page_server.URL in html_text else ""
+    return (f"default-src 'none'; {connect}style-src 'unsafe-inline'; img-src data:; "
             f"script-src {hashes or chr(39) + 'none' + chr(39)}; form-action 'none'; base-uri 'none'")
 
 
@@ -448,7 +552,12 @@ def render(path: Path, approve: dict | None = None) -> Path:
     if not approve_button:
         approve_button, approve_box = reapprove_parts(path)
     send_button, send_box = approve_button + send_button, approve_box + send_box
-    send_box += review_panel(path)
+    review_button, panel = review_parts(path)
+    if 'id="approve"' in review_button:
+        from review import page_server
+        if page_server.PLIST.exists():   # else the link opens the handler app
+            panel += APPROVE_SCRIPT % page_server.URL
+    send_button, send_box = send_button + review_button, send_box + panel
     body = markdown.markdown(_prepare(text), extensions=[
         "tables", "fenced_code", "md_in_html", "sane_lists"])
     pr = _PR_URL.search(text)
@@ -527,12 +636,15 @@ def validated_send(url: str) -> tuple[str, str]:
     return jobs[0], shas[0]
 
 
+REVIEW_LINKS = ("prepare", "post-review", "approve-draft", "approve-comments")
+
+
 def validated_review_link(url: str, cfg: dict | None = None) -> tuple[str, Path, dict]:
-    """(action, draft, query) for a prdigest://prepare or post-review link that carries
+    """(action, draft, query) for a prdigest:// link in REVIEW_LINKS that carries
     this machine's token and names a draft in the review drafts folder; else ValueError."""
     parsed = urlparse(url)
-    if parsed.scheme != SCHEME or parsed.netloc not in ("prepare", "post-review"):
-        raise ValueError(f"not a {SCHEME}://prepare or post-review link")
+    if parsed.scheme != SCHEME or parsed.netloc not in REVIEW_LINKS:
+        raise ValueError(f"not a {SCHEME}:// link of {', '.join(REVIEW_LINKS)}")
     q = parse_qs(parsed.query, keep_blank_values=True)
     files = q.get("file") or []
     if len(files) != 1:
@@ -551,6 +663,18 @@ def validated_review_link(url: str, cfg: dict | None = None) -> tuple[str, Path,
             raise ValueError("malformed sha=")
         if not _signed(q, "post-review", files[0], q["sha"][0]):
             raise ValueError("bad signature")
+    elif parsed.netloc == "approve-draft":
+        head, sha = (q.get("head") or [""])[0], (q.get("sha") or [""])[0]
+        if not re.fullmatch(r"[0-9a-f]{40}", head) or not re.fullmatch(r"[0-9a-f]{64}", sha):
+            raise ValueError("malformed head= or sha=")
+        if not _signed(q, "approve-draft", files[0], head, sha):
+            raise ValueError("bad signature")
+    elif parsed.netloc == "approve-comments":
+        sha = (q.get("sha") or [""])[0]
+        if not re.fullmatch(r"[0-9a-f]{64}", sha):
+            raise ValueError("malformed sha=")
+        if not _signed(q, "approve-comments", files[0], sha):
+            raise ValueError("bad signature")
     elif not _signed(q, "prepare", files[0]):
         raise ValueError("bad signature")
     return parsed.netloc, path, q
@@ -568,11 +692,39 @@ def handle_review_link(url: str) -> int:
             notify.banner("⚠️ Comments not prepared", path.stem, str(exc)[:200])
             return 1
         return subprocess.run(["/usr/bin/open", str(render(path))]).returncode
-    picks = [int(n) for n in (q.get("pick") or [""])[0].split(",") if n]
-    rc = pr_mod.post(path, picks, q["event"][0], q["sha"][0])
+    rc, _ = run_review_link(url)
     if rc == 0:
         subprocess.run(["/usr/bin/open", str(render(path))])
     return rc
+
+
+def run_review_link(url: str) -> tuple[int, Path]:
+    """Post what a signed approve-draft, approve-comments or post-review link asks for:
+    (exit code, its draft)."""
+    from review import post_review as pr_mod
+    action, path, q = validated_review_link(url)
+    if action == "approve-draft":
+        rc = pr_mod.approve_plain(path, q["head"][0], q["sha"][0])
+    elif action == "approve-comments":
+        rc = pr_mod.approve_with_comments(path, q["sha"][0])
+    else:
+        picks = [int(n) for n in (q.get("pick") or [""])[0].split(",") if n]
+        rc = pr_mod.post(path, picks, q["event"][0], q["sha"][0])
+    if rc == 0:
+        _update_menu(path, q["event"][0] if action == "post-review" else "APPROVE")
+    return rc, path
+
+
+def _update_menu(path: Path, event: str) -> None:
+    """Have the menu row and the notification for this draft's PR reflect the review."""
+    from review import post_review
+    try:
+        from watcher import __main__ as watcher_main
+        pr = post_review.pr_of(path)
+        url = f"https://github.com/{pr['owner']}/{pr['repo']}/pull/{pr['number']}"
+        watcher_main.settle_soon(args=("reviewed", url, event))
+    except Exception as exc:  # noqa: BLE001 — the review is out; the next tick catches up
+        print(f"menu not updated: {exc}", file=sys.stderr)
 
 
 def open_url(pr_url: str, page: Path) -> str:
@@ -678,7 +830,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             if urlparse(argv[1]).netloc == "open":
                 return handle_open(argv[1])
-            if urlparse(argv[1]).netloc in ("prepare", "post-review"):
+            if urlparse(argv[1]).netloc in REVIEW_LINKS:
                 return handle_review_link(argv[1])
             if urlparse(argv[1]).netloc == "approve":
                 pr_id, head, verb = validated_approve(argv[1])

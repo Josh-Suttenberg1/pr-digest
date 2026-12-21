@@ -16,6 +16,10 @@ both started from the draft's page (review/view_draft.py):
             the PR moved on, or it isn't open. A comment whose line GitHub can't anchor
             (outside the diff) goes into the review body under its `file:line`.
 
+A draft with nothing open to post (`plain_head`) skips both steps: its page's Approve
+button posts a plain approval, with no body and no comments (`approve_plain`), on the head
+the PR's record says the draft is current for.
+
 Numbering and links. Each posted comment leads with "Comment N · <label>:", N counting on
 from the highest number already on your earlier comments on the PR, so a reviewer can say
 "comment 3" across rounds. A prepared comment refers to another finding with a
@@ -59,6 +63,17 @@ _HEADER = re.compile(r"·\s*(?P<owner>[\w.-]+)/(?P<repo>[\w.-]+)#(?P<number>\d+)
 
 class PostError(Exception):
     pass
+
+
+# Why the latest post in this process failed, for the page's Approve button
+# (review/page_server.py) to show.
+last_error = ""
+
+
+def _failed(title: str, draft: Path, why, run) -> None:
+    global last_error
+    last_error = str(why)[:200]
+    notify.banner(title, draft.stem, last_error, run=run)
 
 
 def comments_path(draft: Path) -> Path:
@@ -130,6 +145,92 @@ def refusal(draft: Path, cfg: dict) -> str:
     if self_review(draft, cfg):
         return "this is your own PR (or its author is unknown): a self-review is never posted"
     return ""
+
+
+def plain_head(draft: Path, cfg: dict) -> str:
+    """The head a plain approval of this draft's PR goes on: the one its record says the
+    draft is current for. "" when the draft can't be posted from its page, a finding is
+    still open, or its decisions propose more than the verdict (a comment that isn't a
+    numbered finding would be dropped without a word)."""
+    if refusal(draft, cfg):
+        return ""
+    pr = pr_of(draft)
+    rec = rec_mod.load(pr["repo"], pr["number"]) or {}
+    if any(f.get("status", "open") in rec_mod.OPEN for f in rec.get("findings") or []):
+        return ""
+    text = draft.read_text(errors="replace")
+    if rec_mod.UPDATE_START not in text:
+        from review import brief
+        if rec_mod.parse_findings(text):
+            return ""
+        decisions = brief.sections(text).get("Decisions for you") or ""
+        if len(re.findall(r"(?m)^(?:\d+\.|[-*]) ", re.sub(r"(?ms)^---$.*?^---$", "", decisions))) > 1:
+            return ""
+    head = rec.get("head") or ""
+    return head if re.fullmatch(r"[0-9a-f]{40}", head) else ""
+
+
+def approve_plain(draft: Path, head: str, expect_sha: str, cfg: dict | None = None,
+                  gh=None, run=subprocess.run) -> int:
+    """Post an approval with no body and no comments on `head`, under the draft's post
+    lock. Refuses when the draft changed since the page showed it (`expect_sha`, the hash
+    of its text), when it no longer qualifies (`plain_head`), and for everything `_post`
+    refuses."""
+    from watcher import followup
+    cfg = cfg or settings.load()
+    with followup.post_lock(f"review-{draft.stem}"):
+        try:
+            text = draft.read_text(errors="replace")
+            if text_sha(text) != expect_sha or plain_head(draft, cfg) != head:
+                raise PostError("the draft changed after the page opened; reopen it")
+            old = load_comments(draft) or {}
+            if old.get("posted_url") and old.get("head") == head:
+                raise PostError(f"already posted: {old['posted_url']}")
+            data = {"draft_sha": expect_sha, **pr_of(draft), "head": head,
+                    "generated_at": int(time.time()), "summary": "", "comments": []}
+            raw = json.dumps(data, indent=2) + "\n"
+            path = comments_path(draft)
+            before = path.read_text() if path.exists() else None
+            path.write_text(raw)
+            rc = 1
+            try:
+                rc = _post(draft, [], "APPROVE", text_sha(raw), cfg, gh or _gh_json, run)
+            finally:
+                if rc != 0 and before is None:
+                    path.unlink()
+                elif rc != 0:
+                    path.write_text(before)
+            return rc
+        except Exception as exc:  # noqa: BLE001 — every failure gets a banner
+            _failed("⚠️ Not approved", draft, exc, run)
+            return 1
+
+
+def approve_with_comments(draft: Path, expect_sha: str, cfg: dict | None = None,
+                          claude=None, gh=None, run=subprocess.run) -> int:
+    """One click: write the draft's comments if they aren't written yet, then approve with
+    all of them. Refuses when the draft changed since the page showed it (`expect_sha`,
+    the hash of its text) and for everything `prepare` and `post` refuse."""
+    from watcher import followup
+    cfg = cfg or settings.load()
+    # Its own lock: `post` takes the review lock, and a second click has to wait out the
+    # writing too, or it would write and post a second set.
+    with followup.post_lock(f"approve-{draft.stem}"):
+        try:
+            if text_sha(draft.read_text(errors="replace")) != expect_sha:
+                raise PostError("the draft changed after the page opened; reopen it")
+            if not current(draft):
+                notify.banner("✍️ Approving", draft.stem,
+                              "Writing the comments first, about a minute.", run=run)
+                prepare(draft, cfg, claude)
+            raw, data = read_current(draft)
+            if not data:
+                raise PostError("the draft changed while its comments were being written")
+        except Exception as exc:  # noqa: BLE001 — every failure gets a banner
+            _failed("⚠️ Not approved", draft, exc, run)
+            return 1
+        return post(draft, [c["n"] for c in data["comments"]], "APPROVE", text_sha(raw), cfg,
+                    gh, run)
 
 
 PROMPT = """You turn a code-review draft into the inline comments the PR's author will read.
@@ -372,7 +473,9 @@ def payload(data: dict, picks: list[int], event: str, lines: dict[str, set[int]]
                 f"`{c['path']}`" if c.get("path") else "")
             loose.append(headed(text, num[c["n"]], f"({where})" if where else ""))
     parts = [render(data.get("summary") or "", num, urls)] + loose
-    body = with_footer("\n\n".join(p for p in parts if p)) if any(parts) else FOOTER
+    body = with_footer("\n\n".join(p for p in parts if p)) if any(parts) else ""
+    if not body and (chosen or event != "APPROVE"):   # only a plain approval has no body
+        body = FOOTER
     return {"commit_id": data["head"], "event": event, "body": body, "comments": inline}
 
 
@@ -426,7 +529,7 @@ def post(draft: Path, picks: list[int], event: str, expect_sha: str, cfg: dict |
             return _post(draft, picks, event, expect_sha, cfg or settings.load(),
                          gh or _gh_json, run)
         except Exception as exc:  # noqa: BLE001 — every failure gets a banner
-            notify.banner("⚠️ Review not posted", draft.stem, str(exc)[:200], run=run)
+            _failed("⚠️ Review not posted", draft, exc, run)
             return 1
 
 
@@ -478,7 +581,7 @@ def _post(draft: Path, picks: list[int], event: str, expect_sha: str, cfg: dict,
         start = max(old, default=0) + 1
         body = payload(data, picks, event, lines, start, old)
     except PostError as exc:
-        notify.banner(title, draft.stem, str(exc)[:200], run=run)
+        _failed(title, draft, exc, run)
         print(f"refused: {exc}", file=sys.stderr)
         return 1
     out = path.with_name(path.stem + ".payload.json")
@@ -488,7 +591,7 @@ def _post(draft: Path, picks: list[int], event: str, expect_sha: str, cfg: dict,
                 "--input", str(out), "--jq", ".html_url"], capture_output=True, text=True,
                env=review_pr._env())
     if proc.returncode != 0:
-        notify.banner(title, draft.stem, proc.stderr.strip()[:200], run=run)
+        _failed(title, draft, proc.stderr.strip(), run)
         return 1
     url = proc.stdout.strip()
     data.update(posted_url=url, posted_at=int(time.time()), posted_picks=picks,
@@ -506,5 +609,5 @@ def _post(draft: Path, picks: list[int], event: str, expect_sha: str, cfg: dict,
             notify.banner("⚠️ Review posted, links missing", draft.stem,
                           "Not linked: " + ", ".join(failed), href=url, run=run)
             return 0
-    notify.banner("✅ Review posted", draft.stem, url, href=url, run=run)
+    notify.banner("✅ Approved" if event == "APPROVE" else "✅ Review posted", draft.stem, url, href=url, run=run)
     return 0

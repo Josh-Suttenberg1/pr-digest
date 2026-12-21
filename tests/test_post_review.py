@@ -126,7 +126,7 @@ class PayloadTest(unittest.TestCase):
         self.assertEqual(body["comments"], [])
 
 
-class PostTest(Base):
+class PostBase(Base):
     def setUp(self):
         super().setUp()
         self.prepared()
@@ -159,6 +159,8 @@ class PostTest(Base):
         posts = [a for a in runs if a[:4] == ["gh", "api", "-X", "POST"]]
         return rc, posts, runs
 
+
+class PostTest(PostBase):
     def test_posts_exactly_the_ticked_comments_once(self):
         rc, posts, _ = self.post()
         self.assertEqual(rc, 0)
@@ -220,6 +222,84 @@ class PostTest(Base):
         record.save({**record.load("api", 7), "author": "josh"})
         rc, posts, _ = self.post()
         self.assertEqual((rc, posts), (1, []))
+
+
+class ApproveWithCommentsTest(PostBase):
+    def test_one_click_writes_the_comments_and_approves_with_all_once(self):
+        P.comments_path(self.draft).unlink()
+        runs, written = [], []
+
+        def run(argv, **kw):
+            runs.append(argv)
+            return mock.Mock(returncode=0, stdout="https://g/pull/7#pullrequestreview-9\n")
+
+        def claude(prompt, cfg):
+            written.append(1)
+            return json.dumps({"summary": "S.", "comments": [{"n": 1, "body": "a"},
+                                                             {"n": 2, "body": "b"}]})
+        sha = P.text_sha(self.draft.read_text())
+
+        def click(sha=sha):
+            return P.approve_with_comments(self.draft, sha, CFG, claude, self.gh, run)
+        self.assertEqual(click("0" * 64), 1)
+        self.assertEqual(written, [])
+        self.assertEqual(click(), 0)
+        [argv] = [a for a in runs if a[:4] == ["gh", "api", "-X", "POST"]]
+        sent = json.loads(Path(argv[argv.index("--input") + 1]).read_text())
+        self.assertEqual((sent["event"], len(sent["comments"])), ("APPROVE", 2))
+        self.assertEqual(click(), 1)                     # a second click posts nothing
+        self.assertEqual(len([a for a in runs if a[:4] == ["gh", "api", "-X", "POST"]]), 1)
+        self.assertEqual(len(written), 1)
+
+
+class ApprovePlainTest(PostBase):
+    CLEAN = (f"## ABC-1 (t) · acme/api#7 · @dev · head {HEAD}\n\n### Issues\nNone.\n\n"
+             "### Decisions for you\n1. **Approve.** With this body:\n\n---\n- clean\n- tidy\n---\n")
+
+    def setUp(self):
+        super().setUp()
+        P.comments_path(self.draft).unlink()
+        self.draft.write_text(self.CLEAN)
+        record.save({**record.load("api", 7), "findings": []})
+
+    def approve(self, head=HEAD, sha=None):
+        runs = []
+
+        def run(argv, **kw):
+            runs.append(argv)
+            return mock.Mock(returncode=0, stdout="https://g/pull/7#pullrequestreview-9\n")
+        rc = P.approve_plain(self.draft, head, sha or P.text_sha(self.draft.read_text()), CFG,
+                             gh=self.gh, run=run)
+        return rc, [a for a in runs if a[:4] == ["gh", "api", "-X", "POST"]]
+
+    def test_posts_an_approval_with_no_body_once(self):
+        rc, [argv] = self.approve()
+        self.assertEqual(rc, 0)
+        sent = json.loads(Path(argv[argv.index("--input") + 1]).read_text())
+        self.assertEqual(sent, {"commit_id": HEAD, "event": "APPROVE", "body": "", "comments": []})
+        self.assertEqual(self.approve(), (1, []))
+
+    def test_refuses_and_leaves_no_file_when_something_moved(self):
+        self.assertEqual(self.approve(sha="0" * 64), (1, []))
+        self.assertEqual(self.approve(head="b" * 40), (1, []))
+        self.live = {**self.live, "headRefOid": "b" * 40}
+        self.assertEqual(self.approve(), (1, []))
+        self.assertFalse(P.comments_path(self.draft).exists())
+
+    def test_goes_on_the_head_an_update_review_covered(self):
+        new = "b" * 40
+        record.save({**record.load("api", 7), "head": new})
+        self.live = {**self.live, "headRefOid": new}
+        rc, [argv] = self.approve(head=new)
+        self.assertEqual(rc, 0)
+        self.assertEqual(P.load_comments(self.draft)["head"], new)
+
+    def test_anything_open_or_proposed_is_not_plain(self):
+        self.assertEqual(P.plain_head(self.draft, CFG), HEAD)
+        self.draft.write_text(self.CLEAN + "\n2. **Post a question?**\n")
+        self.assertEqual(P.plain_head(self.draft, CFG), "")
+        self.draft.write_text(DRAFT)
+        self.assertEqual(P.plain_head(self.draft, CFG), "")
 
 
 if __name__ == "__main__":

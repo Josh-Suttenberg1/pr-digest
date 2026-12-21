@@ -1011,11 +1011,33 @@ def settle(cfg: dict, wait: float = SETTLE_WAIT, sleep=time.sleep) -> int:
     return tick(cfg)
 
 
-def settle_soon(popen=subprocess.Popen) -> None:
-    """Start `settle` detached, logging to LOG, so the menu action returns at once."""
+FETCH_WAIT = 120   # seconds `reviewed` waits for a menu fetch already running
+
+
+def reviewed(url: str, event: str, cfg: dict, sleep=time.sleep) -> int:
+    """Bring the menu and Notification Center in step with a review just posted from a
+    draft page: the row leaves the reviews you owe at once, the menu refetches, and
+    `settle` withdraws the PR's popup. A fetch already running may have read the PR before
+    the review and would put the row back, so this waits for it and marks the row again."""
+    import swiftbar_plugin as menu
+    if menu.mark_reviewed(url, event):
+        _refresh_menu(cfg)
+    deadline = time.time() + FETCH_WAIT
+    if menu.is_fetching():
+        while menu.is_fetching() and time.time() < deadline:
+            sleep(1)
+        if menu.mark_reviewed(url, event):
+            _refresh_menu(cfg)
+    _refetch_menu()
+    return settle(cfg)
+
+
+def settle_soon(popen=subprocess.Popen, args: tuple = ("settle",)) -> None:
+    """Start `settle` (or `args`, such as `reviewed`) detached, logging to LOG, so the
+    menu action returns at once."""
     LOG.parent.mkdir(parents=True, exist_ok=True)
     with LOG.open("a") as log:
-        popen([sys.executable, "-m", "watcher", "settle"], cwd=str(Path(__file__).resolve().parent.parent),
+        popen([sys.executable, "-m", "watcher", *args], cwd=str(Path(__file__).resolve().parent.parent),
               stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
               start_new_session=True)
 
@@ -1149,6 +1171,9 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("--since", help="with --dry-run: replay this window, e.g. 24h")
     sub.add_parser("status")
     sub.add_parser("settle", help="one tick after a menu action, once a running tick ends")
+    rv = sub.add_parser("reviewed", help="update the menu and popups after a draft page posts")
+    rv.add_argument("url")
+    rv.add_argument("event", choices=("APPROVE", "REQUEST_CHANGES", "COMMENT"))
     nt = sub.add_parser("notify-test")
     nt.add_argument("--withdraw-after", type=int, default=0, metavar="SECONDS",
                     help="withdraw both test popups this many seconds later")
@@ -1205,6 +1230,8 @@ def main(argv: list[str] | None = None) -> int:
         return autosettle.main(args, cfg)
     if args.cmd == "settle":
         return settle(cfg)
+    if args.cmd == "reviewed":
+        return reviewed(args.url, args.event, cfg)
     if args.cmd == "notify-test":
         return notify_test(cfg, args.withdraw_after)
     if args.cmd == "shadow-report":

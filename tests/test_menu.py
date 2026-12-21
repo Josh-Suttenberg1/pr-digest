@@ -373,6 +373,35 @@ class RowTextTest(unittest.TestCase):
         self.assertTrue(menu.NO_DOT[0].strip())     # leads with a non-whitespace blank
 
 
+class MarkReviewedTest(unittest.TestCase):
+    def test_a_reviewed_pr_moves_at_once_and_the_cache_keeps_its_age(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from watcher import __main__ as W
+        with tempfile.TemporaryDirectory() as tmp, \
+                unittest.mock.patch.object(menu, "state_dir", return_value=Path(tmp)), \
+                unittest.mock.patch.object(W, "_refresh_menu"), \
+                unittest.mock.patch.object(W, "settle", return_value=0) as settle, \
+                unittest.mock.patch.object(W, "_refetch_menu") as refetch:
+            cache = Path(tmp) / "cache.json"
+            before = {"fetched_at": "x", "reviews": {"needs_you": [st(1), st(2)], "done": []}}
+            cache.write_text(json.dumps(before))
+            self.assertFalse(menu.mark_reviewed(st(1)["pr_url"], "COMMENT"))
+            # A fetch that read GitHub before the review writes the old rows back.
+            menu.set_marker()
+
+            def fetch_ends(_):
+                cache.write_text(json.dumps(before))
+                menu.clear_marker()
+            self.assertEqual(W.reviewed(st(1)["pr_url"], "APPROVE", {}, sleep=fetch_ends), 0)
+            after = json.loads(cache.read_text())
+        self.assertEqual(after["reviews"], {"needs_you": [st(2)], "done": [st(1)]})
+        self.assertEqual(after["fetched_at"], "x")
+        refetch.assert_called_once()
+        settle.assert_called_once()
+
+
 class StateDirTest(unittest.TestCase):
     def test_the_menu_and_the_watcher_share_one_state_folder(self):
         with unittest.mock.patch.dict(menu.os.environ, {"SWIFTBAR_PLUGIN_DATA_PATH": "/tmp/elsewhere"}):
