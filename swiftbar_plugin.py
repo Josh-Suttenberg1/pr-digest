@@ -699,6 +699,8 @@ TITLE_ROW_MAX = 60
 # yet, some, or enough. ANSI codes; `emit` switches SwiftBar's ansi mode on for them.
 _APPROVAL_COLORS = {"none": "\x1b[31m", "some": "\x1b[33m", "enough": "\x1b[32m"}
 _ANSI_RESET = "\x1b[0m"
+# A row's ticket key is bright blue, so the eye finds which ticket a row is about first.
+_KEY_COLOR = "\x1b[94m"
 
 
 def approvals_text(n: int | None, required: int) -> str:
@@ -718,7 +720,8 @@ def row_text(e: dict, limit: int = ROW_MAX) -> str:
 
     The parts come from the entry (triage/priority.py): the repo (priority.repo_short),
     `action` (a verb, or a status such as 'Waiting on Kyler' or 'Ready'), the approval
-    count (`approvals_text`, colored), the title without its ticket keys (`_title`),
+    count (`approvals_text`, colored), the title led by its ticket key in blue
+    (`ticket_label`, `_rest_of_title`),
     `who` and `age`; empty parts are left out. An entry without an `action` (a PR that
     needs nothing from you, an FYI) shows its `reason` in the action's place. Only the
     title is cut to fit. A row with no dot keeps a dot's width of blank (`NO_DOT`) so
@@ -740,7 +743,8 @@ def row_text(e: dict, limit: int = ROW_MAX) -> str:
     if count:
         visible -= len(count) - len(re.sub(r"\x1b\[[0-9;]*m", "", count))
     room = min(TITLE_ROW_MAX, max(limit - visible, 30)) - len(key) - 1
-    title = f"{key} {truncate(words, room)}" if words else key
+    shown = f"{_KEY_COLOR}{key}{_ANSI_RESET}"
+    title = f"{shown} {truncate(words, room)}" if words else shown
     return head + " · ".join(before + [title] + after)
 
 

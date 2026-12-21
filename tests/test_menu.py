@@ -366,7 +366,8 @@ class RowTextTest(unittest.TestCase):
         url = "https://github.com/acme/api/pull/5"
         plain_row = menu.row_text({"url": url, "title": "ABC-5: thing", "color": None,
                                    "reason": "Ready · 2 of 2 approvals"})
-        self.assertEqual(plain_row, menu.NO_DOT + "api · Ready · 2 of 2 approvals · ABC-5 thing")
+        self.assertEqual(plain(plain_row), menu.NO_DOT + "api · Ready · 2 of 2 approvals · ABC-5 thing")
+        self.assertIn("\x1b[94mABC-5\x1b[0m thing", plain_row)   # the key is blue
         self.assertTrue(menu.NO_DOT[0].strip())     # leads with a non-whitespace blank
 
 
