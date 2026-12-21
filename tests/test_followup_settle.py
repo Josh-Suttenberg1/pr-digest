@@ -272,3 +272,30 @@ class TickChecksTest(Isolated):
         [j] = W.event_jobs([e], [], "now")
         self.assertEqual((j["trigger"], j["id"]), ("settle", followup.settle_job_id("PR1", HEAD, "ic:9")))
         self.assertEqual(W.event_jobs([e], [j], "now"), [])
+
+
+class MergedPrsTest(unittest.TestCase):
+    def test_squash_merge_headlines_name_the_merged_prs(self):
+        from watcher import settle
+        log = ("fac4b90 Daniel Knight: [WS-5391] Migrate accountGraphs to REST (#9564)\n"
+               " src/elm/Api.elm | 12 ++--\n"
+               "1a2b3c4 Daniel Knight: Fix the users table\n"
+               "5d6e7f8 Daniel Knight: Another squash (#12) \n"
+               "9a9a9a9 Daniel Knight: [WS-1] again (#9564)\n")
+        self.assertEqual(settle.merged_prs(log), [9564, 12])
+        self.assertEqual(settle.merged_prs(""), [])
+
+    def test_only_merged_prs_with_their_approvers_are_kept(self):
+        from watcher import followup
+        nodes = {64: {"number": 64, "title": "Users", "url": "u64", "state": "MERGED",
+                      "reviews": {"nodes": [{"author": {"login": "prof"}},
+                                            {"author": {"login": "prof"}},
+                                            {"author": {"login": "kyler"}}]}},
+                 65: {"number": 65, "title": "Open one", "url": "u65", "state": "OPEN",
+                      "reviews": {"nodes": []}}}
+        got = followup.merged_pr_info(
+            {"repo": "web", "number": 11, "url": "https://github.com/acme/web/pull/11"},
+            [64, 65, 66], {"org": "acme"},
+            graphql=lambda n: {"repository": {"pullRequest": nodes.get(n)}})
+        self.assertEqual(got, [{"number": 64, "title": "Users", "url": "u64",
+                                "approvers": ["prof", "kyler"]}])

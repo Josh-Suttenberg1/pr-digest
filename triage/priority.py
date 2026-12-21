@@ -636,6 +636,53 @@ def _mine_not_on_you(row: dict, nick: dict[str, str], required: int, now: dateti
 # --- Follow-ups on your reviews -----------------------------------------------------
 
 
+NEW_CHANGE = "new change you haven't seen"
+_ASK_NEED = re.compile(r"^\w+ \(")
+
+
+def settle_did(job: dict, nick: dict[str, str], author: str = "") -> str:
+    """What the author did that a settle check looked at, saying plainly when no words
+    came with it: 'DaVinci replied', 'DaVinci pushed commits, no reply', 'DaVinci merged
+    #9564 into this branch, no reply' (a squash-merged PR, watcher/followup.py
+    merged_pr_info)."""
+    actor = who(job.get("actor") or author, nick)
+    triggers = job.get("triggers") or []
+    merged = job.get("merged_prs") or []
+    if "commented" in triggers:
+        return f"{actor} replied" + (" and pushed commits" if "pushed" in triggers else "")
+    if merged:
+        return (f"{actor} merged " + ", ".join(f"#{m['number']}" for m in merged)
+                + " into this branch, no reply")
+    if "pushed" in triggers:
+        return f"{actor} pushed commits, no reply"
+    return f"{actor} answered your comments"
+
+
+def settle_left(job: dict, nick: dict[str, str] | None = None) -> str:
+    """What a settle check leaves you, by kind: '7 new changes to review (all from
+    #9564, approved by Prof, Mykal, Kyler and Woods)', '1 of your comments still open',
+    or 'nothing left for you'."""
+    needs = job.get("needs") or []
+    new = sum(1 for n in needs if n.startswith(NEW_CHANGE))
+    asks = sum(1 for n in needs if _ASK_NEED.match(n))
+    other = len(needs) - new - asks
+    bits = []
+    if asks:
+        bits.append(f"{asks} of your comments still open")
+    if new:
+        text = f"{new} new change{'s' if new != 1 else ''} to review"
+        merged = job.get("merged_prs") or []
+        if merged and "commented" not in (job.get("triggers") or []):
+            by = _unique(a for m in merged for a in m.get("approvers") or [])
+            src = ", ".join(f"#{m['number']}" for m in merged)
+            text += (f" (from {src}, approved there by {names(by, nick or {})})" if by
+                     else f" (from {src}, which nobody approved)")
+        bits.append(text)
+    if other:
+        bits.append(f"{other} other point{'s' if other != 1 else ''} for you")
+    return " and ".join(bits) or "nothing left for you"
+
+
 def quiet_job(job: dict) -> bool:
     """A follow-up that needs nothing from you (watcher/followup.py `needs_you` False:
     the author did what you asked, acknowledged it, or agreed and hasn't done it yet), or
@@ -741,8 +788,7 @@ def followup(jobs: list[dict], nick: dict[str, str], *, author: str = "",
     if checks:
         job = max(checks, key=lambda j: j.get("finished_at") or 0)
         needs = job.get("needs") or []
-        parts.append(f"{who(job.get('actor') or author, nick)} answered your comments · "
-                     f"Claude: {len(needs)} need{'s' if len(needs) == 1 else ''} you")
+        parts.append(f"{settle_did(job, nick, author)} · Claude: {settle_left(job, nick)}")
         why.append("; ".join(needs) or "Claude's check of your comments needs you")
     if answers:
         words, said = _cr_response(answers, author, nick)

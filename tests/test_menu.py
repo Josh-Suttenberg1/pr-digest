@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import re
 import unittest
 import unittest.mock
@@ -566,10 +568,41 @@ class SettleMenuTest(unittest.TestCase):
                             "body": "> 🤖 Written by AI.\n\n**Rev 3, after review.** Kept the 404."}]}
         # what the author said, minus the quoted preamble, and how much is left for you
         self.assertEqual(menu._response_text(j, {}),
-                         'dev commented: "Rev 3, after review. Kept the 404." · 1 point left for you')
+                         'dev commented: "Rev 3, after review. Kept the 404." · 1 of your comments still open')
         pushed = {**j, "triggers": ["pushed"], "responses": [], "needs": []}
         self.assertEqual(menu._response_text(pushed, {}),
-                         "dev pushed commits · Claude found it all addressed")
+                         "dev pushed commits, no reply · Claude found it all addressed")
+
+    def test_a_push_says_no_reply_and_counts_new_code_apart_from_open_comments(self):
+        j = {"trigger": "settle", "status": "ready", "actor": "dev", "triggers": ["pushed"],
+             "responses": [{"trigger": "pushed", "body": ""}],
+             "needs": ["new change you haven't seen: a", "new change you haven't seen: b",
+                       "T2 (Api.elm:4): not addressed"]}
+        self.assertEqual(menu._response_text(j, {}),
+                         "dev pushed commits, no reply · 1 of your comments still open "
+                         "and 2 new changes to review")
+
+    def test_a_merged_sub_pr_is_named_with_who_approved_it(self):
+        j = {"trigger": "settle", "status": "ready", "actor": "dk", "triggers": ["pushed"],
+             "responses": [{"trigger": "pushed", "body": ""}], "base": "b" * 40, "head": "f" * 40,
+             "pr": {"url": "https://github.com/acme/web/pull/11"},
+             "needs": ["new change you haven't seen: a"] * 7,
+             "merged_prs": [{"number": 64, "title": "Move users to REST",
+                             "url": "https://github.com/acme/web/pull/64",
+                             "approvers": ["prof", "kyler"]}]}
+        nick = {"dk": "DaVinci", "prof": "Prof", "kyler": "Kyler"}
+        self.assertEqual(menu._response_text(j, nick),
+                         "DaVinci merged #64 into this branch, no reply · 7 new changes to review "
+                         "(from #64, approved there by Prof and Kyler)")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            menu.response_row(j, nick, "https://github.com/acme/web/pull/11")
+        lines = out.getvalue().splitlines()
+        new_code = f"https://github.com/acme/web/pull/11/files/{'b' * 40}..{'f' * 40}"
+        self.assertIn(f"href={new_code}", lines[0])   # the push opens only its new commits
+        self.assertTrue(any(x.startswith("----🔧 Only the new commits") for x in lines))
+        self.assertTrue(any(x.startswith("----↪︎ #64 Move users to REST · approved by Prof and Kyler")
+                            and "href=https://github.com/acme/web/pull/64" in x for x in lines))
 
     def test_a_follow_up_row_opens_the_newest_reply_not_the_pr(self):
         pr = "https://github.com/acme/api/pull/1"

@@ -1414,6 +1414,42 @@ def run_settle(job: dict, cfg: dict, snapshot: dict | None = None,
     return 0
 
 
+MERGED_PR_QUERY = """
+query($owner: String!, $repo: String!, $n: Int!) { repository(owner: $owner, name: $repo) {
+  pullRequest(number: $n) { number title url state baseRefName
+    reviews(last: 100, states: APPROVED) { nodes { author { login } } } } } }
+"""
+
+
+def merged_pr_info(pr: dict, numbers: list[int], cfg: dict, graphql=None) -> list[dict]:
+    """{number, title, url, approvers} for each PR the push squash-merged into this PR's
+    branch (watcher/settle.py merged_prs) that GitHub shows as merged, so the menu can say
+    the new code was reviewed there. A lookup that fails leaves that PR out."""
+    if not numbers:
+        return []
+    from watcher import gh
+    owner = (pr.get("url") or "").split("/")[3] if pr.get("url") else cfg["org"]
+    out = []
+    for n in numbers[:5]:
+        try:
+            if graphql is None:
+                data, _ = gh.graphql(MERGED_PR_QUERY, {"owner": owner, "repo": pr["repo"], "n": n},
+                                     gh.token())
+            else:
+                data = graphql(n)
+        except Exception:  # noqa: BLE001 — the check stands without it
+            continue
+        node = ((data or {}).get("repository") or {}).get("pullRequest") or {}
+        if node.get("state") != "MERGED" or node.get("number") == pr.get("number"):
+            continue
+        approvers = list(dict.fromkeys(
+            (r.get("author") or {}).get("login") for r in (node.get("reviews") or {}).get("nodes") or []
+            if (r.get("author") or {}).get("login")))
+        out.append({"number": node["number"], "title": node.get("title") or "",
+                    "url": node.get("url") or "", "approvers": approvers})
+    return out
+
+
 def settle_outcome(job: dict, r: dict, cfg: dict) -> None:
     """Record a settle check's outcome `r` (watcher/settle.py check) on the job, act on
     it by mode, and write its page (`report`) and saved verdicts (<report>.json)."""
@@ -1432,6 +1468,7 @@ def settle_outcome(job: dict, r: dict, cfg: dict) -> None:
                verdict="addressed" if r["decision"] == "approve" else "checked",
                mechanical=r["decision"] == "approve", report=str(stem.with_suffix(".md")),
                reply_file=None, finished_at=int(time.time()), mode=mode)
+    job["merged_prs"] = merged_pr_info(pr, r.get("merged") or [], cfg)
     stem.with_suffix(".json").write_text(json.dumps({**r, "job": job["id"]}, indent=2) + "\n")
     if r["decision"] == "approve":
         clone = settings.path_of(cfg["repos_root"]) / pr["repo"]

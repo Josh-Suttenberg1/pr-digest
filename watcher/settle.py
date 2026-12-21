@@ -257,6 +257,15 @@ def author_commits(clone: Path, number: int, base_ref: str, arm: str, head: str)
     return {"rebased": False, "commits": commits, "diff": diff}
 
 
+_MERGED_PR = re.compile(r"^[0-9a-f]{7,40} [^:\n]*: .*\(#(\d+)\)\s*$", re.M)
+
+
+def merged_prs(commits: str) -> list[int]:
+    """PR numbers that `author_commits`' log names as merged into the branch: a commit
+    headline ending "(#<n>)", the way GitHub titles a squash merge. In order, once each."""
+    return list(dict.fromkeys(int(n) for n in _MERGED_PR.findall(commits or "")))
+
+
 def parse_approve_result(text: str, ids: list[str]) -> dict:
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end <= start:
@@ -458,6 +467,7 @@ def check(snap: dict, cfg: dict, base: str, approval: dict | None,
         return {**out, "decision": "hold", "why": [f"couldn't read the commits: {exc}"],
                 "needs": [], "error": str(exc)[:300]}
     out["rebased"] = rng["rebased"]
+    out["merged"] = merged_prs(rng["commits"])
     no_new = not rng["rebased"] and not rng["commits"]
     if not rng["rebased"] and (asks or not no_new):
         if not use_claude:

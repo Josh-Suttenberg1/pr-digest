@@ -561,7 +561,7 @@ class SettleQuietTest(unittest.TestCase):
         e = classify({"well_approved": [s]}, [self.check(
             needs_you=True, needs=["T1 (top-level): pushback (keeping the 404)"])])[url(1)]
         self.assertEqual((e["section"], e["color"]), (P.FOLLOWUP, P.RED))
-        self.assertIn("answered your comments · Claude: 1 needs you", e["reason"])
+        self.assertIn("answered your comments · Claude: 1 of your comments still open", e["reason"])
         self.assertIn("keeping the 404", e["why"])
 
     def test_a_check_stands_in_for_ready_to_reapprove_but_not_ready_to_approve(self):

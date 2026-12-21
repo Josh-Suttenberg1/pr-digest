@@ -1301,13 +1301,11 @@ def _response_text(job: dict, nick: dict[str, str]) -> str:
                  "failed": "check failed"}.get(job["status"], "")
         said = next((r.get("body") for r in job.get("responses") or []
                      if r.get("trigger") != "pushed" and r.get("body")), "")
-        n = len(job.get("needs") or [])
-        verdict = state or (f"{n} point{'s' if n != 1 else ''} left for you" if n
+        verdict = state or (priority.settle_left(job, nick) if job.get("needs")
                             else "Claude found it all addressed")
-        what = (f'commented: "{ck.summary(_unquoted(said), 60)}"' if said
-                else "pushed commits" if "pushed" in (job.get("triggers") or [])
-                else "answered your comments")
-        return f"{_who(job.get('actor') or '', nick)} {what} · {verdict}"
+        what = (f'{_who(job.get("actor") or "", nick)} commented: "{ck.summary(_unquoted(said), 60)}"'
+                if said else priority.settle_did(job, nick))
+        return f"{what} · {verdict}"
     where = (f"{Path(job.get('path') or '').name}" + (f":{job['line']}" if job.get("line") else "")
              if job.get("path") else "thread")
     actor = _who(job.get("actor") or "", nick)
@@ -1368,7 +1366,21 @@ def response_link(job: dict, pr_url: str) -> str:
         except Exception:  # noqa: BLE001 — fall back to the job's own link
             links = []
     first = next((l for l in links if l[0] in ("reply", "fix")), None)
-    return first[2] if first else (job.get("url") or pr_url)
+    if first:
+        return first[2]
+    if job.get("trigger") == "settle" and not _said_something(job):
+        return new_commits_link(job, pr_url)
+    return job.get("url") or pr_url
+
+
+def new_commits_link(job: dict, pr_url: str) -> str:
+    """The PR's Files changed narrowed to what a settle check covered (the commit it
+    started from to the head it checked), so a push opens the new code only."""
+    base, head = job.get("base") or "", job.get("head") or ""
+    root = ((job.get("pr") or {}).get("url") or pr_url).rstrip("/")
+    if base and head and base != head:
+        return f"{root}/files/{base}..{head}"
+    return job.get("url") or pr_url
 
 
 def _said_something(job: dict) -> bool:
@@ -1463,12 +1475,17 @@ def response_row(job: dict, nick: dict[str, str], pr_url: str) -> None:
     who = _who(job.get("actor") or "", nick)
     fix = next((l for l in links if l[0] == "fix"), None)
     text = _response_text(job, nick) + (f" · fixed in {fix[1].split()[1]}" if fix else "")
-    first = next((l for l in links if l[0] in ("reply", "fix")), None)
-    emit(f"--{truncate(sanitize(text), 120)}", href=(first[2] if first else job.get("url") or pr_url),
+    emit(f"--{truncate(sanitize(text), 120)}", href=response_link(job, pr_url),
          tooltip=sanitize(job.get("error") or ""))
     for kind, label, link in links:
         label = f"{who}'s {label}" if kind == "reply" else label
         emit(f"----{_LINK_ICONS[kind]} {truncate(sanitize(label), 90)}", href=link)
+    if job.get("trigger") == "settle" and job.get("status") == "ready":
+        emit("----🔧 Only the new commits", href=new_commits_link(job, pr_url))
+        for m in job.get("merged_prs") or []:
+            by = priority.names(m.get("approvers") or [], nick) or "nobody"
+            emit(f"----↪︎ #{m['number']} {truncate(sanitize(m.get('title') or ''), 60)} · "
+                 f"approved by {by}", href=m.get("url") or pr_url)
 
 
 def other_block(e: dict, nick: dict[str, str], depth: int = 0) -> None:
