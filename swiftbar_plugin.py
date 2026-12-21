@@ -585,6 +585,26 @@ def _title(item: dict) -> str:
     return _LEADING_KEYS.sub("", item.get("title") or "").strip()
 
 
+def ticket_label(title: str, url: str) -> str:
+    """The ticket a row is about, for the front of its title: the PR title's leading
+    key, or its first key anywhere ("[INTERNAL REVIEW] CONN-813: …"), with "+2" when it
+    names more ("WS-5340 +2"); "#919", the PR's number, when the title has none."""
+    lead = _LEADING_KEYS.match(title or "")
+    keys = list(dict.fromkeys(priority.TICKET_RE.findall(lead.group(0) if lead and lead.group(0).strip()
+                                                         else title or "")))
+    if not keys:
+        return "#" + (url or "").rstrip("/").split("/")[-1]
+    return keys[0] + (f" +{len(keys) - 1}" if len(keys) > 1 else "")
+
+
+def _rest_of_title(title: str) -> str:
+    """The title's words without its ticket keys: the leading ones (`_title`), and a
+    "KEY:" left later in it ("[INTERNAL REVIEW] CONN-813: Duplicate …")."""
+    rest = _LEADING_KEYS.sub("", title or "", count=1)
+    rest = re.sub(r"\b[A-Z][A-Z0-9]+-\d+\s*:\s*", "", rest)
+    return rest.strip()
+
+
 def _pid_alive(path: Path) -> bool:
     try:
         pid = int(path.read_text().strip())
@@ -714,13 +734,14 @@ def row_text(e: dict, limit: int = ROW_MAX) -> str:
     count = approvals_text(e.get("approvals_n"), e.get("required") or 2) if e.get("action") else ""
     before = [x for x in (repo, label, count) if x]
     after = [sanitize(x) for x in (e.get("who"), e.get("age")) if x] if e.get("action") else []
-    title = sanitize(_title({"title": e.get("title") or ""})) or priority.ticket(
-        e.get("title") or "", e["url"])
+    key = ticket_label(e.get("title") or "", e["url"])
+    words = sanitize(_rest_of_title(e.get("title") or ""))
     visible = len(head) + sum(len(x) + 3 for x in before + after)
     if count:
         visible -= len(count) - len(re.sub(r"\x1b\[[0-9;]*m", "", count))
-    room = min(TITLE_ROW_MAX, max(limit - visible, 30))
-    return head + " · ".join(before + [truncate(title, room)] + after)
+    room = min(TITLE_ROW_MAX, max(limit - visible, 30)) - len(key) - 1
+    title = f"{key} {truncate(words, room)}" if words else key
+    return head + " · ".join(before + [title] + after)
 
 
 def _draft_actions(key: str, head: str, url: str, sub: str = "--",

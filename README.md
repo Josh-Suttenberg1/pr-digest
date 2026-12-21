@@ -183,17 +183,18 @@ The dot is the priority, the same in every section:
 
 Every row reads the same way:
 
-    <dot> <service> · <action> · <approvals> · <PR title> · <who> · <age>
+    <dot> <service> · <action> · <approvals> · <ticket> <PR title> · <who> · <age>
 
-e.g. `🟢 PD · First review · 1/2 · assignedToCaller filter on grouped instance-step
-search · Deepak · 9d`. The approval count is colored: red with none, amber with some,
+e.g. `🟢 PD · First review · 1/2 · CONN-2623 assignedToCaller filter on grouped
+instance-step search · Deepak · 9d`. The approval count is colored: red with none, amber with some,
 green with enough. The actions: **First review**, **Re-review**, **Approve**,
 **Re-approve**, **Answer question**, **Check the fix**, **Check response**, **Answer
 mention** on others' PRs; **Address change request**, **Answer 2 nits, 1 question** (by
 kind, with "(auto-fix stopped)" when auto-fix gave up), **Nudge Mykal**, **Waiting on
 Kyler**, **Ready** on yours. A review's action names its draft only when it isn't
-ready ("First review (draft failed)"). The title drops its ticket keys and is the only
-part cut to fit. Hovering a row shows its full title and why it has its dot. A row
+ready ("First review (draft failed)"). The title leads with its ticket key (the first of
+several as "WS-5340 +2"; "#919", the PR number, when the title has none), and only
+the words after the key are cut to fit. Hovering a row shows its full title and why it has its dot. A row
 opens its PR, except a Replies to you row, which opens the newest reply (a PR comment
 or thread reply in words, before a bare push). Every line in a submenu does something
 when clicked: it opens a review, comment, reply, fix or page, or runs an action; facts

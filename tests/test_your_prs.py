@@ -198,7 +198,7 @@ class YourPrsSectionTest(unittest.TestCase):
         [e] = menu.build_sections(self.data([row]), [], nick={"plaxdan": "Woods"},
                                   now=NOW)["mine"]
         self.assertEqual(re.sub(r"\x1b\[[0-9;]*m", "", menu.row_text(e)),
-                         "🟡 UI · Answer 1 suggestion, 2 nits · 2/2 · thing 9168 · Woods · 2d")
+                         "🟡 UI · Answer 1 suggestion, 2 nits · 2/2 · ABC-9168 thing 9168 · Woods · 2d")
         # popups still read the full reason
         self.assertEqual(e["reason"], "Woods left 1 suggestion, 2 nits · 2 of 2 approvals · 2d")
         self.assertEqual(e["why"], "Why it's yellow: 3 comments from Woods are unanswered; "
@@ -207,7 +207,7 @@ class YourPrsSectionTest(unittest.TestCase):
         [w] = menu.build_sections(self.data([waiting]), [], nick={"mthomas46": "Mykal"},
                                   now=NOW)["mine"]
         self.assertEqual(re.sub(r"\x1b\[[0-9;]*m", "", menu.row_text(w)),
-                         "🟡 UI · Nudge Mykal · 1/2 · thing 1 · 7d")
+                         "🟡 UI · Nudge Mykal · 1/2 · ABC-1 thing 1 · 7d")
 
     def test_a_dotted_pr_requires_action_and_the_rest_are_notifications(self):
         rows = [mine_row(1, approvals=2), mine_row(2),
@@ -222,8 +222,8 @@ class YourPrsSectionTest(unittest.TestCase):
         top = [re.sub(r"\x1b\[[0-9;]*m", "", x.split(" | ")[0]) for x in out.getvalue().splitlines()
                if not x.startswith("--") and "Dismiss" not in x]
         self.assertEqual(top[0], "**Your PRs (3)**")      # every PR of yours, in one place
-        self.assertTrue(top[1].startswith("🔴 UI · Answer 1 question · 0/2 · thing 4 · "))
-        self.assertEqual([x.split(" · ")[3] for x in top[2:]], ["thing 2", "thing 1"])
+        self.assertTrue(top[1].startswith("🔴 UI · Answer 1 question · 0/2 · ABC-4 thing 4 · "))
+        self.assertEqual([x.split(" · ")[3] for x in top[2:]], ["ABC-2 thing 2", "ABC-1 thing 1"])
 
     def test_submenu_belongs_to_the_row_not_its_dismiss_alternate(self):
         row = mine_row(9168, waiting=True, approvals=2,
@@ -234,7 +234,7 @@ class YourPrsSectionTest(unittest.TestCase):
             menu.mine_block(s["mine"][0], {"plaxdan": "Woods"}, 2)
         lines = out.getvalue().splitlines()
         self.assertTrue(re.sub(r"\x1b\[[0-9;]*m", "", lines[0]).startswith(
-            "🟡 UI · Answer 1 suggestion · 2/2 · thing 9168 · Woods"))
+            "🟡 UI · Answer 1 suggestion · 2/2 · ABC-9168 thing 9168 · Woods"))
         dismiss = next(i for i, x in enumerate(lines) if "alternate=true" in x)
         last_child = max(i for i, x in enumerate(lines) if x.startswith("--"))
         self.assertGreater(dismiss, last_child)

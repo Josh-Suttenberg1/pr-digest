@@ -196,7 +196,7 @@ class BuildSectionsTest(unittest.TestCase):
                if not x.startswith("--") and "Dismiss" not in x]
         # the review you owe has no arrival time, so it isn't new: Older reviews
         self.assertEqual(top[0], "**Older reviews (1)**")
-        self.assertEqual(top[1], "🟢 api · First review · 0/2 · thing · dev")
+        self.assertEqual(top[1], "🟢 api · First review · 0/2 · ABC-1 thing · dev")
         self.assertEqual(top[2], "**Waiting on their authors (1)**")
         self.assertTrue(any(x.startswith("--" + menu.NO_DOT + "api · Waiting on dev")
                             for x in out.getvalue().splitlines()))
@@ -320,7 +320,7 @@ class RowTextTest(unittest.TestCase):
                               **kw})
 
     def test_the_row_reads_service_action_approvals_title_who_age(self):
-        self.assertEqual(plain(self.row()), "🟢 PS · First review · 1/2 · thing · Deepak · 9d")
+        self.assertEqual(plain(self.row()), "🟢 PS · First review · 1/2 · ABC-5 thing · Deepak · 9d")
         for repo, short in (("process-domain", "PD"), ("adminservice", "Admin"),
                             ("scoringservice", "Scoring"), ("ui", "UI"),
                             ("workerbridgeservice", "WB"), ("authservice", "Auth"),
@@ -328,8 +328,14 @@ class RowTextTest(unittest.TestCase):
                             ("translationservice", "TS"), ("util3", "util3")):
             self.assertTrue(plain(self.row(repo)).startswith(f"🟢 {short} · First review · "))
         # several leading keys all go: the title starts at its words
-        self.assertIn("· Read users ·", plain(self.row(title="[WS-1, WS-2] Read users")))
-        self.assertIn("· Read users ·", plain(self.row(title="[ WS-1, WS-2 ] Read users")))
+        # the first of several leading keys leads the title, with a count of the rest
+        self.assertIn("· WS-1 +1 Read users ·", plain(self.row(title="[WS-1, WS-2] Read users")))
+        self.assertIn("· WS-1 +1 Read users ·", plain(self.row(title="[ WS-1, WS-2 ] Read users")))
+        # a key after a tag still leads, and isn't repeated in the words
+        self.assertIn("· CONN-813 [INTERNAL REVIEW] Duplicate it ·",
+                      plain(self.row(title="[INTERNAL REVIEW] CONN-813: Duplicate it")))
+        # a title with no key leads with the PR number
+        self.assertIn("· #5 Tidy the build ·", plain(self.row(title="Tidy the build")))
         # a title that is only a key falls back to the key
         self.assertIn("· ABC-5 ·", plain(self.row(title="ABC-5")))
 
@@ -350,7 +356,7 @@ class RowTextTest(unittest.TestCase):
 
     def test_a_long_title_is_cut_never_the_other_parts(self):
         text = plain(self.row(title="ABC-5: " + "word " * 40))
-        self.assertTrue(text.startswith("🟢 PS · First review · 1/2 · word word"))
+        self.assertTrue(text.startswith("🟢 PS · First review · 1/2 · ABC-5 word word"))
         self.assertTrue(text.endswith("… · Deepak · 9d"))
 
     def test_a_dismissed_row_says_so(self):
@@ -360,7 +366,7 @@ class RowTextTest(unittest.TestCase):
         url = "https://github.com/acme/api/pull/5"
         plain_row = menu.row_text({"url": url, "title": "ABC-5: thing", "color": None,
                                    "reason": "Ready · 2 of 2 approvals"})
-        self.assertEqual(plain_row, menu.NO_DOT + "api · Ready · 2 of 2 approvals · thing")
+        self.assertEqual(plain_row, menu.NO_DOT + "api · Ready · 2 of 2 approvals · ABC-5 thing")
         self.assertTrue(menu.NO_DOT[0].strip())     # leads with a non-whitespace blank
 
 
