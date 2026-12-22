@@ -74,6 +74,20 @@ def full_texts(secs: dict[str, str]) -> dict[tuple, str]:
     return out
 
 
+def full_by_id(text: str) -> dict[str, str]:
+    """Finding id -> its whole text, for every finding in a draft: "f<n>" from the first
+    review, "u<sha7>-<n>" from the "New issues" of each update block."""
+    first = full_texts(sections(_UPDATE.sub("", text)))
+    out = {f"f{n}": t for (n, _, _), t in first.items()}
+    for block in _UPDATE.findall(text):
+        head = _UPDATE_HEAD.search(block)
+        new = (sections(block).get("New issues") or "").split("**What changed:**")[0]
+        if head:
+            out.update({f"u{head[1][:7]}-{n}": t
+                        for (n, _, _), t in full_texts({"Issues": new}).items()})
+    return out
+
+
 def _finding(f: dict, full: dict[tuple, str]) -> str:
     mark = review_record.MARKS.get(f.get("severity") or "", "•")
     where = f.get("path") or ""

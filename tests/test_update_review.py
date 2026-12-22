@@ -182,6 +182,16 @@ class RunTest(unittest.TestCase):
                     {"mykal": "Mykal"}, claude=claude, verify=verify, index_dir=self.index)
         return out, prompts, verified_paths
 
+    def test_the_model_reads_each_finding_in_full(self):
+        long = "Guard misses Count(). " + "It breaks one more calculation. " * 12 + "END OF CLAIM."
+        self.draft.write_text(DRAFT.replace(
+            "Guard misses Count(). Breaks a calc. *Fix:* include it.",
+            long + "\n   - *Fix:* include Count() in the guard."))
+        self.rec["findings"] = record.parse_findings(self.draft.read_text())
+        self.assertNotIn("END OF CLAIM", self.rec["findings"][0]["summary"])
+        _, [prompt], _ = self.run_update({"findings": [], "comments": [], "new_findings": []})
+        self.assertIn("END OF CLAIM.\n   - *Fix:* include Count() in the guard.", prompt)
+
     def test_an_update_goes_on_top_and_moves_the_record(self):
         answer = {"findings": [{"id": "f1", "status": "addressed", "sha": "abcdef1", "note": "guards Count()"},
                                {"id": "f3", "status": "not", "note": ""},

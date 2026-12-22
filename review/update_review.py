@@ -31,6 +31,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import settings
+from review import brief
 from review import record as rec_mod
 from review import review_pr
 
@@ -126,11 +127,14 @@ def to_judge(findings: list[dict], delta: dict) -> tuple[list[dict], list[dict]]
 
 
 def build_prompt(pr: dict, delta: dict, judge: list[dict], comments: list[dict],
-                 old_head: str, new_head: str, clone: Path, me: str) -> str:
+                 old_head: str, new_head: str, clone: Path, me: str,
+                 full: dict[str, str] | None = None) -> str:
+    """`full` is each finding's whole text by id (brief.full_by_id); a finding missing
+    from it falls back to the record's summary, which is cut short."""
     def finding_line(f):
         where = f"`{f['path']}:{f['line']}`" if f.get("path") and f.get("line") else (
             f"`{f['path']}`" if f.get("path") else "(no file)")
-        return f"- id {f['id']}: {rec_mod.MARKS[f['severity']]} {where} {f['summary']}"
+        return f"- id {f['id']}: {rec_mod.MARKS[f['severity']]} {where} {(full or {}).get(f['id']) or f['summary']}"
 
     def comment_block(c):
         thread = "\n".join(f"    - @{x['author']}: {x['body'][:1500]}" for x in c["thread"])
@@ -378,7 +382,8 @@ def run(rec: dict, pr: dict, delta: dict, old_head: str, new_head: str, clone: P
     findings = [dict(f) for f in rec.get("findings") or []]
     judge, untouched = to_judge(findings, delta)
     comments = comments_on_changes(threads, delta, pr.get("author") or "")
-    prompt = build_prompt(pr, delta, judge, comments, old_head, new_head, clone, cfg["me"])
+    prompt = build_prompt(pr, delta, judge, comments, old_head, new_head, clone, cfg["me"],
+                          brief.full_by_id(Path(rec["draft"]).read_text()))
     env1 = claude(prompt)
     try:
         result = parse_result(env1["result"], [f["id"] for f in judge], [c["id"] for c in comments])

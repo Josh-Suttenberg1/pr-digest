@@ -112,6 +112,12 @@ class BuildTest(unittest.TestCase):
         self.assertIn(self.LONG[:239].rstrip()[:200], B.build(self.QUIET, rec))
         self.assertIn("…", B.build(self.QUIET, rec))
 
+    def test_full_text_by_id_covers_the_first_review_and_each_update(self):
+        full = B.full_by_id(self.TWO)
+        self.assertEqual(set(full), {"f1", "f2", "ubbbbbbb-1"})
+        self.assertEqual(full["f1"], f"{self.LONG}\n   - *Fix:* use the result.")
+        self.assertTrue(full["ubbbbbbb-1"].endswith("*Fix:* check the id."))
+
     def test_every_decision_stands_when_nothing_changed(self):
         out = B.build(self.QUIET, self._rec(two="not"))
         for part in ("1. **Approve.**", "Looks good.", "2. **Post the filter comment**",
