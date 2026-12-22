@@ -66,6 +66,15 @@ class BuildTest(unittest.TestCase):
                      "Acceptance"):
             self.assertNotIn(gone, out)
 
+    def test_links_the_ticket_the_heading_leads_with(self):
+        cfg = {"jira": {"browse_url": "https://jira.test/browse/"}}
+        out = B.build(DRAFT.replace("do the thing", "undo OLD-9"), cfg=cfg)
+        self.assertIn("\n\n🔗 https://jira.test/browse/KEY-1\n", out)
+        self.assertNotIn("browse/OLD-9", out)
+        self.assertEqual(B.ticket_urls("Follow-up: KEY-1 · after OLD-9", cfg),
+                         ["https://jira.test/browse/KEY-1"])
+        self.assertEqual(B.ticket_urls("KEY-1 (x)", {"jira": {"browse_url": ""}}), [])
+
     def test_comment_footer_stays_text_before_a_rule(self):
         self.assertIn("Drafted with Claude 🤖\n\n---", B.build(DRAFT))
 

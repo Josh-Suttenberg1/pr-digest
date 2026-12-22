@@ -6,7 +6,7 @@ A draft (code_reviews/<KEY>-<repo>.md) carries everything the review process nee
 issues with evidence, pre-merge gates, acceptance criteria, what the reviewer read. The
 brief keeps three things from it, in its own words:
 
-  - the heading (ticket, PR, link) and the TL;DR
+  - the heading, links to the PR and its Jira ticket, and the TL;DR
   - the Summary
   - "What I propose": the draft's "Decisions for you" section, which holds the proposed
     action (approve, comment, request changes) and the exact text of each comment
@@ -44,6 +44,18 @@ _HEADING = re.compile(r"^## (.+?)(?: · head [0-9a-f]{7,40})?\s*$", re.M)
 _TLDR = re.compile(r"^\*\*TL;DR:\*\*.*$", re.M)
 _PR_LINK = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
 _UPDATE_HEAD = re.compile(r"^## Update since .*?head `([0-9a-f]+)`.*$", re.M)
+
+
+_TICKET_KEY = re.compile(r"\b[A-Z][A-Z0-9]+-\d+\b")
+
+
+def ticket_urls(heading: str, cfg: dict | None = None) -> list[str]:
+    """Jira links for the ticket keys a heading leads with. A key inside the title (after
+    the first "(" or "·") names some other ticket and gets none. Empty when
+    `[jira] browse_url` isn't set."""
+    base = (cfg or settings.load()).get("jira", {}).get("browse_url") or ""
+    keys = _TICKET_KEY.findall(re.split(r"[(·]", heading, maxsplit=1)[0])
+    return [f"{base}{key}" for key in dict.fromkeys(keys)] if base else []
 
 
 def sections(body: str) -> dict[str, str]:
@@ -174,7 +186,7 @@ def still_open(block: str, rec: dict | None, full: dict[tuple, str]) -> list[str
     return sorted(first + new_issues(block), key=_rank)
 
 
-def build(text: str, rec: dict | None = None) -> str:
+def build(text: str, rec: dict | None = None, cfg: dict | None = None) -> str:
     """The brief's Markdown for a draft's text; `rec` is the PR's record, used only when
     the draft carries an update block."""
     update = _UPDATE.search(text)
@@ -189,6 +201,8 @@ def build(text: str, rec: dict | None = None) -> str:
         out.append(f"# {heading.group(1).strip()}")
     if pr:
         out.append(f"🔗 {pr.group(0)}")
+    for url in ticket_urls(heading.group(1), cfg) if heading else []:
+        out += ["", f"🔗 {url}"]   # the blank line keeps each link on its own line
     out.append("")
 
     if update:

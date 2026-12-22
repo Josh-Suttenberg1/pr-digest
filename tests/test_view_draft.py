@@ -35,6 +35,12 @@ class PrepareTest(unittest.TestCase):
         self.assertIn('href="https://github.com/acme/api/pull/7"', page)
         self.assertIn("<table>", page)
 
+    def test_links_that_leave_the_page_open_a_new_tab(self):
+        out = v.open_in_new_tabs('<a class="btn" href="https://x.test/">a</a><a href="file:///d.md">b</a>'
+                                 '<a href="prdigest://discuss?file=x">c</a><a href="#">d</a>')
+        self.assertEqual(out.count('target="_blank" rel="noopener"'), 2)
+        self.assertIn('<a href="prdigest://discuss?file=x">c</a><a href="#">d</a>', out)
+
 
 class HandleUrlTest(unittest.TestCase):
     def setUp(self):

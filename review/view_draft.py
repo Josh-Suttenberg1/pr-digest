@@ -151,6 +151,16 @@ def _prepare(md: str) -> str:
     return re.sub(r"<details(?: open)?>", '<details markdown="1">', "\n".join(out))
 
 
+_LEAVES_PAGE = re.compile(r'<a (?=[^<>]*\bhref="(?:https?|file):)(?![^<>]*\btarget=)')
+
+
+def open_in_new_tabs(page: str) -> str:
+    """Make every link to a website or a file open a new tab, so the draft stays open.
+    prdigest:// links are left alone: they start the handler app, and a new tab would
+    stay behind blank."""
+    return _LEAVES_PAGE.sub('<a target="_blank" rel="noopener" ', page)
+
+
 CSS = """
 :root { --bg:#ffffff; --fg:#1f2328; --muted:#59636e; --border:#d1d9e0; --code:#f6f8fa;
         --accent:#0969da; --bar:#f6f8fa; }
@@ -563,6 +573,10 @@ def render(path: Path, approve: dict | None = None) -> Path:
     pr = _PR_URL.search(text)
     pr_link = (f'<a class="btn" href="{html.escape(pr.group(0))}">Open PR on GitHub</a>'
                if pr else "")
+    from review.brief import ticket_urls
+    top = next((ln for ln in text.splitlines() if ln.startswith("#")), "")
+    jira_link = "".join(f'<a class="btn" href="{html.escape(u)}">Open {u.rsplit("/", 1)[-1]} in Jira</a>'
+                        for u in ticket_urls(top))
     page = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="{csp(send_box)}">
@@ -572,6 +586,7 @@ def render(path: Path, approve: dict | None = None) -> Path:
 <div class="bar">
   <span class="name">{html.escape(path.name)}</span>
   {pr_link}
+  {jira_link}
   {send_button}
   <a class="btn primary" href="{html.escape(discuss_url(path))}"
      title="Opens a Claude Code session primed on this draft">💬 Discuss with Claude</a>
@@ -583,7 +598,7 @@ def render(path: Path, approve: dict | None = None) -> Path:
 """
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     out = OUT_DIR / f"{path.stem}.html"
-    out.write_text(page, encoding="utf-8")
+    out.write_text(open_in_new_tabs(page), encoding="utf-8")
     return out
 
 
