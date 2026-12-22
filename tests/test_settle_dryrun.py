@@ -45,9 +45,11 @@ def pr_3527(**kw):
     return snap(**base)
 
 
-def verdict(response="done", exactly=True, asks=True, note="", optional=None, broken=False):
+def verdict(response="done", exactly=True, asks=True, note="", optional=None, broken=False,
+            followup="none"):
     return {"asks": asks, "response": response, "exactly": exactly and response == "done",
-            "evidence": "", "note": note, "optional": optional, "broken": broken}
+            "evidence": "", "note": note, "optional": optional, "broken": broken,
+            "followup": followup}
 
 
 class AckTest(unittest.TestCase):
@@ -146,16 +148,14 @@ class RouteApprovalTest(unittest.TestCase):
         decision, _ = self.route([verdict("none", exactly=False), verdict(asks=False), verdict()])
         self.assertEqual(decision, "approve")
 
-    def test_deferred_counts_only_for_a_named_ticket_on_a_non_blocking_ask(self):
-        ok = self.route([verdict(), verdict(asks=False),
-                         verdict("deferred", note="moved to CONN-3101")])
-        self.assertEqual(ok[0], "approve")
-        no_key = self.route([verdict(), verdict(asks=False), verdict("deferred", note="later")])
-        self.assertEqual(no_key[0], "hold")
+    def test_deferred_counts_only_with_a_linked_ticket_on_a_non_blocking_ask(self):
+        linked = verdict("deferred", followup="linked")
+        self.assertEqual(self.route([verdict(), verdict(asks=False), linked])[0], "approve")
+        # a key only in Claude's note isn't a link in a reply
+        unlinked = verdict("deferred", note="moved to CONN-3101", followup="open")
+        self.assertEqual(self.route([verdict(), verdict(asks=False), unlinked])[0], "hold")
         blocking = pr_3527(issue=[c(21, ME, "Blocking: the filter ignores status", at="2026-11-25T20:51:00Z")])
-        held = self.route([verdict(), verdict(asks=False), verdict("deferred", note="CONN-3101")],
-                          s=blocking)
-        self.assertEqual(held[0], "hold")
+        self.assertEqual(self.route([verdict(), verdict(asks=False), linked], s=blocking)[0], "hold")
 
     def test_a_change_beyond_your_asks_holds(self):
         decision, why = self.route(
@@ -331,9 +331,13 @@ class OptionalNeedsTest(unittest.TestCase):
         return settle.needs_you([ask], {"asks": {"T1": {**base, **v}}}, approving)
 
     def test_a_nit_done_skipped_or_half_done_is_quiet(self):
-        for r in ("none", "partial", "different", "pushback", "deferred", "agreed_pending"):
+        for r in ("none", "partial", "different", "pushback", "agreed_pending"):
             with self.subTest(r):
                 self.assertEqual(self.needs(self.NIT_ASK, response=r), [])
+
+    def test_a_nit_put_off_with_no_ticket_needs_you(self):
+        [line] = self.needs(self.NIT_ASK, response="deferred")
+        self.assertIn("no ticket linked", line)
 
     def test_a_nit_question_or_wrong_change_needs_you(self):
         self.assertEqual(len(self.needs(self.NIT_ASK, response="question")), 1)

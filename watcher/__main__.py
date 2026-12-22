@@ -263,16 +263,29 @@ def settle_checks(detail: dict[str, dict], st: dict, cfg: dict, now: str) -> lis
     """Settle checks to start this tick (watcher/settle.py approval_candidate): others'
     PRs you approved on an older commit whose head has no check yet, where your review
     was re-requested since or the repo wants the latest push approved. Which repos want
-    that is read once a day per repo and base (`push_rule`)."""
+    that is read once a day per repo and base (`push_rule`). Also others' PRs where the author
+    answered a comment of yours that no check of the whole PR covers yet
+    (followup.needs_recheck), so every answered PR has one verdict."""
     from watcher import settle
     me = cfg["me"]
     have: dict[str, set] = {}
-    for j in followup.all_jobs():
+    jobs = followup.all_jobs()
+    for j in jobs:
         if j.get("trigger") == "settle":
             have.setdefault((j.get("pr") or {}).get("id"), set()).add(j.get("head"))
     out = []
     for pr in detail.values():
-        if pr["kind"] != "others" or pr["head"] in have.get(pr["id"], set()):
+        if pr["kind"] != "others":
+            continue
+        key = followup.needs_recheck(pr, jobs)
+        if key:
+            mine = [r for r in pr["reviews"] if r["author"] == me and r["state"] != "PENDING"]
+            seen = max(mine, key=lambda r: r.get("submitted_at") or "", default=None)
+            out.append(followup.settle_job(ev._pr_ref(pr), pr["head"], now, {
+                "triggers": ["answered"], "response_key": key,
+                "arm_commit": (seen or {}).get("commit") or ""}))
+            continue
+        if pr["head"] in have.get(pr["id"], set()):
             continue
         d = settle.my_decision(pr, me)
         if not d or d["state"] != "APPROVED" or d.get("commit") in (None, "", pr["head"]):

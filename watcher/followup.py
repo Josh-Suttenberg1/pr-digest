@@ -101,7 +101,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import notify  # noqa: E402
 import settings  # noqa: E402
-from watcher import render  # noqa: E402
+from watcher import render, standing  # noqa: E402
 from watcher.state import JOBS_DIR  # noqa: E402
 
 FOOTER = "Drafted with Claude 🤖"
@@ -220,12 +220,16 @@ that works is not broken. Say what is wrong in "reply".
 "optional" is true when everything @{me}'s comment asks for is {nit}. false when any
 part of it is more than that, whatever label the comment carries.
 
+{followup_rule}
+
 Output ONLY a JSON object, no prose, no code fences:
 {{"verdict": "addressed" | "partly" | "not_addressed",
   "mechanical": true | false,
   "response": "done" | "agreed_pending" | "deferred" | "pushback" | "question" | "partial" | "different" | "ack" | "none",
   "broken": true | false,
   "optional": true | false,
+  "followup": "none" | "open" | "linked" | "not_needed",
+  "ticket": "<key or empty>",
   "evidence": [{{"file": "...", "line": 0, "sha": "<full or short sha of the fixing commit>", "note": "..."}}],
   "reply": "..."}}
 """
@@ -297,12 +301,16 @@ that works is not broken. Say what is wrong in "reply".
 "optional" is true when everything @{me}'s comment asks for is {nit}. false when any
 part of it is more than that, whatever label the comment carries.
 
+{followup_rule}
+
 Output ONLY a JSON object, no prose, no code fences:
 {{"verdict": "addressed" | "partly" | "not_addressed",
   "mechanical": true | false,
   "response": "done" | "agreed_pending" | "deferred" | "pushback" | "question" | "partial" | "different" | "ack" | "none",
   "broken": true | false,
   "optional": true | false,
+  "followup": "none" | "open" | "linked" | "not_needed",
+  "ticket": "<key or empty>",
   "evidence": [{{"file": "...", "line": 0, "sha": "<full or short sha of the fixing commit>", "note": "..."}}],
   "reply": "..."}}
 """
@@ -603,6 +611,34 @@ def enqueue_settle(job: dict, jobs: list[dict] | None = None) -> str | None:
 
 
 CLEARABLE = ("queued", "ready", "failed")
+_RESPONSE_TRIGGERS = ("reply", "outdated", "moved", "change_request")
+
+
+def needs_recheck(pr: dict, jobs: list[dict]) -> str:
+    """A key for the settle check someone else's PR needs, '' when it needs none. The
+    author's answers to your comments (open thread and change-request jobs) must be
+    covered by one check of the whole PR, so it needs one when its head has none, when
+    an answer came after the newest one read the PR, or when that one has no
+    `standing`. A failed check isn't retried until something new arrives. Pure."""
+    from watcher import approval
+    here = [j for j in jobs if (j.get("pr") or {}).get("id") == pr["id"]]
+    answers = [j for j in here if j.get("trigger") in _RESPONSE_TRIGGERS
+               and j.get("status") in ("queued", "running", "ready", "failed")]
+    if not answers:
+        return ""
+    checks = [j for j in here if j.get("trigger") == "settle" and j.get("head") == pr["head"]]
+    if not checks:
+        return "answers:" + ",".join(sorted(j["id"] for j in answers))
+    last = max(checks, key=lambda j: approval._stamp(j.get("created_at")))
+    if last.get("status") in ("queued", "running"):
+        return ""
+    seen = last.get("read_at") or last.get("finished_at") or 0
+    late = sorted(j["id"] for j in answers if approval._stamp(j.get("created_at")) > seen)
+    if late:
+        return "answers:" + ",".join(late)
+    if last.get("status") == "ready" and not last.get("standing") and not last.get("read_at"):
+        return f"standing:{last['id']}"
+    return ""
 
 
 def responded(pr: dict, me: str, since: str) -> str:
@@ -851,7 +887,7 @@ def build_prompt(job: dict, rng: dict, clone: Path, me: str, description: str = 
     }[job["trigger"]]
     thread = "\n".join(f"- @{c['author']}: {c['body'][:1500]}" for c in job["thread"])
     return PROMPT.format(
-        nit=NIT_DEFINITION,
+        nit=NIT_DEFINITION, followup_rule=standing.FOLLOWUP_RULE,
         org=org_of(pr), me=me, trigger_text=trigger_text, repo=pr["repo"], number=pr["number"], title=pr["title"],
         author=pr["author"], path=job["path"],
         line_suffix=f":{job['line']}" if job.get("line") else "",
@@ -880,7 +916,7 @@ def build_cr_prompt(job: dict, rng: dict, clone: Path, me: str) -> str:
     responses = "\n".join(f"- ({r.get('trigger')}, {r.get('url') or ''}) {(r.get('body') or '')[:2000]}"
                           for r in said) or "(none; the author only pushed commits)"
     return CR_PROMPT.format(
-        nit=NIT_DEFINITION,
+        nit=NIT_DEFINITION, followup_rule=standing.FOLLOWUP_RULE,
         org=org_of(pr), me=me, trigger_text=trigger_text, repo=pr["repo"], number=pr["number"],
         title=pr["title"], author=pr["author"], comment_url=job.get("my_comment_url") or "",
         my_comment=job.get("my_comment") or "(no body; see the inline comments)",
@@ -1321,6 +1357,11 @@ def run(jid: str, cfg: dict | None = None) -> int:
             job["optional"] = is_optional(
                 job.get("my_comment") or "", result.get("optional"),
                 job.get("trigger") == "change_request" or priority.job_blocking(job))
+            job["followup"] = standing.verify(
+                result, [c.get("body") or "" for c in (job.get("thread") or [])[1:]]
+                + [x.get("body") or "" for x in job.get("responses") or []], pr.get("title") or "")
+            # A follow-up's own state needs you only while you owe an approval, which the
+            # check of the whole PR knows (watcher/settle.py needs_you).
             job["needs_you"] = ask_needs_you(job["response"], job["optional"], job["broken"])
     save_job(job)
     return 0
@@ -1345,6 +1386,14 @@ def settle_report(job: dict, r: dict, mode: str) -> str:
     result = r.get("result") or {}
     lines = [f"# Your comments: {render.subtitle(pr)}", "", f"🔗 {pr['url']}",
              f"Range {r.get('base', '')[:8]}..{job['head'][:8]}", ""]
+    st = job.get("standing")
+    if st:
+        verb = "reapprove" if r.get("decision") != "none" else "approve"
+        lines += [f"## {standing.action(st, verb)}", "", st["line"], ""]
+        lines += [f"- {standing.item_text(i)}" + (f" ([comment]({i['url']}))" if i["url"] else "")
+                  for i in st["items"]]
+        lines += [f"- 🆕 {n['what']}" + (f" ({n['why']})" if n["why"] else "") for n in st["new"]]
+        lines += [""]
     if result.get("summary"):
         lines += [f"**Claude:** {result['summary']}", ""]
     if job.get("status") == "reapproved":
@@ -1384,6 +1433,8 @@ def run_settle(job: dict, cfg: dict, snapshot: dict | None = None,
     from triage import mine
     from watcher import gh, settle
     pr, me, mode = job["pr"], cfg["me"], settle_mode(cfg)
+    # What the check has seen: a reply after this needs a new one (`needs_recheck`).
+    job["read_at"] = int(time.time())
     if snapshot is None:
         try:
             snapshot = gh.details({pr["id"]: "others"}, set(cfg["watcher"]["bots"]),
@@ -1531,6 +1582,12 @@ def settle_outcome(job: dict, r: dict, cfg: dict) -> None:
                 job.update(decision="hold", reapproval="posting the approval failed; decide yourself")
         else:
             job.update(would="re-approve", would_post=body, would_shas=shas)
+    job["standing"] = standing.build(
+        r.get("asks") or [], r.get("result"), settle.ask_clear, decision=job["decision"],
+        why=r["why"] or ([job["reapproval"]] if job.get("reapproval") else []),
+        rebased=bool(r.get("rebased")), merges_only=bool(r.get("merges_only")))
+    job["replied"] = any(c.get("author") == job.get("actor")
+                         for a in r.get("asks") or [] for c in a.get("later") or [])
     stem.with_suffix(".md").write_text(settle_report(job, r, mode))
     save_job(job)
     shadow_log_settle(job, mode, cfg)
@@ -1581,7 +1638,7 @@ def recheck_settles(snapshots: list[dict], jobs: list[dict], cfg: dict,
                 saved = json.loads(Path(job["report"]).with_suffix(".json").read_text())
             except (OSError, ValueError, KeyError):
                 continue
-            asks = settle.my_asks(snap, cfg["me"])
+            asks = settle.my_asks(snap, cfg["me"], saved.get("base") or "")
             if [a["id"] for a in asks] != [a["id"] for a in saved.get("asks") or []]:
                 continue
             decision, why = settle.route_approval(snap, cfg["me"], asks, saved.get("result"),

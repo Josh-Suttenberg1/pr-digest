@@ -11,7 +11,9 @@ Two pure halves:
   and says whether everything is addressed. The menu and the popup call it with the jobs
   as they are now, so a follow-up that finishes between ticks counts at once.
 
-What has to be addressed: your standing change request, judged on the PR's current
+When the PR's settle check has a standing for its head (watcher/standing.py), that
+decides: it judged every comment together, including follow-ups with no linked ticket.
+Without one, the per-comment follow-ups do, and what has to be addressed is your standing change request, judged on the PR's current
 head (its follow-up covers every commit since it), and each blocking thread of yours,
 judged on your latest comment there. Comments that aren't blocking don't hold an
 approval back; when there's nothing blocking at all, every thread follow-up there is
@@ -116,6 +118,17 @@ def status(needs_: dict | None, jobs: list[dict]) -> dict | None:
     if any(j.get("status") in PENDING for j in pr_jobs):
         why.append("Claude is still checking the author's changes")
 
+    from watcher import standing
+    check = standing.latest(pr_jobs, needs_["head"])
+    if check:
+        st = check["standing"]
+        if not st["approvable"]:
+            why.append("; ".join(st["reasons"]))
+        covered = {"change_request": bool(needs_["change_request"]),
+                   "blocking": sum(t["blocking"] for t in needs_["threads"]),
+                   "comments": len(st["items"])}
+        return _status(needs_, why, covered)
+
     if needs_["change_request"]:
         crs = [j for j in pr_jobs if j.get("trigger") == "change_request"
                and j.get("review_id") == needs_["change_request"] and j.get("status") in DONE]
@@ -141,6 +154,8 @@ def status(needs_: dict | None, jobs: list[dict]) -> dict | None:
         j = thread_job(t)
         if j is None:
             why.append(f"your comment on {t['where']} has no answer yet")
+        elif j.get("followup") == "open":
+            why.append(f"your comment on {t['where']} has a follow-up with no linked ticket")
         elif _verdict(j) != "addressed":
             why.append(f"Claude found your comment on {t['where']} {_words(j)}")
         elif t["blocking"]:
@@ -149,6 +164,10 @@ def status(needs_: dict | None, jobs: list[dict]) -> dict | None:
             covered["comments"] += 1
     if not (covered["change_request"] or covered["blocking"] or covered["comments"]) and not why:
         return None
+    return _status(needs_, why, covered)
+
+
+def _status(needs_: dict, why: list[str], covered: dict) -> dict:
     return {"ready": not why, "verb": needs_["verb"], "head": needs_["head"],
             "pr_id": needs_["pr_id"], "repo": needs_["repo"], "why": "; ".join(why),
             "covered": covered,

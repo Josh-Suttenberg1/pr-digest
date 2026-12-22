@@ -1433,7 +1433,8 @@ def followup_block(e: dict, nick: dict[str, str]) -> None:
     """Others' PR you reviewed, where someone responded. The row opens the newest
     reply (`latest_reply_link`); why it has its dot, a re-request and anything holding
     an approval back are in its tooltip. The submenu lists each response, linked to its
-    reply or fix, then the follow-up page and the PR's actions. Nothing here posts: a
+    reply or fix (or, once a check of the whole PR is in, what became of each of your
+    comments, `standing_rows`), then the follow-up page and the PR's actions. Nothing here posts: a
     drafted reply goes out from its page (review/view_draft.py "Send reply"), and when
     Claude found everything your review asked for addressed (the entry's `approval`,
     watcher/approval.py), the same page carries "Approve" or "Re-approve", which posts
@@ -1447,13 +1448,18 @@ def followup_block(e: dict, nick: dict[str, str]) -> None:
              f"{when(st['rerequested_at'])}" if st.get("rerequested_at") else "",
              reapproval_hold(jobs)]
     emit(row_text(e), href=latest_reply_link(jobs, url), tooltip=_tooltip(e, *hover))
+    check = e.get("check")
+    if check:
+        standing_rows(check, nick, url)
     for job in jobs:
-        response_row(job, nick, url)
+        # The check's own lines cover every comment, so only @mentions are left to list.
+        if not check or job.get("trigger") == "mention":
+            response_row(job, nick, url)
     emit("-----")
     ready = [j for j in jobs if j["status"] == "ready"]
     verb = "Re-approve" if ok.get("verb") == "reapprove" else "Approve"
     replies = [j for j in ready if j.get("reply_file")]
-    approvable = bool(ok.get("ready") and ready)
+    approvable = bool(ok.get("ready") and (ready or check))
     tip = approval_text(ok) if approvable else ""
     proposed = next((j for j in ready if priority.proposes_reapproval(j)), None)
     if not approvable and proposed:
@@ -1462,19 +1468,19 @@ def followup_block(e: dict, nick: dict[str, str]) -> None:
     page = ("Read Claude's follow-up" + (f" and {verb.lower()}" if approvable
             else " and send its reply" if len(replies) == 1
             else f" and send its {len(replies)} replies" if replies else ""))
-    if len(ready) == 1:
+    if check and check.get("report"):
+        page = "Read" + (f" and {verb.lower()}" if approvable else " how each comment was answered")
+        _read_item(f"--{page}", check["report"], ok, tooltip=tip)
+        for j in replies:
+            _read_item(f"--Send the drafted reply · {_job_where(j)}", j["report"])
+    elif len(ready) == 1:
         _read_item(f"--{page}", ready[0]["report"], ok, tooltip=tip)
     elif ready:
         emit(f"--{page}", tooltip=tip)
         for j in ready:
-            where = Path(j.get("path") or "").name + (f":{j['line']}" if j.get("line") else "")
-            if j.get("trigger") == "change_request":
-                where = "your change request"
-            elif j.get("trigger") == "settle":
-                where = "your comments"
-            _read_item(f"----{where or 'thread'}", j["report"], ok)
+            _read_item(f"----{_job_where(j)}", j["report"], ok)
     head = st.get("head_sha") or ((jobs[0].get("pr") or {}).get("head") if jobs else "") or ""
-    if ready:
+    if ready or check:
         # The follow-up page is what to read; its Discuss with Claude covers the session.
         # The review draft's Read / Re-run would only repeat the review already given.
         emit("--Open in Claude", bash=str(REVIEW_MENU), param1="--open-claude",
@@ -1482,6 +1488,36 @@ def followup_block(e: dict, nick: dict[str, str]) -> None:
     else:
         _draft_actions(_key(url), head, url)
     _dismiss(e, jobs)
+
+
+def _job_where(job: dict) -> str:
+    """What a follow-up is about, as its page's menu item names it."""
+    if job.get("trigger") == "change_request":
+        return "your change request"
+    if job.get("trigger") == "settle":
+        return "your comments"
+    return (Path(job.get("path") or "").name
+            + (f":{job['line']}" if job.get("line") else "")) or "thread"
+
+
+def standing_rows(check: dict, nick: dict[str, str], pr_url: str) -> None:
+    """How the author answered your review (watcher/standing.py): the one-line count,
+    each comment of yours with what became of it, linked to its thread, then each change
+    you didn't ask for, linked to the new commits."""
+    from watcher import standing
+    st, new_code = check["standing"], new_commits_link(check, pr_url)
+
+    def named(text: str) -> str:
+        return re.sub(r"@([\w-]+)", lambda m: _who(m.group(1), nick), text)
+
+    emit(f"--{sanitize(st['line'])}", href=new_code)
+    for item in st["items"]:
+        text = sanitize(named(standing.item_text(item)))
+        emit(f"--{truncate(text, 110)}", href=item["url"] or pr_url,
+             tooltip=sanitize(named(item["note"])))
+    for n in st["new"]:
+        emit(f"--🆕 {truncate(sanitize(named(n['what'])), 105)}", href=new_code,
+             tooltip=sanitize(named(n["why"])))
 
 
 # Follow-up triggers whose responses link to a reply, a fix and your comment.

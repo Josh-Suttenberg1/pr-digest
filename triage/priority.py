@@ -654,6 +654,8 @@ def settle_did(job: dict, nick: dict[str, str], author: str = "") -> str:
         what = ("merged " + ", ".join(f"#{m['number']}" for m in merged)) if merged else "merged the base branch"
         return f"{actor} only {what}, no code of their own"
     own = job.get("own_commits")
+    if job.get("replied"):
+        return f"{actor} replied" + (f" and pushed {_plural(own, 'commit')}" if own else "")
     if own:
         return f"{actor} pushed {own} commit{'s' if own != 1 else ''} of their own, no reply"
     if "pushed" in triggers:
@@ -737,7 +739,14 @@ def followup(jobs: list[dict], nick: dict[str, str], *, author: str = "",
     `approval` is watcher/approval.py `status` for the PR. When it's ready (Claude
     found everything your review asked for addressed), the row is red and leads with
     it: 'DaVinci addressed your blocking comment and change request · ready to
-    approve'. Mentions still follow it, since approving doesn't answer them."""
+    approve'. Mentions still follow it, since approving doesn't answer them.
+
+    When the PR's newest settle check has a standing (watcher/standing.py), the row leads
+    with its label ("Quick approve", "Your call: pushed back", "1 of 3 unanswered") and
+    the reason is its one-line count of how your comments were answered."""
+    from watcher import standing
+    check = standing.latest(jobs)
+    st = check["standing"] if check else None
     every = [j for j in jobs if j.get("status") in ACTIVE_JOBS and not quiet_job(j)]
     if settled_by_check(jobs):
         # The check answers the re-request and stands in for "Ready to re-approve" (it
@@ -831,6 +840,12 @@ def followup(jobs: list[dict], nick: dict[str, str], *, author: str = "",
             parts.append(f"{who_} mentioned you" + (f" {len(mentions)} times"
                                                      if len(mentions) > 1 else ""))
             why.append(f"{who_} mentioned you")
+    if st:
+        parts = ([f"{who(author, nick)} re-requested your review"] if rerequested_at else []) + [
+            st["line"]]
+        if mentions:
+            parts.append(f"{names(_unique(j.get('actor') or '' for j in mentions), nick)} "
+                         f"mentioned you")
     if approvals is not None:
         parts.append(tally(approvals, required))
     reason = " · ".join(parts)
@@ -838,9 +853,14 @@ def followup(jobs: list[dict], nick: dict[str, str], *, author: str = "",
         reason = _with_age(reason, min(stamps, default=""), now)
 
     # The row's verb: what you do next, the most pressing first.
-    if approval and approval.get("ready"):
+    proposed = any(proposes_reapproval(j) for j in checks)
+    can_approve = bool(approval and approval.get("ready")) or proposed
+    if st and (st["label"] != "quick" or can_approve):
+        action = standing.action(st, "reapprove" if proposed or (
+            approval or {}).get("verb") == "reapprove" else "approve")
+    elif approval and approval.get("ready"):
         action = "Re-approve" if approval.get("verb") == "reapprove" else "Approve"
-    elif any(proposes_reapproval(j) for j in checks):
+    elif proposed:
         action = "Re-approve"
     elif rerequested_at:
         action = "Re-review"
@@ -860,7 +880,7 @@ def followup(jobs: list[dict], nick: dict[str, str], *, author: str = "",
             "why": ("You dismissed this; it comes back when something new arrives"
                     if dismissed else f"Why it's {label}: " + "; ".join(why)),
             "waiting_since": min(stamps, default=""), "activity_at": activity,
-            "dismissed": dismissed, "jobs": every, "approval": approval,
+            "dismissed": dismissed, "jobs": every, "approval": approval, "check": check,
             "action": action, "who": few_names(actors, nick, "people"),
             "approvals_n": approvals, "required": required,
             "age": age(min(stamps, default=""), now) if now is not None else ""}

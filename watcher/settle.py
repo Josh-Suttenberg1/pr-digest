@@ -22,16 +22,16 @@ tracks and sorts it into these groups:
                        gives it no row and no popup.
   Needs you            everything else, each with why.
 
-On others' PRs an ask is any unresolved review thread with a comment of yours, and any
-top-level comment or review body of yours; Claude says which ones ask for something.
+On others' PRs an ask is any unresolved review thread with a comment of yours, a thread
+from the reviewed commit that someone else resolved, and any top-level comment or review body of yours; Claude says which ones ask for something.
 One headless Claude run per PR (`APPROVE_PROMPT`) classifies each ask's response as
 done / agreed_pending / deferred / pushback / question / partial / different / ack /
 none, and lists every change in the author's commits since your approval that isn't one
 of your asks or a direct test or doc for one. Commits from the base branch are left out
 of that diff (`author_commits`), so a main merge alone never holds a PR.
 
-A deferred ask counts as handled only when it isn't blocking and its note names a ticket
-key. A PR whose branch was rebased since your approval is held: the new commits can't be
+An ask someone mentions a follow-up for counts as handled only when a reply links the
+ticket and the ask isn't blocking, or this PR makes the change (watcher/standing.py). A PR whose branch was rebased since your approval is held: the new commits can't be
 told apart from the old ones.
 
 On your own PRs the assessment runs in a throwaway worktree at the PR's head under
@@ -52,14 +52,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import settings  # noqa: E402
-from watcher import followup  # noqa: E402
+from watcher import followup, standing  # noqa: E402
 
 RESPONSES = followup.RESPONSES
 DIFF_LIMIT = 80_000
 DESCRIPTION_LIMIT = 8_000
 WORKERS = 3
 WORKTREES = settings.STATE_DIR / "settle-worktrees"
-TICKET_KEY = re.compile(r"\b(?:CONN|WS)-\d+\b")
 def is_ack(body: str) -> bool:
     """A reply that only thanks or agrees, asking nothing (triage/priority.py is_ack)."""
     from triage import priority
@@ -121,14 +120,18 @@ def top_level_asks(snap: dict, me: str) -> list[dict]:
     return events.top_level_asks(snap, me)
 
 
-def my_asks(snap: dict, me: str) -> list[dict]:
+def my_asks(snap: dict, me: str, base: str = "") -> list[dict]:
     """Every ask of yours on the PR, each with an id the prompt and the result share:
-    I<n> for an unresolved thread with your comment, T<n> for a top-level comment or
-    review body."""
+    I<n> for a thread with your comment, T<n> for a top-level comment or review body.
+    A resolved thread counts only when someone else resolved it and you opened it on
+    `base` (the commit your review saw): resolving it yourself means you're satisfied."""
     asks = []
     for t in snap["threads"]:
         mine = [c for c in t["comments"] if c["author"] == me]
-        if t["resolved"] or not mine:
+        if not mine:
+            continue
+        if t["resolved"] and (not base or t.get("resolved_by") in (None, "", me)
+                              or mine[0].get("original_commit") != base):
             continue
         last = mine[-1]
         later = t["comments"][t["comments"].index(last) + 1:]
@@ -136,6 +139,7 @@ def my_asks(snap: dict, me: str) -> list[dict]:
                      "arm_id": last["id"], "path": t.get("path") or "",
                      "line": t.get("line") or t.get("original_line"), "url": last.get("url") or "",
                      "at": last.get("created_at") or "", "body": last["body"],
+                     "resolved": bool(t["resolved"]),
                      "later": [{"author": c["author"], "body": c["body"]} for c in later
                                if not c["is_bot"]]})
     n = 0
@@ -143,6 +147,27 @@ def my_asks(snap: dict, me: str) -> list[dict]:
         n += 1
         asks.append({"id": f"T{n}", "where": "top-level", **a, "later": []})
     return asks
+
+
+def replies_to(ask: dict, snap: dict) -> list[str]:
+    """What people wrote in answer to an ask: its thread after the opening comment, or
+    for a top-level ask, everything written on the PR after it."""
+    if ask["where"] == "inline":
+        thread = next((t for t in snap["threads"] if t["id"] == ask["thread_id"]), None)
+        return [c["body"] for c in (thread or {"comments": []})["comments"][1:]
+                if not c["is_bot"]]
+    later = [(c.get("created_at") or "", c) for c in snap["issue_comments"]]
+    later += [(r.get("submitted_at") or "", r) for r in snap["reviews"]]
+    later += [(c.get("created_at") or "", c) for t in snap["threads"] for c in t["comments"][1:]]
+    return [c.get("body") or "" for at, c in later if at > ask["at"] and not c["is_bot"]]
+
+
+def verify_followups(asks: list[dict], result: dict, snap: dict) -> None:
+    """Settle each verdict's `followup` against the replies themselves, in place."""
+    for a in asks:
+        v = result["asks"].get(a["id"])
+        if v:
+            v["followup"] = standing.verify(v, replies_to(a, snap), snap.get("title") or "")
 
 
 def others_since(snap: dict, me: str, since: str) -> list[dict]:
@@ -210,8 +235,13 @@ For each comment, by its id:
   different way that works is not broken. Say what is wrong in "note".
 - "optional": true when everything the comment asks for is {nit}. false when any part
   of it is more than that, whatever label the comment carries.
+- {followup_rule} A comment with a follow-up mentioned has "asks" true.
+- "title": what the comment is about, in at most 6 plain words.
 - "evidence": the fixing commit's short sha and file:line, or "".
-- "note": one plain line for @{me}.
+- "note": one plain line for @{me}. For a pushback or a question, what the author said.
+
+A review body that only introduces or counts @{me}'s inline comments, without asking for
+anything they don't, has "asks" false: the inline comments are judged on their own.
 
 Then "beyond": every change in the author's commits above that is neither one of
 @{me}'s asks nor a test or doc written directly for one. Include changes made for another
@@ -222,8 +252,8 @@ otherwise "for" is "".
 
 Output ONLY a JSON object, no prose, no code fences:
 {{"asks": [{{"id": "I1", "asks": true, "response": "done", "exactly": true,
-            "broken": false, "optional": false, "evidence": "abc1234 Foo.scala:12",
-            "note": "..."}}],
+            "broken": false, "optional": false, "followup": "none", "ticket": "",
+            "title": "...", "evidence": "abc1234 Foo.scala:12", "note": "..."}}],
   "beyond": [{{"files": ["..."], "what": "...", "why": "...", "for": ""}}],
   "summary": "<one line: where this PR stands for @{me}>"}}
 """
@@ -234,6 +264,7 @@ def _ask_text(a: dict) -> str:
              if a["where"] == "inline" else "a top-level comment or review body")
     later = "".join(f"\n  later in the thread, @{c['author']}: {c['body'][:1500]}"
                     for c in a.get("later") or [])
+    where += ", in a thread since resolved" if a.get("resolved") else ""
     return f"[{a['id']}] {where} ({a['url']}), {a['at']}:\n---\n{a['body'][:3000]}\n---{later}"
 
 
@@ -295,6 +326,9 @@ def parse_approve_result(text: str, ids: list[str]) -> dict:
                              and not broken, "broken": broken,
                              "optional": (a["optional"] if isinstance(a.get("optional"), bool)
                                           else None),
+                             "followup": a.get("followup"),
+                             "ticket": str(a.get("ticket") or "").strip(),
+                             "title": str(a.get("title") or "").strip()[:60],
                              "evidence": str(a.get("evidence") or ""),
                              "note": str(a.get("note") or "").strip()}
     missing = [i for i in ids if i not in asks]
@@ -306,18 +340,21 @@ def parse_approve_result(text: str, ids: list[str]) -> dict:
 
 def ask_settled(ask: dict, verdict: dict) -> bool:
     """Whether an ask needs nothing more from you: it asked for nothing, was done
-    exactly as asked, or (when not blocking) was deferred to a named ticket. A change
-    made for it that is wrong (`broken`) never settles it."""
+    exactly as asked, or (when not blocking) was deferred to a ticket a reply links. A
+    change made for it that is wrong (`broken`) never settles it, and neither does a
+    follow-up with no linked ticket or one the author says isn't needed."""
     from triage import comment_kind, priority
     if verdict.get("broken"):
+        return False
+    left = standing.followup_of(verdict)
+    if left in ("open", "not_needed"):
         return False
     if not verdict["asks"]:
         return True
     if verdict["response"] == "done" and verdict["exactly"]:
         return True
-    if verdict["response"] == "deferred":
-        blocking = priority.is_blocking(comment_kind.kind(ask["body"]), None)
-        return not blocking and bool(TICKET_KEY.search(verdict["note"]))
+    if left == "linked" and verdict["response"] in ("deferred", "done", "agreed_pending", "ack"):
+        return not priority.is_blocking(comment_kind.kind(ask["body"]), None)
     return False
 
 
@@ -325,9 +362,12 @@ def ask_clear(ask: dict, verdict: dict) -> bool:
     """Whether an ask stands in the way of nothing: it settled (`ask_settled`), or it is
     a nit (followup.is_optional) the author left undone or did another way, with no
     question to you and nothing wrong in what they changed. A nit can be ignored, so it
-    never holds a re-approval or puts the PR in front of you."""
+    never holds a re-approval or puts the PR in front of you, unless someone mentioned a
+    follow-up for it that is still open or was declined."""
     if ask_settled(ask, verdict):
         return True
+    if standing.followup_of(verdict) in ("open", "not_needed"):
+        return False
     return (followup.is_optional(ask["body"], verdict.get("optional"))
             and not followup.ask_needs_you(verdict["response"], True,
                                            bool(verdict.get("broken"))))
@@ -376,12 +416,15 @@ def route_approval(snap: dict, me: str, asks: list[dict], result: dict | None,
     return ("hold", why) if why else ("approve", [])
 
 
-def needs_you(asks: list[dict], result: dict | None, approving: bool) -> list[str]:
+def needs_you(asks: list[dict], result: dict | None, approving: bool,
+              owed: bool = True) -> list[str]:
     """What in a check needs your judgment, as reasons; [] when nothing does. Pure.
     Each ask follows followup.ask_needs_you: a wrong change always needs you, a nit
     (followup.is_optional) only a question put to you, and any other ask the NEEDS_YOU
     answers. `approving` is whether a re-approval is in play (approval_candidate): then
-    a change you haven't seen needs you too. A hold that only waits on someone else
+    a change you haven't seen needs you too. `owed` is whether the PR still waits on an
+    approval of yours: a follow-up that is unlinked or declined needs you only then,
+    since it decides whether you can approve. A hold that only waits on someone else
     (another reviewer's change request, a required ask the author agreed to but hasn't
     done) doesn't."""
     out = []
@@ -391,10 +434,15 @@ def needs_you(asks: list[dict], result: dict | None, approving: bool) -> list[st
         if not v or ask_clear(a, v):
             continue
         optional = followup.is_optional(a["body"], v.get("optional"))
+        left = standing.followup_of(v)
         what = ("the change made for it looks wrong" if v.get("broken")
+                else "a follow-up is mentioned with no ticket linked" if left == "open"
+                and (owed or v["response"] == "deferred")
+                else "the author says no follow-up is needed" if left == "not_needed" and owed
                 else v["response"].replace("_", " "))
         line = f"{a['id']} ({a['where']}): {what}" + (f" ({v['note']})" if v["note"] else "")
-        if followup.ask_needs_you(v["response"], optional, bool(v.get("broken"))):
+        if (owed and left in ("open", "not_needed")) or followup.ask_needs_you(
+                v["response"], optional, bool(v.get("broken"))):
             out.append(line)
     if approving:
         ids = {a["id"] for a in asks}
@@ -473,7 +521,7 @@ def check(snap: dict, cfg: dict, base: str, approval: dict | None,
     rebased, decision ("approve" | "hold" | "none" when no re-approval is in play), why,
     needs}. Reads the local clone and runs Claude; writes nothing to GitHub."""
     me = cfg["me"]
-    asks = my_asks(snap, me)
+    asks = my_asks(snap, me, base)
     out = {"asks": asks, "result": None, "rebased": False, "base": base}
     clone = settings.path_of(cfg["repos_root"]) / snap["repo"]
     try:
@@ -501,7 +549,7 @@ def check(snap: dict, cfg: dict, base: str, approval: dict | None,
             me=me, reviewed="approved" if approval else "last reviewed",
             repo=snap["repo"], number=snap["number"], title=snap["title"],
             author=snap["author"], approved_short=base[:8], head_short=snap["head"][:8],
-            nit=followup.NIT_DEFINITION,
+            nit=followup.NIT_DEFINITION, followup_rule=standing.FOLLOWUP_RULE,
             description=(snap.get("description") or "").strip()[:DESCRIPTION_LIMIT] or "(empty)",
             asks="\n\n".join(_ask_text(a) for a in asks) or "(none)",
             others="\n".join(f"- @{o['author']} ({o['url']}): {o['body'][:1500]}"
@@ -514,6 +562,7 @@ def check(snap: dict, cfg: dict, base: str, approval: dict | None,
                             f"Bash(git -C {clone} log:*)", f"Bash(git -C {clone} diff:*)"],
                            int(cfg["watcher"]["followup_timeout"]))
             out["result"] = parse_approve_result(text, [a["id"] for a in asks])
+            verify_followups(asks, out["result"], snap)
             if out["merges_only"]:
                 # Merged code was reviewed where it was written; it isn't new to judge here.
                 out["result"]["beyond"] = []
@@ -528,7 +577,8 @@ def check(snap: dict, cfg: dict, base: str, approval: dict | None,
     else:
         decision, why = "none", []
     return {**out, "decision": decision, "why": why,
-            "needs": needs_you(asks, out["result"], bool(approval))}
+            "needs": needs_you(asks, out["result"], bool(approval), owed=bool(approval) or (
+                my_decision(snap, me) or {}).get("state") != "APPROVED")}
 
 
 def evaluate_others(snap: dict, cfg: dict, use_claude: bool = True,
