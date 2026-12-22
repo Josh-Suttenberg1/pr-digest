@@ -14,10 +14,11 @@ brief keeps three things from it, in its own words:
 
 A draft that an update review has since extended (the `<!-- update:start -->` block,
 review/record.py) has decisions written for an older head. Its brief shows the update's
-one-line summary and the findings still open at the current head (from the PR's record)
-in place of those decisions, and says that no comment text is drafted for this head yet.
-Findings the first review raised read from the record; findings the update raised read
-from the update block's "New issues", whose text the record keeps only cut short.
+one-line summary, the findings still open at the current head, and the decisions that
+still hold (`standing_decisions`): a comment while every finding it covers is unresolved,
+the verdict and its review body only while nothing was resolved and nothing new came up.
+Which findings are open comes from the PR's record; their text comes from the draft,
+because the record keeps only the first 240 characters.
 
 Briefs are written to output/briefs/<draft stem>.md, a plain Markdown file that Herdr's
 file-viewer renders; nothing reads them back.
@@ -60,13 +61,31 @@ def _separate_rules(text: str) -> str:
     return re.sub(r"(?<=\S)\n---\s*$", "\n\n---", text, flags=re.M)
 
 
-def _finding(f: dict) -> str:
+def full_texts(secs: dict[str, str]) -> dict[tuple, str]:
+    """(number, path, line) -> a finding's whole text, continuation lines included, from
+    the draft's issues section."""
+    text = secs.get("Issues") or secs.get("Actions required") or ""
+    found = list(review_record.FINDING_LINE_RE.finditer(text))
+    ends = [m.start() for m in found[1:]] + [len(text)]
+    out = {}
+    for m, end in zip(found, ends):
+        path, line = review_record._where(m["where"])
+        out[int(m["n"]), path, line] = text[m.start("text"):end].strip()
+    return out
+
+
+def _finding(f: dict, full: dict[tuple, str]) -> str:
     mark = review_record.MARKS.get(f.get("severity") or "", "•")
     where = f.get("path") or ""
     if where and f.get("line"):
         where = f"{where}:{f['line']}"
     lead = f"`{where}`: " if where else ""
-    return f"- {mark} {lead}{(f.get('summary') or '').strip()}"
+    text = full.get((f.get("n"), f.get("path"), f.get("line")))
+    if not text:
+        text = (f.get("summary") or "").strip()
+        if len(text) >= review_record.SUMMARY_LIMIT - 1:   # cut; strip() can drop a space
+            text += "…"
+    return f"- {mark} {lead}{text}"
 
 
 _ITEM = re.compile(r"^\d+\. ", re.M)
@@ -91,8 +110,51 @@ def new_issues(block: str) -> list[str]:
     return ["- " + _ITEM.sub("", item, count=1) for item in items if item]
 
 
-def still_open(block: str, rec: dict | None) -> list[str]:
-    first = [_finding(f) for f in (review_record.synced(rec).get("findings") or [] if rec else [])
+_REF = re.compile(r"\b(?:issue|item|nit|finding|suggestion)s? (\d+(?:(?:, | and |, and )\d+)*)", re.I)
+_VERDICT = re.compile(r"^\d+\. \**(?:verdict|review type|approve|comment|request changes)\b", re.I)
+
+
+def split_decisions(text: str) -> list[str]:
+    """The numbered decisions, each with its proposed text. A numbered line between two
+    `---` rules belongs to the comment text there and starts no decision."""
+    items: list[list[str]] = []
+    quoted = False
+    for ln in text.splitlines():
+        if ln.strip() == "---":
+            quoted = not quoted
+        if not quoted and _ITEM.match(ln):
+            items.append([])
+        if items:
+            items[-1].append(ln)
+    return ["\n".join(item).strip() for item in items]
+
+
+def _covers(decision: str, findings: list[dict]) -> list[dict]:
+    """The findings a decision names, by number or by `path:line`, outside its proposed text."""
+    prose = "".join(re.split(r"^\s*---\s*$", decision, flags=re.M)[::2])
+    numbers = {int(n) for m in _REF.finditer(prose) for n in re.findall(r"\d+", m[1])}
+    places = {review_record._where(w) for w in re.findall(r"`([^`\s]+:\d+)`", prose)}
+    return [f for f in findings
+            if f.get("n") in numbers or (f.get("path"), f.get("line")) in places]
+
+
+def standing_decisions(text: str, rec: dict | None, has_new: bool) -> tuple[list[str], bool]:
+    """(the decisions that still hold at the current head, whether all of them do)."""
+    findings = [f for f in (rec or {}).get("findings") or []
+                if str(f.get("id", "")).startswith("f")]
+    unresolved = [f for f in findings if f.get("status", "open") in ("open", "not")]
+    unchanged = bool(findings) and len(unresolved) == len(findings) and not has_new
+    decisions = split_decisions(text)
+    kept = []
+    for d in decisions:
+        named = [] if _VERDICT.match(d) else _covers(d, findings)
+        if all(f in unresolved for f in named) if named else unchanged:
+            kept.append(d)
+    return kept, len(kept) == len(decisions)
+
+
+def still_open(block: str, rec: dict | None, full: dict[tuple, str]) -> list[str]:
+    first = [_finding(f, full) for f in ((rec or {}).get("findings") or [])
              if str(f.get("id", "")).startswith("f")
              and f.get("status", "open") in review_record.OPEN]
     return sorted(first + new_issues(block), key=_rank)
@@ -135,15 +197,28 @@ def build(text: str, rec: dict | None = None) -> str:
 
     out += ["## What I propose", ""]
     if update:
-        still = still_open(update.group(1), rec)
+        rec = review_record.synced(rec) if rec else None
+        still = still_open(update.group(1), rec, full_texts(secs))
         if still:
             out.append("Still open at the current head:")
             out.append("")
             out += still
         else:
             out.append("Nothing is still open at the current head.")
-        out += ["", "_No action or comment text is drafted for this head yet. The earlier "
-                "proposal was for an older commit, so it's left out here._"]
+        # Findings an earlier update raised count as new too: no decision covers them.
+        has_new = bool(new_issues(update.group(1))) or any(
+            not str(f.get("id", "")).startswith("f") and f.get("status", "open") in review_record.OPEN
+            for f in (rec or {}).get("findings") or [])
+        kept, every = standing_decisions(secs.get("Decisions for you") or "", rec, has_new)
+        if kept:
+            note = ("_Written at the first review; every issue is still open, so all of it stands._"
+                    if every else "_Written at the first review; only the parts whose issues are "
+                    "still open are shown. The rest needs new text for this head._")
+            out += ["", "### Proposed action and comments", "", note, "",
+                    _separate_rules("\n\n".join(kept))]
+        else:
+            out += ["", "_No action or comment text is drafted for this head yet. Any earlier "
+                    "proposal was for an older commit, so it's left out here._"]
     else:
         out.append(_separate_rules(secs.get("Decisions for you") or "No decisions in the draft."))
     return "\n".join(out).rstrip() + "\n"

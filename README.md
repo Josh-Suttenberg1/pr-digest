@@ -469,7 +469,8 @@ A draft holds everything the review process needs (issues with evidence, gates, 
 criteria, what the reviewer read). What you're shown is its **brief** (`review/brief.py`,
 written to `output/briefs/<draft>.md`): the TL;DR, the Summary, and "What I propose", the
 proposed action and the exact comments to post. A draft an update review extended shows
-what's still open at the current head instead of the older proposal. The draft page (Read
+what's still open at the current head, in full, with the proposed comments whose issues
+are all unresolved (the verdict too, when nothing was resolved and nothing new came up). The draft page (Read
 draft, review-batch links) renders the brief with a Full draft link; the Herdr viewer beside
 a session (`bin/show-draft`, Open in Claude) shows the brief too.
 

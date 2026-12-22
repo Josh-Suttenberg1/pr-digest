@@ -61,6 +61,7 @@ WORDS = {"blocking": "Blocking", "suggestion": "Suggestion", "nit": "Nit", "deci
 # (word in bold) for a draft or brief.
 PLAIN = {k: f"{CIRCLES[k]} {w}" for k, w in WORDS.items()}
 MARKS = {k: f"{CIRCLES[k]} **{w}**" for k, w in WORDS.items()}
+SUMMARY_LIMIT = 240   # characters of a finding's text the record keeps
 OPEN = ("open", "partly", "not")
 STATUSES = ("addressed", "partly", "not", "no_longer_relevant")
 
@@ -192,7 +193,7 @@ def parse_findings(text: str, prefix: str = "f") -> list[dict]:
         summary = re.sub(r"\s+", " ", m["text"]).strip()
         out.append({"id": f"{prefix}{m['n']}", "n": int(m["n"]),
                     "severity": severity_of_mark(m), "path": path, "line": line,
-                    "summary": summary[:240], "status": "open", "status_note": "",
+                    "summary": summary[:SUMMARY_LIMIT], "status": "open", "status_note": "",
                     "status_head": None})
     return out
 

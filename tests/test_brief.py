@@ -82,6 +82,56 @@ class BuildTest(unittest.TestCase):
         self.assertNotIn("What changed", out)
         self.assertIn("No action or comment text is drafted for this head yet", out)
 
+    # Longer than the record keeps, with a continuation line.
+    LONG = "**Bug** · " + "the filter's result is thrown away, " * 9 + "to the service."
+    TWO = UPDATED.replace(
+        "1. 🔵 `a/B.scala:3` — **Convention** · nit: long line.",
+        f"1. 🟡 `a/B.scala:3`: {LONG}\n   - *Fix:* use the result.\n"
+        "2. 🔵 `a/D.scala:5`: nit: dead call.").replace(
+        "### Pre-merge gates",
+        "2. **Post the filter comment** (issue 1). Inline:\n\n---\nSteps:\n1. use it\n"
+        "2. test it\n---\n\n3. **The nit**, inline on `a/D.scala:5`:\n\n---\nNit: dead call.\n---\n\n"
+        "### Pre-merge gates")
+    QUIET = TWO.replace(TWO[TWO.index("1. 🟡 `a/C.scala:9`"):TWO.index("**What changed")],
+                        "None in the changed lines.\n\n")
+
+    def _rec(self, one="open", two="open"):
+        return {"findings": [
+            {"id": "f1", "n": 1, "severity": "suggestion", "path": "a/B.scala", "line": 3,
+             "summary": self.LONG[:240], "status": one},
+            {"id": "f2", "n": 2, "severity": "nit", "path": "a/D.scala", "line": 5,
+             "summary": "nit: dead call.", "status": two}]}
+
+    def test_open_finding_shows_its_whole_text(self):
+        out = B.build(self.QUIET, self._rec())
+        self.assertIn(f"`a/B.scala:3`: {self.LONG}\n   - *Fix:* use the result.", out)
+
+    def test_a_cut_summary_says_so_when_the_draft_lacks_the_finding(self):
+        rec = self._rec()
+        rec["findings"][0]["line"] = 99
+        self.assertIn(self.LONG[:239].rstrip()[:200], B.build(self.QUIET, rec))
+        self.assertIn("…", B.build(self.QUIET, rec))
+
+    def test_every_decision_stands_when_nothing_changed(self):
+        out = B.build(self.QUIET, self._rec(two="not"))
+        for part in ("1. **Approve.**", "Looks good.", "2. **Post the filter comment**",
+                     "1. use it\n2. test it", "3. **The nit**", "all of it stands"):
+            self.assertIn(part, out)
+
+    def test_a_resolved_finding_drops_its_comment_and_the_verdict(self):
+        for status in ("addressed", "partly", "no_longer_relevant"):
+            out = B.build(self.QUIET, self._rec(two=status))
+            self.assertIn("2. **Post the filter comment**", out)
+            self.assertNotIn("**The nit**", out)
+            self.assertNotIn("**Approve.**", out)
+            self.assertIn("needs new text for this head", out)
+
+    def test_a_new_issue_drops_the_verdict_but_keeps_open_comments(self):
+        out = B.build(self.TWO, self._rec())
+        self.assertNotIn("**Approve.**", out)
+        self.assertIn("2. **Post the filter comment**", out)
+        self.assertIn("3. **The nit**", out)
+
 
 class ForViewingTest(unittest.TestCase):
     def test_only_review_drafts_get_a_brief(self):
