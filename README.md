@@ -425,6 +425,7 @@ With `[review] auto_draft = true`, the watcher's tick also runs `review/auto_dra
   `no draft`.
 - **New commits update the draft.** A merge from the base branch that changes nothing in
   the PR's own diff leaves the draft current. Other new commits mark it `draft outdated`
+  (`draft outdated, last update failed` when the previous update didn't finish)
   and, once the author has stopped pushing for `quiet_minutes` (10), an update review
   covers only what changed (`review/interdiff.py`, `review/update_review.py`): each
   earlier finding addressed or not, each open review comment on the changed lines, and

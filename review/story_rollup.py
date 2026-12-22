@@ -319,6 +319,7 @@ def _claude(prompt: str, cfg: dict, clones: dict[str, Path], timeout: int) -> di
         envelope = json.loads(proc.stdout or "{}")
     except ValueError:
         raise RuntimeError(f"the contract check returned no JSON (exit {proc.returncode})")
+    envelope = review_pr.final_answer(envelope, lambda text: bool(_CONTRACT_LINE.search(text)))
     if envelope.get("is_error") or not envelope.get("result"):
         raise RuntimeError(f"the contract check failed: {str(envelope.get('result') or proc.stderr)[:200]}")
     return envelope

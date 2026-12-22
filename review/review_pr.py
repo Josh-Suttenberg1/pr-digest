@@ -194,6 +194,26 @@ def claude_logged_in() -> bool | None:
         return None
 
 
+def final_answer(envelope: dict, usable) -> dict:
+    """`envelope` with `result` set to the run's last message that `usable` accepts.
+
+    A headless run that ends with background commands still going is woken again when they
+    stop, and `result` is then its remark about them; the messages `result` displaced are in
+    `earlier_results`, read here as oldest first. When none is usable the envelope is returned as it
+    came, so the caller reports what the run actually said."""
+    earlier = envelope.get("earlier_results")
+    texts = [*(earlier if isinstance(earlier, list) else []), envelope.get("result")]
+    for text in reversed(texts):
+        if isinstance(text, str) and usable(text):
+            return {**envelope, "result": text}
+    return envelope
+
+
+def has_report(text: str) -> bool:
+    """Whether `text` holds a review: at least one PR header."""
+    return bool(PR_HEADER_RE.search(text))
+
+
 def run_agent(agent: str, prompt: str, cwd: Path, timeout: int, log_path: Path) -> dict:
     """claude -p --agent <agent>; returns the parsed JSON envelope."""
     argv = ["claude", "-p", "--agent", agent, "--output-format", "json", prompt]
@@ -212,6 +232,7 @@ def run_agent(agent: str, prompt: str, cwd: Path, timeout: int, log_path: Path) 
     # Keep the run's metadata (models used, cost, turns) next to the stderr log.
     meta = {k: v for k, v in envelope.items() if k != "result"}
     log_path.with_suffix(".envelope.json").write_text(json.dumps(meta, indent=2) + "\n")
+    envelope = final_answer(envelope, has_report)
     if envelope.get("is_error") or not envelope.get("result"):
         reason = str(envelope.get("result") or f"exit {proc.returncode}")[:200]
         raise ReviewError(f"{agent} failed: {reason}", EXIT_CLAUDE)

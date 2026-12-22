@@ -198,6 +198,16 @@ def parse_result(text: str, finding_ids: list[str], comment_ids: list[int]) -> d
     return {"findings": findings, "comments": comments, "new_findings": new}
 
 
+def is_answer(text: str) -> bool:
+    """Whether `text` holds the JSON object the prompt asks for."""
+    start, end = text.find("{"), text.rfind("}")
+    try:
+        data = json.loads(text[start:end + 1]) if 0 <= start < end else None
+    except ValueError:
+        return False
+    return isinstance(data, dict) and bool({"findings", "comments", "new_findings"} & data.keys())
+
+
 # --- verifying the new findings ----------------------------------------------------------
 
 
@@ -365,6 +375,7 @@ def _claude(prompt: str, cfg: dict, clone: Path, timeout: int) -> dict:
         envelope = json.loads(proc.stdout or "{}")
     except ValueError:
         raise UpdateError(f"the update review returned no JSON (exit {proc.returncode})")
+    envelope = review_pr.final_answer(envelope, is_answer)
     if envelope.get("is_error") or not envelope.get("result"):
         raise UpdateError(f"the update review failed: {str(envelope.get('result') or proc.stderr)[:200]}")
     return envelope

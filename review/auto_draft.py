@@ -77,6 +77,9 @@ NEW_REQUEST_AGE = 5 * 60
 ANNOUNCE_SEEDED = ".announce-seeded"
 
 READY, OUTDATED, FAILED, NO_DRAFT = "draft ready", "draft outdated", "draft failed", "no draft"
+# The draft is for an older head, and the last run to update it failed on a head since
+# pushed over. The next run starts once pushes stop.
+UPDATE_FAILED = "draft outdated, last update failed"
 
 REQUESTED_QUERY = """
 query($q: String!) {
@@ -176,17 +179,19 @@ def row_state(job: dict | None, rec: dict | None, head: str, since, now: float,
     hasn't been shown yet, no draft covers its head, nothing has failed, and the
     request is younger than fallback_minutes. `since` is when the review was
     requested, for a review the scheduler hasn't seen yet. Once shown, a review never
-    hides again: new commits make its draft "draft outdated" until the update lands."""
+    hides again: new commits make its draft "draft outdated" until the update lands,
+    and say so when the last update failed."""
     if rec and rec_mod.covers(rec, head):
         return READY
     if job and job.get("status") == "failed" and (not rec or job.get("run_head") == head):
         return FAILED
+    outdated = UPDATE_FAILED if job and job.get("status") == "failed" else OUTDATED
     if job and job.get("announced_at"):
-        return OUTDATED if rec else NO_DRAFT
+        return outdated if rec else NO_DRAFT
     base = _epoch((job or {}).get("seen_at")) or _epoch(since)
     if base is not None and now - base < fallback_minutes * 60:
         return None
-    return OUTDATED if rec else NO_DRAFT
+    return outdated if rec else NO_DRAFT
 
 
 MAX_RETRIES = 2
@@ -752,7 +757,7 @@ def tick(cfg: dict, dry_run: bool = False, *, now: float | None = None, limit: i
         rec = recs.get(key)
         draft = (rec or {}).get("story") or (rec or {}).get("draft")
         notes.append({"pr": job["pr"], "color": e["color"], "reason": e["reason"],
-                      "state": state, "draft": draft if state in (READY, OUTDATED) else None,
+                      "state": state, "draft": draft if state in (READY, OUTDATED, UPDATE_FAILED) else None,
                       "url": url, "key": key, "team": bool((sts.get(url) or {}).get("team_ask"))})
         if not dry_run:
             job.update(announced_at=int(now), announced_state=state)

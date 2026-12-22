@@ -900,7 +900,8 @@ def owed(st: dict, nick: dict[str, str], now: datetime, *, required: int = 2,
     PR is yours to review first, however long it has waited.
 
     `draft` is the state of its automatic review draft (review/auto_draft.py: "draft
-    ready", "draft outdated", "draft failed", "no draft"), given while `[review]
+    ready", "draft outdated", "draft outdated, last update failed", "draft failed",
+    "no draft"), given while `[review]
     auto_draft` is on, and the row says it: 'Dwight opened it · draft ready · 1 of 2
     approvals · 5d'.
 

@@ -109,6 +109,11 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(r["new_findings"][0]["line"], 4)
         self.assertEqual(len(r["new_findings"]), 1)
 
+    def test_the_answer_is_told_from_a_remark(self):
+        self.assertTrue(U.is_answer('Here: {"findings": [], "new_findings": []}'))
+        for text in ("Nothing changed.", "the set {a, b}", '{"note": 1}', "[1]", ""):
+            self.assertFalse(U.is_answer(text), text)
+
     def test_not_json(self):
         with self.assertRaises(ValueError):
             U.parse_result("no", [], [])

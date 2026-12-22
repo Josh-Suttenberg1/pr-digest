@@ -55,7 +55,9 @@ class RowStateTest(unittest.TestCase):
         failed = job(status="failed", run_head=NEW, announced_at=1)
         self.assertEqual(A.row_state(failed, rec(), NEW, None, NOW), A.FAILED)
         newer = "c" * 40
-        self.assertEqual(A.row_state(failed, rec(), newer, None, NOW), A.OUTDATED)
+        self.assertEqual(A.row_state(failed, rec(), newer, None, NOW), A.UPDATE_FAILED)
+        retrying = {**failed, "status": "running", "run_head": newer}
+        self.assertEqual(A.row_state(retrying, rec(), newer, None, NOW), A.OUTDATED)
 
 
 class ShownTest(unittest.TestCase):

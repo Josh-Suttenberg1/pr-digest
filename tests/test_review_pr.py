@@ -273,5 +273,37 @@ class InSessionReviewerTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, review_pr.EXIT_OUTPUT)
 
 
+class FinalAnswerTests(unittest.TestCase):
+    """A run woken by a background command ends on a remark, not on its report."""
+
+    REMARK = "The background Jira read that was just stopped doesn't change the review above."
+
+    def _run_agent(self, envelope: dict) -> dict:
+        proc = mock.Mock(stdout=json.dumps(envelope), returncode=0)
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(review_pr.subprocess, "run", return_value=proc):
+            return review_pr.run_agent("pr-reviewer", "Review x.", Path(d), 60,
+                                       Path(d) / "reviewer.stderr")
+
+    def test_the_report_is_taken_over_a_later_remark(self):
+        out = self._run_agent({"result": self.REMARK, "earlier_results": [SINGLE], "total_cost_usd": 2})
+        self.assertEqual(out["result"], SINGLE)
+        self.assertEqual(out["total_cost_usd"], 2)
+
+    def test_the_latest_report_wins(self):
+        newer = SINGLE.replace("Guard misses", "The guard misses")
+        self.assertEqual(self._run_agent({"result": newer, "earlier_results": [SINGLE]})["result"], newer)
+        self.assertEqual(self._run_agent({"result": self.REMARK, "earlier_results": [SINGLE, newer]})["result"],
+                         newer)
+
+    def test_without_any_report_the_last_message_stands(self):
+        for earlier in ({}, {"earlier_results": ["Reading the diff."]}, {"earlier_results": None}):
+            self.assertEqual(self._run_agent({"result": self.REMARK, **earlier})["result"], self.REMARK)
+
+    def test_a_failed_run_still_fails(self):
+        with self.assertRaises(review_pr.ReviewError):
+            self._run_agent({"result": "API Error", "is_error": True})
+
+
 if __name__ == "__main__":
     unittest.main()
