@@ -81,13 +81,13 @@ class PayloadTest(unittest.TestCase):
 
     def test_comments_are_numbered_from_start_and_lead_with_their_label(self):
         data = {"head": HEAD, "summary": "", "comments": [
-            {"n": 2, "path": "a", "line": 10, "body": "Suggestion (pre-existing): use the helper."},
-            {"n": 5, "path": "a", "line": 11, "body": "**Nit:** rename it."},
+            {"n": 2, "path": "a", "line": 10, "body": "Suggestion (pre-existing, behavior-change): use the helper."},
+            {"n": 5, "path": "a", "line": 11, "body": "**Nit (convention):** rename it."},
             {"n": 7, "path": "b", "line": 1, "body": "Blocking: out of the diff."}]}
         body = P.payload(data, [2, 5, 7], "COMMENT", {"a": {10, 11}}, start=4)
         self.assertEqual([c["body"].split("\n")[0] for c in body["comments"]],
-                         ["**Comment 4 · Suggestion (pre-existing):** use the helper.",
-                          "**Comment 5 · Nit:** rename it."])
+                         ["**Comment 4 · Suggestion (pre-existing, behavior-change):** use the helper.",
+                          "**Comment 5 · Nit (convention):** rename it."])
         self.assertIn("**Comment 6 · Blocking:** (`b:1`) out of the diff.", body["body"])
 
     def test_references_resolve_to_posted_numbers_and_link_when_known(self):
@@ -222,34 +222,6 @@ class PostTest(PostBase):
         record.save({**record.load("api", 7), "author": "josh"})
         rc, posts, _ = self.post()
         self.assertEqual((rc, posts), (1, []))
-
-
-class ApproveWithCommentsTest(PostBase):
-    def test_one_click_writes_the_comments_and_approves_with_all_once(self):
-        P.comments_path(self.draft).unlink()
-        runs, written = [], []
-
-        def run(argv, **kw):
-            runs.append(argv)
-            return mock.Mock(returncode=0, stdout="https://g/pull/7#pullrequestreview-9\n")
-
-        def claude(prompt, cfg):
-            written.append(1)
-            return json.dumps({"summary": "S.", "comments": [{"n": 1, "body": "a"},
-                                                             {"n": 2, "body": "b"}]})
-        sha = P.text_sha(self.draft.read_text())
-
-        def click(sha=sha):
-            return P.approve_with_comments(self.draft, sha, CFG, claude, self.gh, run)
-        self.assertEqual(click("0" * 64), 1)
-        self.assertEqual(written, [])
-        self.assertEqual(click(), 0)
-        [argv] = [a for a in runs if a[:4] == ["gh", "api", "-X", "POST"]]
-        sent = json.loads(Path(argv[argv.index("--input") + 1]).read_text())
-        self.assertEqual((sent["event"], len(sent["comments"])), ("APPROVE", 2))
-        self.assertEqual(click(), 1)                     # a second click posts nothing
-        self.assertEqual(len([a for a in runs if a[:4] == ["gh", "api", "-X", "POST"]]), 1)
-        self.assertEqual(len(written), 1)
 
 
 class ApprovePlainTest(PostBase):

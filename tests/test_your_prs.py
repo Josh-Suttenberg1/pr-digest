@@ -57,6 +57,9 @@ class CommentKindTest(unittest.TestCase):
             "Blocking (pre-existing): this PR extends the unbounded fetch.": "blocking",
             "**Blocking (pre-existing):** same, bolded.": "blocking",
             "Suggestion, optional: a helper exists.": "suggestion",
+            "**Comment 3 · Suggestion (behavior-change):** a typed label.": "suggestion",
+            "**Comment 4 · Blocking (pre-existing, observability):** both.": "blocking",
+            "Nit (docs): a stale comment.": "nit",
             "Use this:\n```suggestion\nval x = 1\n```": "suggestion",
             "**Comment 1 · Suggestion:** rename this": "suggestion",
             "**Comment 10 · Nit:** spacing": "nit",
@@ -225,6 +228,12 @@ class YourPrsSectionTest(unittest.TestCase):
         self.assertTrue(top[1].startswith("🔴 UI · Answer 1 question · 0/2 · ABC-4 thing 4 · "))
         self.assertEqual([x.split(" · ")[3] for x in top[2:]], ["ABC-2 thing 2", "ABC-1 thing 1"])
 
+    def mine_text(self, row):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            menu.mine_block(menu.build_sections(self.data([row]), [], nick={})["mine"][0], {}, 2)
+        return out.getvalue()
+
     def test_the_row_opens_what_its_action_names(self):
         nick = {"plaxdan": "Woods"}
         def first_href(row):
@@ -236,6 +245,7 @@ class YourPrsSectionTest(unittest.TestCase):
         asking = mine_row(9170, waiting=True, approvals=2,
                           threads=[woods_thread("question", "is there an owner for this?")])
         self.assertEqual(first_href(asking), f"{PR}#discussion_r1")
+        self.assertNotIn("Open PR", self.mine_text(mine_row(9172, waiting=False)))
         cr_url = f"{PR}#pullrequestreview-7"
         blocked = mine_row(9171, waiting=True, approvals=1,
                            threads=[woods_thread("question", "why?")],

@@ -51,9 +51,8 @@ The bar at the top carries an Approve button for the same drafts (`review_parts`
   nothing open     a plain approval, no body and no comments
                    (`prdigest://approve-draft?file=&head=&sha=&sig=`, `sha` being the
                    hash of the draft's text)
-  not prepared     writes the comments and approves with all of them in one click
-                   (`prdigest://approve-comments?file=&sha=&sig=`); "Prepare comments to
-                   post" in the panel is the way to read or pick them first
+  not prepared     no Approve button: "Prepare comments to post" in the panel comes first,
+                   so an approval never carries text the page hasn't shown
   prepared         approves with the ticked comments, or with all of them when none is
                    ticked; its label says how many
 A click sends the button's link to review/page_server.py on this machine and shows the
@@ -270,16 +269,21 @@ def approve_parts(approve: dict | None) -> tuple[str, str]:
     return button, box
 
 
+def analysis_page(approve: dict | None) -> Path | None:
+    """The one page a PR can be approved from while Claude's analysis of an answer has to be
+    read first (watcher/standing.py `read_first`); None when any page may carry Approve."""
+    if not approve:
+        return None
+    from watcher import followup, standing
+    job = standing.latest([j for j in followup.all_jobs()
+                           if (j.get("pr") or {}).get("id") == approve["pr_id"]], approve["head"])
+    return Path(job["report"]) if job and job["standing"].get("read_first") else None
+
+
 def approve_draft_url(path: Path, head: str, sha: str) -> str:
     file_s = str(path.resolve())
     return (f"{SCHEME}://approve-draft?file={quote(file_s, safe='')}&head={head}&sha={sha}"
             f"&sig={sign('approve-draft', file_s, head, sha)}")
-
-
-def approve_comments_url(path: Path, sha: str) -> str:
-    file_s = str(path.resolve())
-    return (f"{SCHEME}://approve-comments?file={quote(file_s, safe='')}&sha={sha}"
-            f"&sig={sign('approve-comments', file_s, sha)}")
 
 
 def _approve_button(url: str, label: str, title: str) -> str:
@@ -298,7 +302,7 @@ APPROVE_SCRIPT = """<script>
     busy = true;
     var label = b.textContent, note = document.getElementById('approve-note');
     note.textContent = '';
-    b.textContent = b.href.indexOf('approve-comments') > 0 ? '⏳ Writing comments, then approving…' : '⏳ Approving…';
+    b.textContent = '⏳ Approving…';
     fetch('%s', {method: 'POST', body: b.getAttribute('href')}).then(function (r) { return r.json(); }).then(function (r) {
       if (!r.ok) throw new Error(r.error);
       var done = document.createElement('a');
@@ -357,11 +361,7 @@ def review_parts(path: Path, cfg: dict | None = None) -> tuple[str, str]:
     blocking = any(f["severity"] == "blocking" for f in findings)
     if not data:
         url = f"{SCHEME}://prepare?file={file_q}&sig={sign('prepare', file_s)}"
-        button = "" if blocking or behind or not findings else _approve_button(
-            approve_comments_url(path, pr_mod.text_sha(text)),
-            f"Approve with {_comments(len(findings))}",
-            "Writes the comments (about a minute) and posts the approval with all of them")
-        return button, ('<div class="send-box"><h3>Post review</h3>'
+        return "", ('<div class="send-box"><h3>Post review</h3>'
                 f'<p>Posts to {target}. Claude rewrites each finding as the comment the '
                 'author will read (about a minute), then this page reopens with them to '
                 'pick from. Nothing posts.</p>'
@@ -487,14 +487,21 @@ _COMBINED = re.compile(r"(?P<repo>[\w.-]+)-(?P<number>\d+)-responses\.md")
 
 
 def page_jobs(path: Path) -> list[dict]:
-    """The follow-up jobs a report page shows: the one whose report it is, or, for the
+    """The follow-up jobs a report page shows: the one whose report it is (a check of the
+    whole PR also shows the PR's mentions and drafted replies), or, for the
     combined `<repo>-<n>-responses.md` a notification opens, every job on that PR with
     a drafted reply."""
     from watcher import followup
     m = _COMBINED.fullmatch(path.name)
     if not m:
         job = followup.job_for_report(path)
-        return [job] if job else []
+        if (job or {}).get("trigger") != "settle":
+            return [job] if job else []
+        return [job] + [j for j in followup.all_jobs() if j.get("trigger") != "settle"
+                        and (j.get("pr") or {}).get("id") == (job.get("pr") or {}).get("id")
+                        and (j.get("reply_file") or j.get("trigger") == "mention")
+                        and (j.get("status") == "ready"
+                             or j.get("status") == "posted" and j.get("head") == job.get("head"))]
     return [j for j in followup.all_jobs() if j.get("reply_file")
             and (j.get("pr") or {}).get("repo") == m["repo"]
             and str((j.get("pr") or {}).get("number")) == m["number"]
@@ -550,6 +557,21 @@ def csp(html_text: str) -> str:
             f"script-src {hashes or chr(39) + 'none' + chr(39)}; form-action 'none'; base-uri 'none'")
 
 
+def more_reports(path: Path) -> str:
+    """The reports of the mentions and replies a whole-PR check's page also shows
+    (`page_jobs`), each folded."""
+    out = []
+    for j in page_jobs(path)[1:] if not _COMBINED.fullmatch(path.name) else []:
+        report = Path(j.get("report") or "/none")
+        if report.is_file():
+            what = "mentioned you" if j.get("trigger") == "mention" else "replied"
+            body = markdown.markdown(_prepare(report.read_text(errors="replace")), extensions=[
+                "tables", "fenced_code", "md_in_html", "sane_lists"])
+            out.append(f"<details><summary>@{html.escape(j.get('actor') or '')} {what}: "
+                       f"Claude's read of it</summary>{body}</details>")
+    return "".join(out)
+
+
 def trail_parts(path: Path, text: str) -> tuple[str, str]:
     """(the PR's short timeline, its CSS) for a follow-up page, from the saved history
     (watcher/history.py); ("", "") for a review draft or a PR with nothing saved."""
@@ -561,6 +583,27 @@ def trail_parts(path: Path, text: str) -> tuple[str, str]:
         shown = history.page_html(pr.group(0))
         return (shown, history.CSS) if shown else ("", "")
     except Exception:  # noqa: BLE001 — the page matters more than its timeline
+        return "", ""
+
+
+def for_you_parts(path: Path, text: str) -> tuple[str, str]:
+    """(what to do and each of your comments beside its answer, its CSS) for a follow-up
+    page (watcher/for_you.py): from the page's own whole-PR check, or for a page about one
+    thread, the PR's newest. ("", "") when there is no finished check."""
+    pr = _PR_URL.search(text)
+    try:
+        if not pr or kind_of(path) != "followup":
+            return "", ""
+        from watcher import followup, for_you, standing
+        job = followup.job_for_report(path)
+        if not (job and job.get("trigger") == "settle"):
+            job = standing.latest([j for j in followup.all_jobs()
+                                   if (j.get("pr") or {}).get("url") == pr.group(0)])
+        if not job or not job.get("standing"):
+            return "", ""
+        shown = for_you.page_html(pr.group(0), job["standing"], job.get("head") or "")
+        return (shown, for_you.CSS) if shown else ("", "")
+    except Exception:  # noqa: BLE001 — the report below still says all of it
         return "", ""
 
 
@@ -595,8 +638,12 @@ def render(path: Path, approve: dict | None = None) -> Path:
         text = shown.read_text(errors="replace")
         full_link = f'<a class="btn" href="file://{href}">Full draft</a>'
     send_button, send_box = send_parts(path)
+    for_you, for_you_css = for_you_parts(path, text)
+    must_read = analysis_page(approve)
+    if must_read and not (for_you and must_read.resolve() == path.resolve()):
+        approve = None
     approve_button, approve_box = approve_parts(approve)
-    if not approve_button:
+    if not approve_button and not must_read:
         approve_button, approve_box = reapprove_parts(path)
     send_button, send_box = approve_button + send_button, approve_box + send_box
     review_button, panel = review_parts(path)
@@ -608,6 +655,18 @@ def render(path: Path, approve: dict | None = None) -> Path:
     trail, trail_css = trail_parts(path, text)
     body = markdown.markdown(_prepare(text), extensions=[
         "tables", "fenced_code", "md_in_html", "sane_lists"])
+    title = ""
+    if for_you:
+        # The section leads, under the report's title; the report and the timeline fold away.
+        m = re.match(r"\s*(<h1>.*?</h1>)", body, flags=re.S)
+        title, body = (m[1], body[m.end():]) if m else ("", body)
+        from watcher import followup
+        if (followup.job_for_report(path) or {}).get("trigger") == "settle":
+            body = f"<details><summary>Claude's full check</summary>{body}</details>"
+            body = more_reports(path) + body
+        if trail:
+            body += f"<details><summary>Everything that happened on this PR</summary>{trail}</details>"
+            trail = ""
     pr = _PR_URL.search(text)
     pr_link = (f'<a class="btn" href="{html.escape(pr.group(0))}">Open PR on GitHub</a>'
                if pr else "")
@@ -619,7 +678,7 @@ def render(path: Path, approve: dict | None = None) -> Path:
 <html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="{csp(send_box)}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{html.escape(path.stem)}</title><style>{CSS}{trail_css}</style></head>
+<title>{html.escape(path.stem)}</title><style>{CSS}{for_you_css}{trail_css}</style></head>
 <body>
 <div class="bar">
   <span class="name">{html.escape(path.name)}</span>
@@ -630,7 +689,7 @@ def render(path: Path, approve: dict | None = None) -> Path:
      title="Opens a Claude Code session primed on this draft">💬 Discuss with Claude</a>
   {full_link or raw_link}
 </div>
-<main>{trail}{send_box}{body}
+<main>{title}{for_you}{trail}{send_box}{body}
 <p class="hint">Rendered from {html.escape(str(path))}. Re-open from the menu to refresh.</p>
 </main></body></html>
 """
@@ -689,7 +748,7 @@ def validated_send(url: str) -> tuple[str, str]:
     return jobs[0], shas[0]
 
 
-REVIEW_LINKS = ("prepare", "post-review", "approve-draft", "approve-comments")
+REVIEW_LINKS = ("prepare", "post-review", "approve-draft")
 
 
 def validated_review_link(url: str, cfg: dict | None = None) -> tuple[str, Path, dict]:
@@ -722,12 +781,6 @@ def validated_review_link(url: str, cfg: dict | None = None) -> tuple[str, Path,
             raise ValueError("malformed head= or sha=")
         if not _signed(q, "approve-draft", files[0], head, sha):
             raise ValueError("bad signature")
-    elif parsed.netloc == "approve-comments":
-        sha = (q.get("sha") or [""])[0]
-        if not re.fullmatch(r"[0-9a-f]{64}", sha):
-            raise ValueError("malformed sha=")
-        if not _signed(q, "approve-comments", files[0], sha):
-            raise ValueError("bad signature")
     elif not _signed(q, "prepare", files[0]):
         raise ValueError("bad signature")
     return parsed.netloc, path, q
@@ -752,14 +805,12 @@ def handle_review_link(url: str) -> int:
 
 
 def run_review_link(url: str) -> tuple[int, Path]:
-    """Post what a signed approve-draft, approve-comments or post-review link asks for:
+    """Post what a signed approve-draft or post-review link asks for:
     (exit code, its draft)."""
     from review import post_review as pr_mod
     action, path, q = validated_review_link(url)
     if action == "approve-draft":
         rc = pr_mod.approve_plain(path, q["head"][0], q["sha"][0])
-    elif action == "approve-comments":
-        rc = pr_mod.approve_with_comments(path, q["sha"][0])
     else:
         picks = [int(n) for n in (q.get("pick") or [""])[0].split(",") if n]
         rc = pr_mod.post(path, picks, q["event"][0], q["sha"][0])

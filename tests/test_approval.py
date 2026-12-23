@@ -302,14 +302,14 @@ class MenuTest(unittest.TestCase):
 
     def test_the_follow_up_page_carries_approve_too(self):
         st = A.status(A.needs(snap([MY_CR], [T_BLOCK]), ME), [cr_job(), t_job()])
-        lines = self.render(st)
-        self.assertTrue(any(l.startswith("--Read Claude's follow-up and approve")
-                            for l in lines))
-        reads = [l for l in lines if "view_draft.py" in l]
-        self.assertEqual(len(reads), 2)
-        for l in reads:
-            self.assertIn("param3=--approve param4=PR870 param5=c2 param6=approve "
-                          "param7=processservice", l)
+        # the row's link names only the page; its handler adds Approve (view_draft.approve_for)
+        from unittest import mock
+        from review import view_draft
+        saved = {"prs": {"P": {"repo": "processservice", "number": 870, "approval": {}}}}
+        with mock.patch("watcher.state.load", return_value=saved), \
+                mock.patch.object(A, "status", return_value=st):
+            ok = view_draft.approve_for("https://github.com/avetta/processservice/pull/870")
+        self.assertEqual((ok["pr_id"], ok["head"], ok["verb"]), ("PR870", "c2", "approve"))
 
     def test_not_ready_says_why_and_approve_does_nothing(self):
         st = A.status(A.needs(snap([MY_CR], [T_BLOCK]), ME), [cr_job("partly"), t_job()])

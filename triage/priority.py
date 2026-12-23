@@ -847,7 +847,9 @@ def followup(jobs: list[dict], nick: dict[str, str], *, author: str = "",
         color = RED
         parts = [f"{who(author, nick)} addressed {approval['what']} · "
                  f"{approval['label'][:1].lower()}{approval['label'][1:]}"]
-        why = [f"Claude found {approval['what']} addressed; approve from its follow-up page"]
+        why = ["Claude judged an answer that isn't what you asked for; read it in the draft, then approve there"
+               if approval.get("read_first") else
+               f"Claude found {approval['what']} addressed; approve from its follow-up page"]
         if mentions:
             who_ = names(_unique(j.get("actor") or "" for j in mentions), nick)
             parts.append(f"{who_} mentioned you" + (f" {len(mentions)} times"

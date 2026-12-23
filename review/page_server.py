@@ -31,7 +31,7 @@ LABEL = "com.josh.pr-digest-pages"
 PLIST = Path("~/Library/LaunchAgents").expanduser() / f"{LABEL}.plist"
 LOG = Path("~/.cache/pr-digest/pages.log").expanduser()
 REPO_DIR = Path(__file__).resolve().parent.parent
-ACTIONS = ("approve-draft", "approve-comments", "post-review")
+ACTIONS = ("approve-draft", "post-review")
 MAX_BODY = 8192
 
 

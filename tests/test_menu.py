@@ -231,14 +231,16 @@ class BuildSectionsTest(unittest.TestCase):
         import io
         done = st(7, bucket="needs_you", head_sha="abc1234", tier=0)
         out = io.StringIO()
-        draft = {"draft": {"current": False, "severity": "", "counts": "", "path": "/d.md"}}
+        draft = {"draft": {"current": False, "severity": "", "counts": "", "path": __file__}}
         with contextlib.redirect_stdout(out), \
                 unittest.mock.patch.object(menu, "_reviews_on", return_value=True), \
                 unittest.mock.patch.object(menu, "review_status", return_value=draft):
             menu.other_block({"url": done["pr_url"], "title": "t", "reason": "well approved",
                               "st": done}, {}, depth=1)
         lines = out.getvalue()
-        self.assertIn("----Read draft", lines)
+        self.assertIn("href=prdigest://open?", lines.splitlines()[0])
+        self.assertIn("Draft: older commit", lines.splitlines()[0])
+        self.assertIn("----Open PR | href=https://github.com/", lines)
         self.assertIn("----Open in Claude", lines)
         self.assertNotIn("Re-run review", lines)
         self.assertNotIn("Review with Claude", lines)
@@ -248,14 +250,14 @@ class BuildSectionsTest(unittest.TestCase):
         import io
         approved = st(6, bucket="done", reason="you approved", head_sha="abc1234")
         s = menu.build_sections(self.data(reviews={"done": [approved]}), [])
-        draft = {"draft": {"path": "/tmp/d.md", "current": False, "severity": "", "counts": ""}}
+        draft = {"draft": {"path": __file__, "current": False, "severity": "", "counts": ""}}
         out = io.StringIO()
         with contextlib.redirect_stdout(out), \
                 unittest.mock.patch.object(menu, "_reviews_on", return_value=True), \
                 unittest.mock.patch.object(menu, "review_status", return_value=draft):
             menu.note_rows(s, {})
         lines = out.getvalue().splitlines()
-        self.assertFalse(any("Read draft" in x or "Re-run review" in x or "--open-claude" in x
+        self.assertFalse(any("prdigest://" in x or "Re-run review" in x or "--open-claude" in x
                              for x in lines))
         self.assertTrue(any(x.startswith("----Open in Claude") for x in lines))
 
@@ -533,7 +535,7 @@ class ReviewStatusTest(unittest.TestCase):
                 menu._draft_actions("api#1", "abc", "https://github.com/acme/api/pull/1")
             return [x.split(" |")[0] for x in lines]
         draft = {"current": True, "severity": "", "counts": "", "path": "/d.md"}
-        self.assertEqual(items({"draft": draft}), ["--Read draft", "--Open in Claude"])
+        self.assertEqual(items({"draft": draft}), ["--Open in Claude"])
         self.assertIn("--Re-run review", items({"draft": {**draft, "current": False}}))
         self.assertIn("--Re-run review", items({"draft": draft, "failed": "timeout"}))
         self.assertEqual(items({})[0], "--Review with Claude")
@@ -571,7 +573,7 @@ class SettleMenuTest(unittest.TestCase):
                       "(#64 approved there by a and b)", e["reason"])
         out = self.render(menu.followup_block, {**e, "url": j["pr"]["url"], "title": "ABC-1: t",
                                                  "st": {}}, {})
-        self.assertIn("--Read Claude's follow-up and re-approve", out)
+        self.assertIn("--Open PR", out)
 
     def test_acks_leave_your_row_and_show_as_would_have_cleared(self):
         row = {**mine_row(7, True), "threads_waiting": [

@@ -204,7 +204,7 @@ class MenuTest(unittest.TestCase):
             reply.write_text("@plaxdan it can be absent.\n\nDrafted with Claude 🤖\n")
             jobs = [{**followup.answer_job(snap(), asks[0], 101, NOW), "status": "ready",
                      "verdict": "answer", "note": "the decoder allows null",
-                     "reply_file": str(reply), "report": str(Path(tmp) / "a.md")},
+                     "reply_file": str(reply), "report": str(reply)},
                     {**followup.answer_job(snap(), asks[1], None, NOW), "status": "running"}]
             e = {"row": r, "url": URL, "title": r["title"], "color": "red", "reason": "x",
                  "answers": jobs, "autofix": []}
@@ -214,7 +214,8 @@ class MenuTest(unittest.TestCase):
         out = buf.getvalue()
         self.assertIn("· Claude answers it", out)
         self.assertIn("· Claude is reading it", out)
-        self.assertIn("--Read Claude's take |", out)
+        self.assertTrue(out.splitlines()[0].count("href=prdigest://open?"))
+        self.assertIn("--Open PR |", out)
         self.assertIn("--Go through these with Claude", out)
         for gone in ("param1=post", "Post this reply", "Post the drafted", "Edit first",
                      "Drafted reply"):

@@ -23,7 +23,7 @@ recorded when the watcher sees it, and threads already resolved at the first rea
 out.
 
 `trail` folds the saved events into the few steps a person would tell it in, and
-`trail_html` draws them at the top of a follow-up page (review/view_draft.py). The tool's
+`trail_html` draws them on a follow-up page (review/view_draft.py). The tool's
 own events are saved but not drawn.
 """
 
@@ -80,11 +80,14 @@ def append(repo: str, number: int, events: list[dict], folder: Path | None = Non
     """Save the events not already there, and the messages and commits whose text
     changed; how many
     were saved."""
-    seen = {e.get("id"): e.get("text") for e in load(repo, number, folder)}
+    def held(e: dict) -> tuple:
+        return e.get("text"), e.get("thread")
+
+    seen = {e.get("id"): held(e) for e in load(repo, number, folder)}
     new = []
     for e in events:
-        if e["id"] not in seen or (e["kind"] in _SAYS + ("commit",) and e["text"] != seen[e["id"]]):
-            seen[e["id"]] = e["text"]
+        if e["id"] not in seen or (e["kind"] in _SAYS + ("commit",) and held(e) != seen[e["id"]]):
+            seen[e["id"]] = held(e)
             new.append(e)
     if new:
         path = path_of(repo, number, folder)
@@ -156,7 +159,7 @@ def from_snapshot(pr: dict, first: bool, now: str) -> list[dict]:
             reply = i > 0 and opener != c["author"]
             out.append(_event(f"rc:{c['id']}", c["created_at"], c["author"],
                               "reply" if reply else "comment", message(c["body"]), c["url"],
-                              to=opener if reply else "", inline=True))
+                              to=opener if reply else "", inline=True, thread=comments[0]["url"]))
         if t["resolved"] and not first and comments:
             out.append(_event(f"rs:{t['id']}", now, t.get("resolved_by") or "", "resolved",
                               message(comments[0]["body"]), comments[0]["url"]))
@@ -226,8 +229,8 @@ def trail(events: list[dict], me: str, author: str, names=None) -> list[dict]:
     """The PR's story in steps, oldest first: {at, who, what, messages, url, tone}. Pure.
 
     A run of commits by one person is one step. A review and the comments sent with it
-    are one, as are replies sent together; `messages` holds all of their texts, the one that
-    matters most to you first. A review request shows only when it asks you,
+    are one, as are replies sent together; `messages` holds all of them as
+    {text, url, to}, the one that matters most to you first. A review request shows only when it asks you,
     and a base-branch merge or a resolved thread not at all."""
     names = names or {}
 
@@ -256,7 +259,7 @@ def trail(events: list[dict], me: str, author: str, names=None) -> list[dict]:
         kind, said = lead["kind"], []
         if kind == "commit":
             what = f"pushed {len(g)} commits" if len(g) > 1 else "pushed a commit"
-            said = [g[-1]["text"]] if len(g) == 1 else []
+            said = [{"text": g[-1]["text"], "url": g[-1]["url"], "to": ""}] if len(g) == 1 else []
         elif kind == "requested":
             what = "asked for your review"
         elif kind in _SAYS:
@@ -274,7 +277,8 @@ def trail(events: list[dict], me: str, author: str, names=None) -> list[dict]:
             pick = (next((e for e in g if e.get("to") == me and e["text"]), None)
                     or (next((e for e in inline if e["text"]), None) if kind != "changes_requested" else None)
                     or (lead if lead["text"] else next((e for e in g if e["text"]), lead)))
-            said = [e["text"] for e in [pick] + [e for e in g if e is not pick] if e["text"]]
+            said = [{"text": e["text"], "url": e["url"], "to": who(e["to"]) if e.get("to") else ""}
+                    for e in [pick] + [e for e in g if e is not pick] if e["text"]]
             lead = pick
         else:
             what = _PLAIN.get(kind) or g[-1]["text"]
@@ -295,6 +299,8 @@ CSS = """
 .trail time { color:var(--muted); font-size:13px; line-height:1.85; text-align:right;
               font-variant-numeric:tabular-nums; }
 .trail .said { color:var(--muted); font-size:14px; overflow-wrap:anywhere; }
+.trail .msg { display:grid; grid-template-columns:1.4em minmax(0,1fr); font-size:14px; }
+.trail .msg .open { color:var(--accent); line-height:2; } .trail .msg .to { color:var(--muted); font-size:12px; }
 .trail .said > * { margin:.35em 0; } .trail .said a { text-decoration:underline; }
 .trail .said pre { white-space:pre-wrap; }
 .trail details.said { border:0; padding:0; margin:.35em 0; }
@@ -335,8 +341,14 @@ def trail_html(steps: list[dict]) -> str:
     if not steps:
         return ""
 
+    def message(m: dict) -> str:
+        to = f'<span class="to">to {html.escape(m["to"] if m["to"] != "You" else "you")}</span>' if m["to"] else ""
+        link = (f'<a class="open" href="{html.escape(m["url"])}" title="Open it on GitHub"'
+                f' aria-label="Open it on GitHub">↗</a>' if m["url"].startswith("https://") else "<span></span>")
+        return f'<div class="msg">{link}<div>{to}{_said_html(m["text"])}</div></div>'
+
     def item(s: dict) -> str:
-        said = "".join(map(_said_html, s["messages"]))
+        said = "".join(map(message, s["messages"]))
         text = f'<strong>{html.escape(s["who"])}</strong> {html.escape(s["what"])}'
         if s["url"].startswith("https://"):
             text = f'<a href="{html.escape(s["url"])}">{text}</a>'
@@ -345,7 +357,7 @@ def trail_html(steps: list[dict]) -> str:
     older, recent = steps[:-SHOWN], steps[-SHOWN:]
     fold = (f'<details><summary>{len(older)} earlier step{"s" if len(older) > 1 else ""}</summary>'
             f'<ol class="trail">{"".join(map(item, older))}</ol></details>' if older else "")
-    return (f'<section aria-label="What happened on this PR"><h2>What happened</h2>{fold}'
+    return (f'<section aria-label="Everything that happened on this PR"><h2>What happened</h2>{fold}'
             f'<ol class="trail">{"".join(map(item, recent))}</ol></section>')
 
 

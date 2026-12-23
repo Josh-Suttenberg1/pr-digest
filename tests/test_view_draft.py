@@ -439,18 +439,18 @@ class ReviewPanelTest(unittest.TestCase):
         self.prepare()
         self.assertEqual(self.button(), "")
 
-    def test_approve_is_one_click_and_carries_every_comment(self):
+    def test_approving_with_comments_waits_until_the_page_shows_them(self):
         from review import record
         self.draft.write_text(self.draft.read_text().replace("🔴", "🔵"))
         record.save({**record.load("api", 7),
                      "findings": record.parse_findings(self.draft.read_text())})
-        self.assertIn("Approve with 1 comment<", self.button())
-        import html as _html
-        import re as _re
-        url = _html.unescape(_re.search(r'href="([^"]+)"', self.button())[1])
-        self.assertEqual(v.validated_review_link(url, self.cfg)[0], "approve-comments")
+        self.assertEqual(self.button(), "")
+        self.assertIn("Prepare comments to post", v.review_parts(self.draft, self.cfg)[1])
+        file_s = str(self.draft.resolve())
+        link = (f"prdigest://approve-comments?file={file_s}&sha={'f' * 64}"
+                f"&sig={v.sign('approve-comments', file_s, 'f' * 64)}")
         with self.assertRaises(ValueError):
-            v.validated_review_link(url.replace("sha=", "sha=0"), self.cfg)
+            v.validated_review_link(link, self.cfg)
         self.prepare()
         self.assertIn("Approve with 1 comment<", self.button())
         self.assertIn("&amp;pick=1&amp;event=APPROVE", self.button())

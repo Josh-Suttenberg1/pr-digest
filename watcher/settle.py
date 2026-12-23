@@ -181,6 +181,17 @@ def verify_followups(asks: list[dict], result: dict, snap: dict) -> None:
             v["followup"] = standing.verify(v, replies_to(a, snap), snap.get("title") or "")
 
 
+def credit_changes(result: dict, snap: dict, me: str) -> None:
+    """Set `by` on each change (watcher/standing.py askers) from the author's replies in
+    other people's threads, in place. Bots don't count as reviewers."""
+    replies = [{"to": t["comments"][0]["author"], "text": c["body"], "url": t["comments"][0].get("url") or ""}
+               for t in snap["threads"] if t["comments"] and not t["comments"][0]["is_bot"]
+               and t["comments"][0]["author"] not in (me, snap["author"])
+               for c in t["comments"][1:] if c["author"] == snap["author"]]
+    for b in result["beyond"]:
+        b["by"] = standing.askers(b, replies)
+
+
 def others_since(snap: dict, me: str, since: str) -> list[dict]:
     """Top-level comments and review bodies by others (not bots) since `since`."""
     items = [{"author": c["author"], "at": c.get("created_at") or "", "url": c.get("url") or "",
@@ -250,6 +261,16 @@ For each comment, by its id:
 - "title": what the comment is about, in at most 6 plain words.
 - "evidence": the fixing commit's short sha and file:line, or "".
 - "note": one plain line for @{me}. For a pushback or a question, what the author said.
+- "analysis": your own judgment of the author's answer, for a comment that isn't "optional"
+  and whose response is "partial", "different" or "pushback", or "done" but not "exactly",
+  or whose change is "broken". @{me} decides from it whether to approve. In 2 to 5 plain
+  sentences: whether the problem the comment raised is really solved, what the author's
+  way does differently and what that costs, and any case it misses. Read the changed code
+  and what calls it in the clone first; don't take the author's word for it, and say what
+  you couldn't check. For any other comment, "".
+- "recommend": with an analysis, "accept" when the answer is good enough to approve as it
+  is, or "ask" when @{me} should ask for something more (the analysis then ends by saying
+  exactly what). Without one, "".
 
 A review body that only introduces or counts @{me}'s inline comments, without asking for
 anything they don't, has "asks" false: the inline comments are judged on their own.
@@ -259,13 +280,14 @@ Then "beyond": every change in the author's commits above that is neither one of
 reviewer's comment, naming that reviewer in "why". Leave out formatting that comes with
 an ask's own edit. An empty list means the commits only do what @{me} asked. When you
 list a change that does serve one of @{me}'s asks after all, put that ask's id in "for";
-otherwise "for" is "".
+otherwise "for" is "". "commits" lists the short sha of every commit that makes the change.
 
 Output ONLY a JSON object, no prose, no code fences:
 {{"asks": [{{"id": "I1", "asks": true, "response": "done", "exactly": true,
             "broken": false, "optional": false, "followup": "none", "ticket": "",
-            "title": "...", "evidence": "abc1234 Foo.scala:12", "note": "..."}}],
-  "beyond": [{{"files": ["..."], "what": "...", "why": "...", "for": ""}}],
+            "title": "...", "evidence": "abc1234 Foo.scala:12", "note": "...",
+            "analysis": "", "recommend": ""}}],
+  "beyond": [{{"files": ["..."], "what": "...", "why": "...", "for": "", "commits": ["abc1234"]}}],
   "summary": "<one line: where this PR stands for @{me}>"}}
 """
 
@@ -338,7 +360,10 @@ def parse_approve_result(text: str, ids: list[str]) -> dict:
                              "ticket": str(a.get("ticket") or "").strip(),
                              "title": str(a.get("title") or "").strip()[:60],
                              "evidence": str(a.get("evidence") or ""),
-                             "note": str(a.get("note") or "").strip()}
+                             "note": str(a.get("note") or "").strip(),
+                             "analysis": str(a.get("analysis") or "").strip(),
+                             "recommend": (a["recommend"] if a.get("recommend") in
+                                           ("accept", "ask") else "")}
     missing = [i for i in ids if i not in asks]
     if missing:
         raise ValueError(f"no verdict for {', '.join(missing)}")
@@ -407,8 +432,8 @@ def route_approval(snap: dict, me: str, asks: list[dict], result: dict | None,
         why.append(f"{a['id']} ({a['where']}): {v['response'].replace('_', ' ')}"
                    + (f" ({v['note']})" if v["note"] else ""))
     ask_ids = {a["id"] for a in asks}
-    for b in (result or {}).get("beyond") or []:
-        if str(b.get("for") or "").strip() in ask_ids:
+    for b in standing.other_changes(result, ask_ids):
+        if b.get("by"):
             continue
         files = ", ".join(b.get("files") or []) or "?"
         why.append(f"new change you haven't seen: {b.get('what') or ''} [{files}]"
@@ -430,7 +455,7 @@ def needs_you(asks: list[dict], result: dict | None, approving: bool,
     Each ask follows followup.ask_needs_you: a wrong change always needs you, a nit
     (followup.is_optional) only a question put to you, and any other ask the NEEDS_YOU
     answers. `approving` is whether a re-approval is in play (approval_candidate): then
-    a change you haven't seen needs you too. `owed` is whether the PR still waits on an
+    a change you haven't seen needs you too, unless another reviewer asked for it. `owed` is whether the PR still waits on an
     approval of yours: a follow-up that is unlinked or declined needs you only then,
     since it decides whether you can approve. A hold that only waits on someone else
     (another reviewer's change request, a required ask the author agreed to but hasn't
@@ -454,8 +479,8 @@ def needs_you(asks: list[dict], result: dict | None, approving: bool,
             out.append(line)
     if approving:
         ids = {a["id"] for a in asks}
-        for b in (result or {}).get("beyond") or []:
-            if str(b.get("for") or "").strip() not in ids:
+        for b in standing.other_changes(result, ids):
+            if not b.get("by"):
                 out.append(f"new change you haven't seen: {b.get('what') or ''}")
     return out
 
@@ -566,6 +591,7 @@ def check(snap: dict, cfg: dict, base: str, approval: dict | None,
                            int(cfg["watcher"]["followup_timeout"]), ("asks", "beyond"))
             out["result"] = parse_approve_result(text, [a["id"] for a in asks])
             verify_followups(asks, out["result"], snap)
+            credit_changes(out["result"], snap, me)
             if out["merges_only"]:
                 # Merged code was reviewed where it was written; it isn't new to judge here.
                 out["result"]["beyond"] = []

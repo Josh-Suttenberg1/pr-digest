@@ -629,7 +629,7 @@ def needs_recheck(pr: dict, jobs: list[dict]) -> str:
     author's answers to your comments (open thread and change-request jobs) must be
     covered by one check of the whole PR, so it needs one when its head has none, when
     an answer came after the newest one read the PR, or when that one has no
-    `standing`. A failed check isn't retried until something new arrives. Pure."""
+    `standing` or never judged an answer that needs it (standing.unjudged). A failed check isn't retried until something new arrives. Pure."""
     from watcher import approval
     here = [j for j in jobs if (j.get("pr") or {}).get("id") == pr["id"]]
     answers = [j for j in here if j.get("trigger") in _RESPONSE_TRIGGERS
@@ -648,6 +648,9 @@ def needs_recheck(pr: dict, jobs: list[dict]) -> str:
         return "answers:" + ",".join(late)
     if last.get("status") == "ready" and not last.get("standing") and not last.get("read_at"):
         return f"standing:{last['id']}"
+    from watcher import standing
+    if last.get("status") == "ready" and standing.unjudged(last.get("standing")):
+        return f"analysis:{last['id']}"
     return ""
 
 
@@ -1346,6 +1349,8 @@ def settle_report(job: dict, r: dict, mode: str) -> str:
         verb = "reapprove" if r.get("decision") != "none" else "approve"
         lines += [f"## {standing.action(st, verb)}", "", st["line"], ""]
         lines += [f"- {standing.item_text(i)}" + (f" ([comment]({i['url']}))" if i["url"] else "")
+                  + "".join(f"\n  - {d}" for d in (
+                      [standing.analysis_text(i)] if i.get("analysis") else standing.details(i)))
                   for i in st["items"]]
         lines += [f"- 🆕 {n['what']}" + (f" ({n['why']})" if n["why"] else "") for n in st["new"]]
         lines += [""]
@@ -1708,6 +1713,33 @@ def unsendable(job: dict) -> str:
     if job.get("trigger") == "answer" and job.get("verdict") == "agree":
         return "the change isn't made yet: make it in Claude, and reply with it"
     return ""
+
+
+def page_link(pr: dict, jobs: list[dict], check: dict | None, cfg: dict) -> str:
+    """The PR's one draft page as a prdigest://open link (review/view_draft.py open_url,
+    whose handler checks the PR is still open and adds Approve): the check of the whole PR
+    (`check`, standing.latest), else its only finished report, else every finished one
+    joined into <repo>-<n>-responses.md. '' while there is none. The menu row and the
+    notification both open it."""
+    from review import view_draft
+    whole = Path((check or {}).get("report") or "/none")
+    if whole.is_file():
+        return view_draft.open_url(pr["url"], whole)
+    ready = sorted((j for j in jobs if j.get("status") == "ready" and j.get("report")
+                    and Path(j["report"]).is_file()),
+                   key=lambda j: (j.get("trigger") != "mention", not j.get("blocking"), j.get("id") or ""))
+    if not ready:
+        return ""
+    if len(ready) == 1:
+        return view_draft.open_url(pr["url"], Path(ready[0]["report"]))
+    md = settings.path_of(cfg["watcher"]["reports_dir"]) / f"{pr['repo']}-{pr['number']}-responses.md"
+    parts = [f"# Claude's drafted replies: {render.heading(pr)}", "", f"🔗 {pr['url']}", ""]
+    for j in ready:
+        parts += ["---", "", Path(j["report"]).read_text(errors="replace"), ""]
+    text = "\n".join(parts)
+    if not md.is_file() or md.read_text(errors="replace") != text:
+        md.write_text(text)
+    return view_draft.open_url(pr["url"], md)
 
 
 def job_for_report(report: Path) -> dict | None:

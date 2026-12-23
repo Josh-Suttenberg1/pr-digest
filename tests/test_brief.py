@@ -62,6 +62,7 @@ class BuildTest(unittest.TestCase):
         self.assertIn("**TL;DR:** 🟢 Ready — one nit.", out)
         self.assertIn("## Summary\n\nIt does the thing well.", out)
         self.assertIn("## What I propose\n\n1. **Approve.**", out)
+        self.assertLess(out.index("## What I propose"), out.index("## Summary"))
         for gone in ("Reviewer:", "head 0123", "### Issues", "Pre-merge", "What I read",
                      "Acceptance"):
             self.assertNotIn(gone, out)

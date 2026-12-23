@@ -65,6 +65,7 @@ import os
 import re
 import subprocess
 import sys
+import textwrap
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -762,7 +763,7 @@ def row_text(e: dict, limit: int = ROW_MAX) -> str:
 
 def _draft_actions(key: str, head: str, url: str, sub: str = "--",
                    offer_review: bool = True) -> None:
-    """The review draft's actions: running (cancel), Read draft, Review with Claude
+    """The review draft's actions: running (cancel), Review with Claude
     when there's no draft, Re-run review only when the draft is for an older commit
     or the last attempt failed, and Open in Claude. `sub` is the submenu's prefix ("----"
     for a row nested one level down). `offer_review` False (a PR that needs nothing from
@@ -779,8 +780,6 @@ def _draft_actions(key: str, head: str, url: str, sub: str = "--",
                  param2=key, terminal="false", refresh="true")
         return
     draft = status.get("draft")
-    if draft and draft["path"]:
-        _read_item(f"{sub}{_draft_label(draft)}", draft["path"])
     # A current draft needs no re-run: the auto-drafter redoes it when the PR moves.
     if _reviews_on() and offer_review and not draft:
         emit(f"{sub}Review with Claude", bash=str(REVIEW_MENU), param1="--review",
@@ -796,13 +795,21 @@ def _draft_actions(key: str, head: str, url: str, sub: str = "--",
                      _status_prompt(f"Let's look at the PR {url}.", url))
 
 
-def _draft_label(draft: dict) -> str:
-    """"Read draft (nits only: 2 nits)", or "Read draft (older commit)" when the draft
-    is for an earlier head than the PR's."""
+def _open_pr(url: str, sub: str = "--") -> None:
+    emit(f"{sub}Open PR", href=url)
+
+
+def draft_link(url: str, head: str) -> tuple[str, str]:
+    """(where a row opens its PR's review draft, what the tooltip says of it: "Draft: older
+    commit, nits only: 2 nits"); ("", "") while there is no draft."""
+    draft = review_status(_key(url), head).get("draft")
+    if not draft or not Path(draft.get("path") or "/none").is_file():
+        return "", ""
+    from review import view_draft
     found = (f"{draft['severity']}: {draft['counts']}" if draft.get("counts")
              else draft.get("severity") or "")
-    notes = [x for x in ("" if draft.get("current") else "older commit", found) if x]
-    return "Read draft" + (f" ({', '.join(notes)})" if notes else "")
+    notes = ", ".join(x for x in ("" if draft.get("current") else "older commit", found) if x)
+    return view_draft.open_url(url, Path(draft["path"])), f"Draft: {notes}" if notes else ""
 
 
 APPROVE_COLOR = "#1A7F37,#3FB950"
@@ -830,8 +837,8 @@ def followup_approval(e: dict, jobs: list[dict]) -> tuple[str, dict | None, str,
     """`_approve_line`'s arguments for a PR whose author answered your review. The click
     runs the same command as the follow-up page's button (bin/watcher approve or
     reapprove), which re-reads the PR and posts only if it is still ready on this head.
-    A drafted reply, or a new finding in the review draft of this head, has to be read on
-    its page first."""
+    A drafted reply, a new finding in the review draft of this head, or Claude's analysis of
+    an answer that isn't what you asked for has to be read on its page first."""
     ok, st, check = e.get("approval") or {}, e.get("st") or {}, e.get("check")
     ready = [j for j in jobs if j.get("status") == "ready"]
     proposed = next((j for j in ready if priority.proposes_reapproval(j)), None)
@@ -844,6 +851,8 @@ def followup_approval(e: dict, jobs: list[dict]) -> tuple[str, dict | None, str,
     found = _new_findings(_key(e["url"]), ok.get("head") or st.get("head_sha") or "")
     if found:
         return label, None, f"read the {_plural(found, 'new finding')} first", ""
+    if ok.get("ready") and ok.get("read_first"):
+        return label, None, "read Claude's analysis in the draft first", ""
     watcher = str(REPO_DIR / "bin" / "watcher")
     if ok.get("ready") and (ready or check):
         return label, {"bash": watcher, "param1": "approve", "param2": ok["pr_id"],
@@ -927,11 +936,15 @@ def _tooltip(e: dict, *more: str) -> str:
 
 
 def owed_block(e: dict, nick: dict[str, str]) -> None:
-    """A review you owe: the row opens the PR; its submenu holds the review draft's
+    """A review you owe: the row opens the review draft, or the PR until there is one; its
+    submenu holds Open PR, the review draft's
     actions and Approve (`draft_approval`). The PR's size and why it has its dot are in the row's tooltip."""
     st = e["st"]
     url = e["url"]
-    emit(row_text(e), href=url, tooltip=_tooltip(e, st.get("size") or ""))
+    link, about = draft_link(url, st.get("head_sha") or "")
+    emit(row_text(e), href=link or url, tooltip=_tooltip(e, st.get("size") or "", about))
+    if link:
+        _open_pr(url)
     _draft_actions(_key(url), st.get("head_sha") or "", url)
     _approve_line(*draft_approval(_key(url), st.get("head_sha") or ""))
     _dismiss(e)
@@ -1030,19 +1043,21 @@ def review_lines(row: dict, nick: dict[str, str], required: int) -> list[tuple[s
 
 
 def mine_block(e: dict, nick: dict[str, str], required: int) -> None:
-    """One of your PRs: the row (why it has its dot on hover), then a submenu with where
+    """One of your PRs: the row, which opens Claude's take on its comments, or `mine_link`
+    until there is one (why it has its dot on hover), then a submenu with where
     review stands, every comment to answer (by its assessed category and effort, else its kind;
     linked to its thread), and a Claude session for working through them."""
     from triage import comment_kind as ck
     row = e["row"]
     url = row["url"]
     asks = to_answer(row)
-    emit(row_text(e), href=mine_link(row, asks), tooltip=_tooltip(e))
+    drafts = answer_drafts(row, e.get("answers") or [])
+    opens = _page_link(url, e.get("title") or "", list(drafts.values())) or mine_link(row, asks)
+    emit(row_text(e), href=opens, tooltip=_tooltip(e))
     for text, link in review_lines(row, nick, required):
         emit(f"--{sanitize(text)}", href=link)
     fixes = shown_fixes(e.get("autofix") or [])
     by_thread = {j.get("thread_id"): j for j in fixes}
-    drafts = answer_drafts(row, e.get("answers") or [])
     if asks:
         emit("-----")
         for i in asks:
@@ -1062,21 +1077,13 @@ def mine_block(e: dict, nick: dict[str, str], required: int) -> None:
             emit(f"--Change request · {_who(b['author'], nick)} — "
                  f"{truncate(sanitize(ck.summary(b.get('body') or '')), 70)} · {draft_note(draft)}",
                  href=b.get("url") or url)
-    ready = [j for j in drafts.values() if j["status"] == "ready"]
-    if len(ready) == 1:
-        emit("-----")
-        _read_item("--Read Claude's take", ready[0]["report"])
-    elif ready:
-        emit("-----")
-        emit(f"--Read Claude's take ({len(ready)})")
-        for j in ready:
-            _read_item(f"----{_who(j.get('actor') or '', nick)} · "
-                       f"{truncate(sanitize(ck.summary(j.get('body') or '')), 60)}", j["report"])
     listed = {i["thread_id"] for i in asks if i["thread_id"]}
     loose = [j for j in fixes if j.get("thread_id") not in listed]
     if loose:
         autofix_lines(loose, nick)
     emit("-----")
+    if opens != url:
+        _open_pr(url)
     if asks or row.get("blockers"):
         _claude_item("--Go through these with Claude", _respond_prompt(url), e, mine=True)
     else:
@@ -1517,25 +1524,24 @@ def latest_reply_link(jobs: list[dict], pr_url: str) -> str:
     return response_link(pick, pr_url) if pick else pr_url
 
 
-def followup_page_link(check: dict | None, jobs: list[dict], pr_url: str) -> str:
-    """The PR's follow-up page as a prdigest://open link: the check of the whole PR, else
-    the newest finished follow-up; '' while none has a report. The link's handler adds
-    Approve when the PR is ready for it."""
-    done = sorted((j for j in jobs if j.get("status") == "ready" and j.get("report")),
-                  key=lambda j: j.get("created_at") or "")
-    report = (check or {}).get("report") or (done[-1]["report"] if done else "")
-    if not report or not Path(report).exists():
+def _page_link(url: str, title: str, jobs: list[dict], check: dict | None = None) -> str:
+    """followup.page_link for a row, '' when it has no page or the watcher can't be read."""
+    try:
+        from watcher import followup
+        key = _key(url)
+        repo, _, number = key.rpartition("#")
+        return followup.page_link({"url": url, "repo": repo, "number": int(number), "title": title},
+                                  jobs, check, settings.load())
+    except Exception:  # noqa: BLE001 — the row still opens the reply or the PR
         return ""
-    from review import view_draft
-    return view_draft.open_url(pr_url, Path(report))
 
 
 def followup_block(e: dict, nick: dict[str, str]) -> None:
     """Others' PR you reviewed, where someone responded. The row opens the follow-up page
-    (`followup_page_link`), or the newest reply until there is one; why it has its dot, a re-request and anything holding
+    (`_page_link`), or the newest reply until there is one; why it has its dot, a re-request and anything holding
     an approval back are in its tooltip. The submenu lists each response, linked to its
     reply or fix (or, once a check of the whole PR is in, what became of each of your
-    comments, `standing_rows`), then the follow-up page, the PR's actions and Approve
+    comments, `standing_rows`), then Open PR, the PR's actions and Approve
     (`followup_approval`), the one thing here that posts. A
     drafted reply goes out from its page (review/view_draft.py "Send reply"), and when
     Claude found everything your review asked for addressed (the entry's `approval`,
@@ -1550,7 +1556,7 @@ def followup_block(e: dict, nick: dict[str, str]) -> None:
              f"{when(st['rerequested_at'])}" if st.get("rerequested_at") else "",
              reapproval_hold(jobs)]
     check = e.get("check")
-    page_link = followup_page_link(check, jobs, url)
+    page_link = _page_link(url, e.get("title") or "", jobs, check)
     emit(row_text(e), href=page_link or latest_reply_link(jobs, url), tooltip=_tooltip(e, *hover))
     if check:
         standing_rows(check, nick, url, page_link)
@@ -1560,32 +1566,10 @@ def followup_block(e: dict, nick: dict[str, str]) -> None:
             response_row(job, nick, url)
     emit("-----")
     ready = [j for j in jobs if j["status"] == "ready"]
-    verb = "Re-approve" if ok.get("verb") == "reapprove" else "Approve"
-    replies = [j for j in ready if j.get("reply_file")]
-    approvable = bool(ok.get("ready") and (ready or check))
-    tip = approval_text(ok) if approvable else ""
-    proposed = next((j for j in ready if priority.proposes_reapproval(j)), None)
-    if not approvable and proposed:
-        # The page's Re-approve posts the check's proposed text (review/view_draft.py).
-        approvable, verb, tip = True, "Re-approve", sanitize(proposed.get("would_post") or "")
-    page = ("Read Claude's follow-up" + (f" and {verb.lower()}" if approvable
-            else " and send its reply" if len(replies) == 1
-            else f" and send its {len(replies)} replies" if replies else ""))
-    if check and check.get("report"):
-        page = "Read" + (f" and {verb.lower()}" if approvable else " how each comment was answered")
-        _read_item(f"--{page}", check["report"], ok, tooltip=tip)
-        for j in replies:
-            _read_item(f"--Send the drafted reply · {_job_where(j)}", j["report"])
-    elif len(ready) == 1:
-        _read_item(f"--{page}", ready[0]["report"], ok, tooltip=tip)
-    elif ready:
-        emit(f"--{page}", tooltip=tip)
-        for j in ready:
-            _read_item(f"----{_job_where(j)}", j["report"], ok)
+    _open_pr(url)
     head = st.get("head_sha") or ((jobs[0].get("pr") or {}).get("head") if jobs else "") or ""
     if ready or check:
-        # The follow-up page is what to read; its Discuss with Claude covers the session.
-        # The review draft's Read / Re-run would only repeat the review already given.
+        # Re-running the review would only repeat the one already given.
         emit("--Open in Claude", bash=str(REVIEW_MENU), param1="--open-claude",
              param2=_key(url), param3=head, terminal="false")
     else:
@@ -1594,21 +1578,12 @@ def followup_block(e: dict, nick: dict[str, str]) -> None:
     _dismiss(e, jobs)
 
 
-def _job_where(job: dict) -> str:
-    """What a follow-up is about, as its page's menu item names it."""
-    if job.get("trigger") == "change_request":
-        return "your change request"
-    if job.get("trigger") == "settle":
-        return "your comments"
-    return (Path(job.get("path") or "").name
-            + (f":{job['line']}" if job.get("line") else "")) or "thread"
-
-
 def standing_rows(check: dict, nick: dict[str, str], pr_url: str, page_link: str = "") -> None:
     """How the author answered your review (watcher/standing.py): the one-line count,
     which opens the follow-up page (`page_link`),
     each comment of yours with its kind as a square (triage/comment_kind.py SQUARES) and
-    what became of it, linked to its thread, then each change
+    what became of it, linked to its thread (one that needs your judgment also says what
+    the author did and the choice it leaves you), then each change
     you didn't ask for, linked to the new commits."""
     from watcher import standing
     st, new_code = check["standing"], new_commits_link(check, pr_url)
@@ -1621,6 +1596,10 @@ def standing_rows(check: dict, nick: dict[str, str], pr_url: str, page_link: str
         text = sanitize(named(standing.item_text(item)))
         emit(f"--{truncate(text, 110)}", href=item["url"] or pr_url,
              tooltip=sanitize(named(item["note"])))
+        for detail in standing.details(item):
+            for i, part in enumerate(textwrap.wrap(sanitize(named(detail)), 100)):
+                emit(f"--{TREE_INDENT * 2}{'↳ ' if not i else NO_DOT}{part}",
+                     href=item["url"] or pr_url)
     for n in st["new"]:
         emit(f"--🆕 {truncate(sanitize(named(n['what'])), 105)}", href=new_code,
              tooltip=sanitize(named(n["why"])))
@@ -1661,15 +1640,19 @@ def response_row(job: dict, nick: dict[str, str], pr_url: str) -> None:
 def other_block(e: dict, nick: dict[str, str], depth: int = 0) -> None:
     """A row with nothing for you to do; why is in its tooltip. `depth` 1 nests it in
     the Already N+ approvals or Nothing needed submenu. A PR from the review triage (a parked review, one
-    already well approved, …) keeps Read draft and Open in Claude; only a parked review,
+    already well approved, …) opens its draft and keeps Open in Claude; only a parked review,
     which is still owed, also offers a review run. A PR you approved offers no draft at all: the auto-drafter stops updating its
     draft once you approve, so the draft could only be out of date, and Open in Claude
     starts from the PR itself."""
     url = e["url"]
     top, sub = "--" * depth, "--" * (depth + 1)
     st = e.get("st") or {}
-    emit(top + row_text(e), href=url, tooltip=_tooltip(e))
-    if st.get("bucket") == "done":
+    done = st.get("bucket") == "done"
+    link, about = ("", "") if done or not st.get("head_sha") else draft_link(url, st["head_sha"])
+    emit(top + row_text(e), href=link or url, tooltip=_tooltip(e, about))
+    if link:
+        _open_pr(url, sub)
+    if done:
         _claude_item(f"{sub}Open in Claude", _status_prompt(f"Let's look at the PR {url}.", url), e)
     elif st.get("pr_url") and st.get("head_sha"):
         # A parked review is still owed (on hold until CI passes, say); the rest need

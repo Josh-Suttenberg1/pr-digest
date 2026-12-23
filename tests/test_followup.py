@@ -251,7 +251,7 @@ class NoReplyMenuTest(unittest.TestCase):
     def test_done_as_asked_offers_nothing_to_send(self):
         out = self.render([self.job("j1", None)])
         self.assertNotIn("Claude drafted", out)
-        self.assertIn("--Read Claude's follow-up", out)
+        self.assertIn("--Open PR", out)
 
     def test_the_menu_never_posts_a_reply(self):
         import tempfile
@@ -260,7 +260,7 @@ class NoReplyMenuTest(unittest.TestCase):
             reply = Path(tmp) / "j2.reply.md"
             reply.write_text("@a the check still misses zh_TW.\n\nDrafted with Claude 🤖\n")
             out = self.render([self.job("j1", None), {**self.job("j2", str(reply)), "verdict": "partly"}])
-        self.assertIn("--Read Claude's follow-up and send its reply", out)
+        self.assertIn("--Open PR", out)
         for gone in ("param1=post", "Post", "Edit first", "Drafted reply"):
             self.assertNotIn(gone, out)
         self.assertIn("x.js:3 · code changed · partly | href=https://github.com/avetta/r/pull/1#discussion_r1", out)

@@ -47,13 +47,39 @@ pr-reviewer uses, in this order of authority:
 
 Priorities: correctness first, then cross-file invariants and boundaries (the v1/v2
 boundary, error handling at service edges, producer/consumer contracts), then data-access
-efficiency, then style as nits. Always blocking: v2 code in a v1 path or the reverse,
-Mongo writes in local, test or script code, `--force` pushes or `--no-verify` in scripts.
+efficiency, then style as nits. Blocking: a missed acceptance criterion, a bug in
+normal use, lost or corrupted data, a breaking API change, a security flaw the change
+introduces, a broken build or test, and mixed API versions as
+~/avetta/.claude/agents/pr-reviewer.md section 3 defines them (calling another version's
+service is fine).
 
 Every new finding proposes its fix and carries evidence a verifier can re-check: the
 `file:line` at {new_short} and what it shows. Settle a question from the code or drop it;
-never ask the author to confirm something the code can answer. Don't repeat an earlier
+never ask the author to confirm something the code can answer. A missing test is always a
+suggestion, and is raised only when you can name the break it would catch. Don't repeat an earlier
 finding, and don't raise what a reviewer's open comment already raised.
+
+## What to post now
+
+@{me} posts the review from this draft, so write what it would say at {new_short}.
+
+These findings are in files the changes don't touch. They are still open; don't judge them,
+only write their comments:
+
+{untouched}
+
+- "comments_to_post": one entry for every earlier finding that is still open (judged "partly"
+  or "not", and every one in the list just above). Each new finding carries its own "comment".
+- A comment is addressed to the author, in plain English, at most 5 sentences: what's wrong
+  now, then the fix. For a "partly" finding, only what is left. It starts with
+  "Blocking (<type>): ", "Suggestion (<type>): " or "Nit (<type>): ", the type in lower
+  case with hyphens, or with "Product question: " or "Code question: " for a decision.
+- When an open review comment above already raises the finding, make its "text" empty, so it
+  isn't posted twice.
+- "review_body": one or two sentences to the author on where the PR stands now. Don't count,
+  name or hint at open issues, don't say whether it's approved, and leave out merge or
+  deploy order.
+- No footer, and no mention of the draft, this check or Claude.
 
 ## Reading the code
 
@@ -76,10 +102,14 @@ Output ONLY a JSON object, no prose, no code fences:
   "new_findings": [{{"severity": "blocking" | "suggestion" | "nit" | "decision",
                     "path": "<path>", "line": 0,
                     "text": "**<Type>** · <claim, at most 70 characters>. <What goes wrong because of it.> *Fix:* <change>.",
-                    "evidence": "<file:line at {new_short} and what it shows>"}}]}}
+                    "evidence": "<file:line at {new_short} and what it shows>",
+                    "comment": "<the comment to post for it>"}}],
+  "comments_to_post": [{{"id": "<the finding's id>", "text": "<the comment, or empty>"}}],
+  "review_body": "<one or two sentences>"}}
 Every finding and comment listed above gets exactly one entry. "new_findings" is empty
 when the changed lines are clean.
 
 `<Type>` in a new finding's text is one of: Bug, Behavior change, Contract, Data, Security,
-Performance, Test gap, Docs, Convention. Write the text in plain sentences a person can read
+Performance, Observability, Design, Test gap, Convention, Jira drift, Docs (each defined in
+~/avetta/.claude/agents/pr-reviewer.md section 7). Write the text in plain sentences a person can read
 without the code open: say what goes wrong, not only which symbol is involved.

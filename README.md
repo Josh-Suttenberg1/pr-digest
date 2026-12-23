@@ -195,10 +195,14 @@ Kyler**, **Ready** on yours. A review's action names its draft only when it isn'
 ready ("First review (draft failed)"). The title leads with its ticket key (the first of
 several as "WS-5340 +2"; "#919", the PR number, when the title has none), and only
 the words after the key are cut to fit. Hovering a row shows its full title and why it has its dot. A row
-opens its PR, except a Replies to you row, which opens its follow-up page, or the
-newest reply until Claude's report is written. That page starts with a short timeline of
-what happened on the PR, with each message as one line that opens to its full text, from the events the watcher saves per PR (`watcher/history.py`;
-`bin/watcher history '<repo>#<n>'` prints them all). Every line in a submenu does something
+opens its draft, the one page Claude keeps for the PR, and **Open PR** in the submenu opens
+the PR: the review draft for a review you owe (what it proposes comes first), the follow-up page once the author answered you,
+Claude's take on the comments on yours. Until there is a draft it opens the newest reply, the
+comment to answer, or the PR. Notifications open the same page. The follow-up page starts with
+what to do and what happened since your last review, then each of your comments beside the author's reply, both linked, then what
+else changed and who asked for it (`watcher/for_you.py`). Claude's full check and the PR's
+timeline, from the events the watcher saves per PR (`watcher/history.py`;
+`bin/watcher history '<repo>#<n>'` prints them all), fold away below. Every line in a submenu does something
 when clicked: it opens a review, comment, reply, fix or page, or runs an action; facts
 with nothing to open (an auto-fix's steps, a reply as posted, what holds an approval
 back) are on hover instead. A Jira story or a ticket with several PRs shows as a
@@ -232,8 +236,7 @@ What each kind of row means:
        🔴: a mention, a re-request, or an answer to (or code change under) any of your
        comments, blocking or not. The watcher
        drafts a reply to each response and each mention, and the submenu lists them,
-       then **Read Claude's follow-up** (named "… and re-approve" or "… and send its
-       reply" when its page carries that button) and **Open in Claude**. A response line opens
+       then **Open PR** and **Open in Claude**. A response line opens
        the author's exact reply (or, when they only pushed, the fix) and ends "· fixed
        in abc1234" when Claude found the commit that addressed your comment; hovering it
        shows 💬 their reply, 🔧 each fixing commit's diff scrolled to the line, and ↩︎
@@ -248,14 +251,19 @@ What each kind of row means:
        became of it (✅ fixed, ↪️ moved to a ticket, ✋ pushed back, 🔀 done another way,
        🌓 partly done, ❓ asked you something, ❌ fix looks wrong, ⏳ not done or
        unanswered). "no reply" means the author changed the code without writing back.
+       A comment that needs your judgment is named in the row ("Your call: Retry is gone
+       (done another way)"), and under its line are what the author did and your choice.
+       When the author did it another way or in part, Claude judges the answer in the draft
+       (is the problem solved, what does their way cost, accept or ask for more). Approve is
+       then only on that page, whose top box holds the analysis, and not at all for a blocking comment.
      - A review you owe is a PR you haven't reviewed yet (or whose review of yours was
        dismissed): one that requests you, or a teammate's (`[triage] team`) that
        doesn't: `Dwight opened it · 0 of 2 approvals · 7d`, aged from when the PR was
        opened (or last marked ready for review). Its color counts from when it landed
        on you. 🟡 when stalled: waiting more than `[priority] stale_after_days`,
        under the required approvals, and at most `max_engaged_for_stale` others
-       engaged. 🟢 otherwise. Each row has its review draft's status and actions: **Read
-       draft**, **Open in Claude**, and **Re-run review** only when the draft is for an
+       engaged. 🟢 otherwise. Each row has its review draft's status and actions: **Open
+       PR** (the row opens the draft), **Open in Claude**, and **Re-run review** only when the draft is for an
        older commit or the last run failed (a current draft is kept up to date by the
        auto-drafter, which also retries a run that failed for a transient reason, such
        as the API or network dropping, up to twice).
@@ -297,7 +305,7 @@ typed issues, decisions, gates and acceptance criteria. The reviewer's evidence 
 verifier's table go to Claude's copy in `notes/<KEY>-<repo>.md` beside it.
 
 Review drafts and follow-up reports open as rendered pages in your browser
-(**📖 Read draft**, via `review/view_draft.py`; nothing leaves your machine). The page's
+(click the row; via `review/view_draft.py`; nothing leaves your machine). The page's
 **Discuss with Claude** button opens a Claude Code session (iTerm, or Herdr) primed on that
 draft, once you register the `prdigest://` link handler: run `url-handler/install.sh`
 (`--remove` to undo).
@@ -325,7 +333,7 @@ clicking one of your PRs' opens a Claude session on its comments (a
 `prdigest://respond` link, so it needs the link handler above). A follow-up or
 mention waits until Claude's drafted replies are written, then opens them as a page;
 if the drafts don't come within 30 minutes it goes out linking to the comment on
-GitHub. A re-request on its own opens the PR. Every notification the
+GitHub. A re-request on its own opens the review draft, or the PR when it has none. Every notification the
 watcher sends is logged to `~/.cache/pr-digest/watcher.log`.
 
 **Comments on your PRs come with Claude's take.** Each comment newly waiting on you
@@ -336,7 +344,7 @@ pushes back with the reason, or says it needs your call and what to decide, and 
 suggested reply. The PR's row shows "Claude is drafting replies" with no dot until
 they're written; then the dot and the popup arrive together, and the popup opens a
 Claude session on the PR. In the menu each comment's line ends with Claude's stance
-("Claude agrees to change it"), "Read Claude's take" opens the write-up, and "Go through
+("Claude agrees to change it"), the row opens the write-up, and "Go through
 these with Claude" starts a session that already has every take. The menu never posts a
 reply. The write-up's page has **Send this reply**, which posts exactly the text it shows,
 except when Claude agrees to a change: a reply promising a change nobody has made goes
@@ -477,10 +485,11 @@ In a Claude session, `/review-batch` with the pasted list runs it and shows the 
 A draft holds everything the review process needs (issues with evidence, gates, acceptance
 criteria, what the reviewer read). What you're shown is its **brief** (`review/brief.py`,
 written to `output/briefs/<draft>.md`): the TL;DR, the Summary, and "What I propose", the
-proposed action and the exact comments to post. A draft an update review extended shows
-what's still open at the current head, in full, with the proposed comments whose issues
-are all unresolved (the verdict too, when nothing was resolved and nothing new came up). The draft page (Read
-draft, review-batch links) renders the brief with a Full draft link; the Herdr viewer beside
+proposed action and the exact comments to post. An update review writes a new proposal for
+its head: request changes while anything blocking is open, else approve, with the comment
+for each issue still open. (A draft updated before it did that shows what's still open and
+the earlier comments that still hold.) The draft page (a menu
+row, review-batch links) renders the brief with a Full draft link; the Herdr viewer beside
 a session (`bin/show-draft`, Open in Claude) shows the brief too.
 
 In Herdr, Cmd-clicking one of those draft links shows the brief in the file-viewer beside
@@ -652,10 +661,10 @@ reply** for a drafted reply, the same **Approve** / **Re-approve**, and **Post r
 coworker's review draft.
 
 **Approve, at the top of a coworker's review draft.** With nothing open in the draft it
-posts a plain approval: no comments, no body. With findings, **Approve with N
-comments** writes the comments (about a minute) and posts them with the approval, in one
-click. To read or pick them first, use **Prepare comments to post**; the button then posts
-the ones you ticked, or all of them if you ticked none. The button then turns
+posts a plain approval: no comments, no body. With findings, there is no
+Approve button until **Prepare comments to post** has written the comments and the page
+shows their text; **Approve with N comments** then posts the ones you ticked, or all of
+them if you ticked none. The button then turns
 into **✓ Approved**, linked to the review, or says why it didn't post. The PR leaves your
 reviews in the menu right away and its notification is withdrawn. The click goes to a
 small helper on this machine (`review/page_server.py install`, started by launchd per

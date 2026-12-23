@@ -97,7 +97,9 @@ def _words(job: dict) -> str:
 def status(needs_: dict | None, jobs: list[dict]) -> dict | None:
     """Whether your approval is one click away. Pure. None when `needs_` is None, or when
     no follow-up has answered anything it asks for yet (there's nothing to say).
-    Otherwise {"ready", "verb", "head", "pr_id", "repo", "why", "covered", "label", "what"}:
+    Otherwise {"ready", "read_first", "verb", "head", "pr_id", "repo", "why", "covered", "label", "what"}:
+    `read_first` is the follow-up page Claude's analysis has to be read on before approving
+    ('' when none does);
     `why` names what holds it back ('' when ready); `covered` is {"change_request": bool,
     "blocking": n, "comments": n}, what the follow-ups found addressed, which `what`
     says in words; `label` is "Ready to approve" or "Ready to re-approve"."""
@@ -123,11 +125,12 @@ def status(needs_: dict | None, jobs: list[dict]) -> dict | None:
     if check:
         st = check["standing"]
         if not st["approvable"]:
-            why.append("; ".join(st["reasons"]))
+            why.append("; ".join(standing.why_call(st)))
         covered = {"change_request": bool(needs_["change_request"]),
                    "blocking": sum(t["blocking"] for t in needs_["threads"]),
                    "comments": len(st["items"])}
-        return _status(needs_, why, covered)
+        return _status(needs_, why, covered,
+                       (check.get("report") or "") if st.get("read_first") else "")
 
     if needs_["change_request"]:
         crs = [j for j in pr_jobs if j.get("trigger") == "change_request"
@@ -167,8 +170,8 @@ def status(needs_: dict | None, jobs: list[dict]) -> dict | None:
     return _status(needs_, why, covered)
 
 
-def _status(needs_: dict, why: list[str], covered: dict) -> dict:
-    return {"ready": not why, "verb": needs_["verb"], "head": needs_["head"],
+def _status(needs_: dict, why: list[str], covered: dict, read_first: str = "") -> dict:
+    return {"ready": not why, "read_first": read_first, "verb": needs_["verb"], "head": needs_["head"],
             "pr_id": needs_["pr_id"], "repo": needs_["repo"], "why": "; ".join(why),
             "covered": covered,
             "label": label(needs_["verb"]), "what": what(covered)}

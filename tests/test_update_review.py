@@ -212,8 +212,10 @@ class RunTest(unittest.TestCase):
                     "| 1 | order | CONFIRMED | ok |\n</details>\n")
         out, prompts, verified_paths = self.run_update(answer, verified)
         [prompt] = prompts
-        self.assertIn("id f1:", prompt)
-        self.assertNotIn("id f2:", prompt)                 # other/Thing.scala is untouched
+        judged, rest = prompt.split("## What to post now")
+        self.assertIn("id f1:", judged)
+        self.assertNotIn("id f2:", judged)                 # other/Thing.scala is untouched
+        self.assertIn("id f2:", rest)
         self.assertIn("id 1: @mykal", prompt)
         self.assertIn("Set loses order", verified_paths[0])
         text = self.draft.read_text()
@@ -237,6 +239,39 @@ class RunTest(unittest.TestCase):
         self.assertEqual(out["comment_verdicts"][0]["verdict"], "addressed")
         self.assertEqual(record.load("api", 7, self.index)["head"], NEW)
         self.assertEqual(len(record.parse_findings(text)), 4)
+
+    def test_every_update_proposes_an_action_for_its_own_head(self):
+        answer = {"findings": [{"id": "f1", "status": "partly", "note": "half"},
+                               {"id": "f3", "status": "addressed"}, {"id": "f4", "status": "no_longer_relevant"}],
+                  "comments": [], "review_body": "The guard is close.",
+                  "comments_to_post": [{"id": "f1", "text": "Blocking (bug): Sum() is still missed."},
+                                       {"id": "f2", "text": ""}],
+                  "new_findings": [{"severity": "nit", "path": "a.py", "line": 1, "text": "spacing.",
+                                    "comment": "Nit (convention): one space here."}]}
+        out, _, _ = self.run_update(answer)
+        from review import brief
+        shown = brief.build(self.draft.read_text(), out)
+        self.assertIn("## What I propose\n\n1. **Verdict: request changes, with the 2 comments below.** "
+                      "1 open issue already has a review thread", shown)
+        for text in ("The guard is close.\n\nDrafted with Claude 🤖", "**Post on `svc/Service.scala:10`:**",
+                     "Sum() is still missed.", "one space here."):
+            self.assertIn(text, shown)
+        self.assertNotIn("No action or comment text", shown)
+        # the proposed text is not read back as findings
+        self.assertEqual(len(record.parse_findings(self.draft.read_text())), 4)
+        self.assertEqual(set(brief.full_by_id(self.draft.read_text())), {"f1", "f2", "f3", "f4", "u2222222-1"})
+
+    def test_the_proposed_verdict_follows_what_is_still_open(self):
+        f = {"id": "f1", "n": 1, "severity": "nit", "path": "a", "line": 1, "summary": "s", "status": "not"}
+        self.assertTrue(U.proposal([{**f, "status": "addressed"}], {}, "").startswith("1. **Verdict: approve.**"))
+        self.assertIn("approve, with the 1 comment below", U.proposal([f], {}, ""))
+        self.assertIn("request changes", U.proposal([f, {**f, "id": "f2", "severity": "blocking"}], {}, ""))
+        self.assertIn("Answer the question below first", U.proposal([{**f, "severity": "decision"}], {}, ""))
+
+    def test_your_own_pr_gets_no_review_to_post(self):
+        self.cfg["me"] = "dev"
+        self.run_update({"findings": [], "comments": [], "new_findings": []})
+        self.assertNotIn("Proposed action", self.draft.read_text())
 
     def test_nit_only_new_findings_skip_the_verifier(self):
         answer = {"findings": [], "comments": [],

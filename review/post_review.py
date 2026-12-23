@@ -54,7 +54,7 @@ REF = re.compile(r"\{\{\s*comment\s*:\s*(\d+)\s*\}\}", re.I)
 _OWN_NUMBER = re.compile(r"(?im)^[\s*_\[(]*comment\s*#?(\d+)\b")
 # A plain "comment 3" in running text that isn't already a link.
 _PLAIN_REF = re.compile(r"(?<![\[\w])([Cc]omment\s+#?(\d+))\b(?!\]\()")
-# The label a prepared comment leads with, and any "(pre-existing)" qualifier.
+# The label a prepared comment leads with, and any "(pre-existing, bug)" qualifier.
 _LEAD_LABEL = re.compile(
     r"^\s*\**\s*(blocking|suggestion|nit|product question|code question)"
     r"((?:\s*\([^)\n]{1,40}\))?)\s*:\s*\**\s*", re.I)
@@ -207,33 +207,6 @@ def approve_plain(draft: Path, head: str, expect_sha: str, cfg: dict | None = No
             return 1
 
 
-def approve_with_comments(draft: Path, expect_sha: str, cfg: dict | None = None,
-                          claude=None, gh=None, run=subprocess.run) -> int:
-    """One click: write the draft's comments if they aren't written yet, then approve with
-    all of them. Refuses when the draft changed since the page showed it (`expect_sha`,
-    the hash of its text) and for everything `prepare` and `post` refuse."""
-    from watcher import followup
-    cfg = cfg or settings.load()
-    # Its own lock: `post` takes the review lock, and a second click has to wait out the
-    # writing too, or it would write and post a second set.
-    with followup.post_lock(f"approve-{draft.stem}"):
-        try:
-            if text_sha(draft.read_text(errors="replace")) != expect_sha:
-                raise PostError("the draft changed after the page opened; reopen it")
-            if not current(draft):
-                notify.banner("✍️ Approving", draft.stem,
-                              "Writing the comments first, about a minute.", run=run)
-                prepare(draft, cfg, claude)
-            raw, data = read_current(draft)
-            if not data:
-                raise PostError("the draft changed while its comments were being written")
-        except Exception as exc:  # noqa: BLE001 — every failure gets a banner
-            _failed("⚠️ Not approved", draft, exc, run)
-            return 1
-        return post(draft, [c["n"] for c in data["comments"]], "APPROVE", text_sha(raw), cfg,
-                    gh, run)
-
-
 PROMPT = """You turn a code-review draft into the inline comments the PR's author will read.
 
 The draft below was written for the reviewer (@{me}), not for the author (@{author}). Write
@@ -245,25 +218,27 @@ Rules:
 - Address the author directly, plain English, at most 5 sentences. Lead with what's wrong,
   then the concrete fix. Keep code spans and file:line references accurate.
 - Strip reviewer-facing meta: no "I verified", "as you asked", evidence logs, cost or verifier
-  notes, mentions of the draft or of Claude, and no "**Bug** ·"-style type label at the start
-  of a finding.
+  notes, mentions of the draft or of Claude. The draft's "**Bug** ·"-style type goes in the
+  label (below), never in the comment's text.
 - When a comment refers to another finding in the list, write {{{{comment:N}}}} with that
   finding's number, e.g. "the same fix as {{{{comment:2}}}}". Never write "comment N", "see
   above" or "as I said" without the placeholder: posting numbers the comments and turns
   each placeholder into a link. Don't number the comments yourself.
-- Every comment starts with the label word for its finding's severity, no emoji:
-  "Blocking: " (blocking), "Suggestion: " (suggestion), "Nit: " (nit). A decision
+- Every comment starts with the label word for its finding's severity, then the finding's
+  type from the draft in lower case with hyphens, in parentheses, no emoji: "Blocking (bug): " (blocking),
+  "Suggestion (test-gap): " (suggestion), "Nit (docs): " (nit). Leave the parentheses out
+  when the draft gives the finding no type. A decision takes no type: it
   starts with "Product question: " when it asks how the feature should behave, or
   "Code question: " when it asks why the author wrote the code this way; say what needs
   deciding and the options.
 - A finding about a problem the PR didn't introduce (the draft says "pre-existing") puts
-  "(pre-existing)" after the label word ("Suggestion (pre-existing): "), then one clause on
+  "pre-existing" before the type ("Suggestion (pre-existing, bug): "), then one clause on
   why it's raised on this PR. A blocking one says how the PR makes it worse; any other says
   a follow-up ticket is fine.
 - Never ask the author to confirm something; state the finding.
 - Never a bare acceptance-criteria label: write "AC-02 (what it says)".
-- When the draft's "Decisions for you" already proposes a finding's comment text, use that
-  text, without its footer.
+- When the draft's first "Proposed action and comments", or else its "Decisions for you",
+  already proposes a finding's comment text, use that text, without its footer, adding the type to its label when it's missing.
 - Don't relay other reviewers' points or approval counts.
 - Don't add a signature or footer.
 

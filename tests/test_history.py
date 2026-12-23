@@ -101,13 +101,18 @@ class TrailTest(unittest.TestCase):
         return h.trail(h.from_snapshot(pr or snapshot(), True, ""), "me", "dev", {"tank": "Tank"})
 
     def test_it_tells_the_story_in_a_few_steps(self):
-        self.assertEqual([(s["who"], s["what"], s["messages"]) for s in self.steps()], [
+        self.assertEqual([(s["who"], s["what"], [m["text"] for m in s["messages"]]) for s in self.steps()], [
             ("dev", "opened the PR", []),
             ("You", "approved, with 1 comment", ["nit: no test here", "Looks good."]),
             ("Tank", "requested changes", ["**Decision:** Request changes\n**Clears with:** a test"]),
             ("dev", "pushed 2 commits", []),
             ("dev", "replied to you and Tank", ["Good catch, added.", "@tank Thanks, fixed."]),
             ("dev", "asked for your review", [])])
+
+    def test_each_message_links_to_its_comment_and_says_who_it_answers(self):
+        page = h.trail_html(self.steps())
+        self.assertIn(f'<a class="open" href="{URL}#c5"', page)
+        self.assertIn("to you", page)
 
     def test_comment_text_is_escaped(self):
         pr = snapshot(issue_comments=[comment(9, "dev", "2026-12-18T10:00:00Z", "<script>x</script>")])
@@ -156,16 +161,54 @@ class SnapshotTest(unittest.TestCase):
 
 
 class PageTest(unittest.TestCase):
-    def test_the_row_opens_the_check_then_the_newest_report_then_nothing(self):
+    def test_a_pr_has_one_page_the_check_then_its_reports_then_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
             a, b = Path(tmp) / "a.md", Path(tmp) / "b.md"
             a.write_text("a"), b.write_text("b")
-            jobs = [{"status": "ready", "report": str(a), "created_at": "2026-12-01"},
-                    {"status": "running", "created_at": "2026-12-02"}]
-            self.assertEqual(menu.followup_page_link({"report": str(b)}, jobs, URL),
-                             view_draft.open_url(URL, b))
-            self.assertEqual(menu.followup_page_link(None, jobs, URL), view_draft.open_url(URL, a))
-            self.assertEqual(menu.followup_page_link(None, jobs[1:], URL), "")
+            jobs = [{"status": "ready", "report": str(a)}, {"status": "running"}]
+            cfg = {"watcher": {"reports_dir": tmp}}
+            with mock.patch.object(menu.settings, "load", return_value=cfg):
+                def link(js, check=None):
+                    return menu._page_link(URL, "ABC-1: t", js, check)
+                self.assertEqual(link(jobs, {"report": str(b)}), view_draft.open_url(URL, b))
+                self.assertEqual(link(jobs), view_draft.open_url(URL, a))
+                self.assertEqual(link(jobs[1:]), "")
+                joined = Path(tmp) / "api-7-responses.md"
+                self.assertEqual(link(jobs + [{"status": "ready", "report": str(b)}]),
+                                 view_draft.open_url(URL, joined))
+                self.assertIn("ABC-1", joined.read_text())
+            # the notification opens the page the row opens
+            from watcher import __main__ as W, followup
+            pr = {"id": "P", "kind": "others", "url": URL, "repo": "api", "number": 7, "title": "t"}
+            check = {"id": "s", "pr": {"id": "P"}, "trigger": "settle", "status": "ready",
+                     "report": str(b), "standing": {"label": "quick"}}
+            with mock.patch.object(followup, "all_jobs", return_value=[check]):
+                self.assertEqual(W.notification_href(pr, jobs, cfg, False), view_draft.open_url(URL, b))
+
+    def test_a_bare_rerequest_opens_the_review_draft(self):
+        from watcher import __main__ as W
+        with tempfile.TemporaryDirectory() as tmp:
+            draft = Path(tmp) / "ABC-1-api.md"
+            draft.write_text("x")
+            pr = {"id": "P", "kind": "others", "url": URL, "repo": "api", "number": 7}
+            with mock.patch("review.record.load", return_value={"draft": str(draft)}):
+                self.assertEqual(W.notification_href(pr, [], {}, False), view_draft.open_url(URL, draft))
+
+    def test_the_checks_page_carries_the_prs_mentions_and_replies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            m = Path(tmp) / "m.md"
+            m.write_text("Sam asks about paging")
+            base = {"pr": {"id": "P"}, "head": "h", "status": "ready"}
+            check = {**base, "id": "s", "trigger": "settle", "report": f"{tmp}/s.md"}
+            jobs = [check, {**base, "id": "m", "trigger": "mention", "actor": "sam", "report": str(m)},
+                    {**base, "id": "r", "trigger": "reply", "reply_file": "/r"},
+                    {**base, "id": "quiet", "trigger": "reply"},
+                    {**base, "id": "old", "trigger": "reply", "reply_file": "/r", "status": "posted", "head": "g"},
+                    {**base, "id": "other", "trigger": "mention", "pr": {"id": "Q"}}]
+            with mock.patch("watcher.followup.all_jobs", return_value=jobs), \
+                    mock.patch("watcher.followup.job_for_report", return_value=check):
+                self.assertEqual([j["id"] for j in view_draft.page_jobs(Path(f"{tmp}/s.md"))], ["s", "m", "r"])
+                self.assertIn("Sam asks about paging", view_draft.more_reports(Path(f"{tmp}/s.md")))
 
     def test_an_opened_page_carries_approve_only_when_ready(self):
         saved = {"prs": {"P": {"repo": "api", "number": 7, "approval": {}}}}

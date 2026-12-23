@@ -41,7 +41,7 @@ _ALIASES = {"nit": "nit", "nitpick": "nit", "minor": "nit",
 #     "Comment #3: ", "3. ", "#3 "
 #   - the label word: "Product question" and "Code question" are both questions
 #   - an optional qualifier: ", non-blocking" or any short parenthetical, such as
-#     "(pre-existing)" or "(pre-existing, follow-up)"; the label's kind stands, so
+#     "(test-gap)" or "(pre-existing, bug)"; the label's kind stands, so
 #     "Blocking (pre-existing):" is blocking
 #   - ":", a closing bracket, or a dash followed by a space ("Nit — rename it")
 # "Nit picking aside" and "2 calls here" don't match.

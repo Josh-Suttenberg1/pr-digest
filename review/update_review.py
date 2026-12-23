@@ -127,8 +127,8 @@ def to_judge(findings: list[dict], delta: dict) -> tuple[list[dict], list[dict]]
 
 def build_prompt(pr: dict, delta: dict, judge: list[dict], comments: list[dict],
                  old_head: str, new_head: str, clone: Path, me: str,
-                 full: dict[str, str] | None = None) -> str:
-    """`full` is each finding's whole text by id (brief.full_by_id); a finding missing
+                 full: dict[str, str] | None = None, untouched: list[dict] = ()) -> str:
+    """`untouched` are the open findings in files the changes don't touch. `full` is each finding's whole text by id (brief.full_by_id); a finding missing
     from it falls back to the record's summary, which is cut short."""
     def finding_line(f):
         where = f"`{f['path']}:{f['line']}`" if f.get("path") and f.get("line") else (
@@ -158,6 +158,7 @@ def build_prompt(pr: dict, delta: dict, judge: list[dict], comments: list[dict],
                         if delta.get("truncated") else ""),
         findings="\n".join(finding_line(f) for f in judge) or "(none)",
         comments="\n\n".join(comment_block(c) for c in comments) or "(none)",
+        untouched="\n".join(finding_line(f) for f in untouched) or "(none)",
         elm_rules=elm, clone=clone)
 
 
@@ -190,8 +191,12 @@ def parse_result(text: str, finding_ids: list[str], comment_ids: list[int]) -> d
                 line = None
             new.append({"severity": f["severity"], "path": str(f.get("path") or "") or None,
                         "line": line, "text": re.sub(r"\s+", " ", str(f["text"])).strip(),
-                        "evidence": str(f.get("evidence") or "").strip()})
-    return {"findings": findings, "comments": comments, "new_findings": new}
+                        "evidence": str(f.get("evidence") or "").strip(),
+                        "comment": str(f.get("comment") or "").strip()})
+    post = {str(c.get("id")): str(c.get("text") or "").strip()
+            for c in data.get("comments_to_post") or [] if isinstance(c, dict)}
+    return {"findings": findings, "comments": comments, "new_findings": new, "post": post,
+            "body": str(data.get("review_body") or "").strip()}
 
 
 # Whether a text holds the JSON object the prompt asks for.
@@ -297,13 +302,41 @@ def _cut(text: str, limit: int = 140) -> str:
     return out + "…"
 
 
+def proposal(findings: list[dict], texts: dict[str, str], body: str) -> str:
+    """The proposed action at the new head, and the exact text to post: request changes while
+    anything blocking is open, else approve, with a comment per open finding. `texts` maps a
+    finding's id to its comment: '' when an open thread already raises it, and a finding
+    with none falls back to its own summary."""
+    left = sorted((f for f in findings if f.get("status", "open") in rec_mod.OPEN),
+                  key=lambda f: list(rec_mod.MARKS).index(f["severity"]))
+    post = [(f, texts.get(f["id"], f["summary"])) for f in left]
+    raised = sum(1 for _, text in post if not text)
+    post = [(f, text) for f, text in post if text]
+    verdict = "request changes" if any(f["severity"] == "blocking" for f in left) else "approve"
+    extra = f", with the {_plural(len(post), 'comment')} below" if post else ""
+    again = (f" {_plural(raised, 'open issue')} already {'has' if raised == 1 else 'have'} a "
+             "review thread, so nothing new is posted there." if raised else "")
+    asks = (" Answer the question below first, since it can change this."
+            if any(f["severity"] == "decision" for f, _ in post) else "")
+    footer = "\n\nDrafted with Claude 🤖"
+    out = [f"1. **Verdict: {verdict}{extra}.**{asks}{again}"]
+    if body:
+        out[0] += f" Review body:\n\n---\n{body}{footer}\n\n---"
+    for n, (f, text) in enumerate(post, 2):
+        where = f"`{f['path']}{':' + str(f['line']) if f.get('line') else ''}`" if f.get("path") else "the PR"
+        out.append(f"{n}. **Post on {where}:**\n\n---\n{text}{footer}\n\n---")
+    return "\n".join(out)
+
+
 def section(pr: dict, old_head: str, new_head: str, delta: dict, line: str,
             earlier: list[dict], judged: dict[str, dict], comments: list[dict],
             verdicts: dict[int, dict], new_block: str, details: str,
-            nick: dict[str, str]) -> str:
+            nick: dict[str, str], proposed: str = "") -> str:
     out = [rec_mod.UPDATE_START,
            f"## Update since `{old_head[:7]}` · head `{new_head[:7]}` · "
            f"{datetime.now():%Y-%m-%d %H:%M}", "", line, ""]
+    if proposed:
+        out += [f"### {brief.PROPOSED}", "", proposed, ""]
     if earlier:
         out.append("### Earlier findings")
         for f in earlier:
@@ -370,8 +403,9 @@ def run(rec: dict, pr: dict, delta: dict, old_head: str, new_head: str, clone: P
     findings = [dict(f) for f in rec.get("findings") or []]
     judge, untouched = to_judge(findings, delta)
     comments = comments_on_changes(threads, delta, pr.get("author") or "")
+    full = brief.full_by_id(Path(rec["draft"]).read_text())
     prompt = build_prompt(pr, delta, judge, comments, old_head, new_head, clone, cfg["me"],
-                          brief.full_by_id(Path(rec["draft"]).read_text()))
+                          full, untouched)
     env1 = claude(prompt)
     try:
         result = parse_result(env1["result"], [f["id"] for f in judge], [c["id"] for c in comments])
@@ -411,9 +445,17 @@ def run(rec: dict, pr: dict, delta: dict, old_head: str, new_head: str, clone: P
                   + len(untouched))
     line = summary_line(old_head, delta.get("commits"), judged, still_open, comments,
                         result["comments"], len(kept), nick)
+    proposed = ""
+    if pr.get("author") != cfg["me"]:   # nobody posts a review on their own PR
+        texts = {**{f["id"]: full[f["id"]] for f in earlier if full.get(f["id"])}, **result["post"]}
+        by_place = {(f["path"], f["line"]): f["comment"] for f in new if f["comment"]}
+        texts.update({f["id"]: by_place[f["path"], f["line"]] for f in kept
+                      if (f["path"], f["line"]) in by_place})
+        proposed = proposal(findings + kept, texts, result["body"])
+
     def written(verification: str) -> str:
         return section(pr, old_head, new_head, delta, line, earlier, judged, comments,
-                       result["comments"], new_block, verification, nick)
+                       result["comments"], new_block, verification, nick, proposed)
 
     # The draft gets the readable section; Claude's copy also keeps the verifier's table.
     draft = Path(rec["draft"])

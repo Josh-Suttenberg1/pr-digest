@@ -472,28 +472,11 @@ def hold_for_drafts(notes: list[tuple[dict, str, str, list[dict]]], pending: dic
     return out
 
 
-def _report_page(pr: dict, ready: list[dict], cfg: dict) -> str:
-    """Claude's drafted replies for a PR as a prdigest://open link (review/view_draft.py
-    open_url), whose handler checks the PR is still open before rendering the page.
-    Several reports are joined into <repo>-<n>-responses.md in the reports folder first."""
-    from review import view_draft
-    ready = sorted(ready, key=lambda j: (j.get("trigger") != "mention", not j.get("blocking")))
-    if len(ready) == 1:
-        md = Path(ready[0]["report"])
-    else:
-        md = settings.path_of(cfg["watcher"]["reports_dir"]) / f"{pr['repo']}-{pr['number']}-responses.md"
-        parts = [f"# Claude's drafted replies: {render.heading(pr)}", "", f"🔗 {pr['url']}", ""]
-        for j in ready:
-            parts += ["---", "", Path(j["report"]).read_text(errors="replace"), ""]
-        md.write_text("\n".join(parts))
-    return view_draft.open_url(pr["url"], md)
-
-
 def notification_href(pr: dict, pr_jobs: list[dict], cfg: dict, dry_run: bool) -> str:
-    """Where clicking the notification goes, always somewhere that exists: Claude's
-    drafted replies as a page, for comments on your PR or a follow-up or mention on
-    someone else's; with no drafts ready, your PR opens a Claude session on its
-    comments, and a re-request or responses whose drafts failed open GitHub."""
+    """Where clicking the notification goes, always somewhere that exists: the PR's draft,
+    the page its menu row opens (followup.page_link). With none ready, your PR opens a
+    Claude session on its comments, responses whose drafts failed open GitHub, and a bare
+    re-request opens the review draft, or the PR when it has none."""
     ready = [j for j in pr_jobs if j.get("status") == "ready" and j.get("report")
              and Path(j["report"]).exists()]
     if pr["kind"] == "mine" and not ready:
@@ -502,8 +485,16 @@ def notification_href(pr: dict, pr_jobs: list[dict], cfg: dict, dry_run: bool) -
     if ready:
         if dry_run:
             return f"(page of Claude's drafted replies: {', '.join(j['report'] for j in ready)})"
-        return _report_page(pr, ready, cfg)
+        from watcher import standing
+        check = standing.latest(pr_jobs) or standing.latest(
+            [j for j in followup.all_jobs() if (j.get("pr") or {}).get("id") == pr.get("id")])
+        return followup.page_link(pr, pr_jobs, check, cfg)
     first = next((j.get("url") for j in pr_jobs if j.get("url")), None)
+    if not first:
+        from review import record, view_draft
+        draft = Path((record.load(pr["repo"], pr["number"]) or {}).get("draft") or "/none")
+        if draft.is_file():
+            return view_draft.open_url(pr["url"], draft)
     return first or pr["url"]
 
 

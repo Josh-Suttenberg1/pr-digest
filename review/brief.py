@@ -7,15 +7,16 @@ issues with evidence, pre-merge gates, acceptance criteria, what the reviewer re
 brief keeps three things from it, in its own words:
 
   - the heading, links to the PR and its Jira ticket, and the TL;DR
-  - the Summary
   - "What I propose": the draft's "Decisions for you" section, which holds the proposed
     action (approve, comment, request changes) and the exact text of each comment
     proposed for posting
+  - the Summary
 
 A draft that an update review has since extended (the `<!-- update:start -->` block,
 review/record.py) has decisions written for an older head. Its brief shows the update's
-one-line summary, the findings still open at the current head, and the decisions that
-still hold (`standing_decisions`): a comment while every finding it covers is unresolved,
+one-line summary and the action and comments it proposes; an update without a proposal
+shows the findings still open at the current head, and the decisions that
+still hold when the update proposed nothing itself (`standing_decisions`): a comment while every finding it covers is unresolved,
 the verdict and its review body only while nothing was resolved and nothing new came up.
 Which findings are open comes from the PR's record; their text comes from the draft,
 because the record keeps only the first 240 characters.
@@ -37,6 +38,9 @@ import settings  # noqa: E402
 from review import record as review_record  # noqa: E402
 
 OUT_DIR = settings.REPO_DIR / "output" / "briefs"
+
+# The update section's heading for what to post at its head (review/update_review.py).
+PROPOSED = "Proposed action and comments"
 
 _UPDATE = re.compile(re.escape(review_record.UPDATE_START) + r"(.*?)"
                      + re.escape(review_record.UPDATE_END), re.S)
@@ -216,18 +220,14 @@ def build(text: str, rec: dict | None = None, cfg: dict | None = None) -> str:
         out.append(tldr.group(0))
         out.append("")
 
-    if secs.get("Summary"):
-        out += ["## Summary", ""]
-        if update:
-            out += ["_Written at the first review; the Updated line above says what changed "
-                    "since._", ""]
-        out += [secs["Summary"], ""]
-
     out += ["## What I propose", ""]
     if update:
+        proposed = sections(update.group(1)).get(PROPOSED)
         rec = review_record.synced(rec) if rec else None
         still = still_open(update.group(1), rec, full_texts(secs))
-        if still:
+        if proposed:
+            out.append(_separate_rules(proposed))
+        elif still:
             out.append("Still open at the current head:")
             out.append("")
             out += still
@@ -238,7 +238,9 @@ def build(text: str, rec: dict | None = None, cfg: dict | None = None) -> str:
             not str(f.get("id", "")).startswith("f") and f.get("status", "open") in review_record.OPEN
             for f in (rec or {}).get("findings") or [])
         kept, every = standing_decisions(secs.get("Decisions for you") or "", rec, has_new)
-        if kept:
+        if proposed:
+            pass   # written for this head, so no earlier decision is needed
+        elif kept:
             note = ("_Written at the first review; every issue is still open, so all of it stands._"
                     if every else "_Written at the first review; only the parts whose issues are "
                     "still open are shown. The rest needs new text for this head._")
@@ -249,6 +251,12 @@ def build(text: str, rec: dict | None = None, cfg: dict | None = None) -> str:
                     "proposal was for an older commit, so it's left out here._"]
     else:
         out.append(_separate_rules(secs.get("Decisions for you") or "No decisions in the draft."))
+    if secs.get("Summary"):
+        out += ["", "## Summary", ""]
+        if update:
+            out += ["_Written at the first review; the Updated line above says what changed "
+                    "since._", ""]
+        out += [secs["Summary"], ""]
     return review_record.restamp("\n".join(out).rstrip() + "\n")
 
 
