@@ -15,10 +15,12 @@ Two sources, both read on every watcher tick:
             written or updated), dismissed (you dismissed the PR's row). `note` adds
             notified (a popup was sent).
 
-Events are keyed by id and written once, so reading the same PR again adds nothing, and
-the first read of a PR backfills it (GitHub's last 100 reviews, comments and other
-events). GitHub gives no time for resolving a thread: it is recorded when the watcher
-sees it, and threads already resolved at the first read are left out.
+Events are keyed by id. Reading the same PR again adds nothing, except that a message whose
+text differs from the saved one (edited on GitHub, or saved cut short) is written again, and
+`load` keeps the last line per id. The first read of a PR backfills it (GitHub's last 100
+reviews, comments and other events). GitHub gives no time for resolving a thread: it is
+recorded when the watcher sees it, and threads already resolved at the first read are left
+out.
 
 `trail` folds the saved events into the few steps a person would tell it in, and
 `trail_html` draws them at the top of a follow-up page (review/view_draft.py). The tool's
@@ -39,7 +41,11 @@ from watcher import state
 DIR = state.WATCHER_DIR / "history"
 TOOL = "claude"
 SHOWN = 7            # steps drawn before the older ones fold away
+ONE_LINE = 100       # a longer message, or one with line breaks, folds to its headline
 JOIN_SECONDS = 600   # a review and the comments sent with it are one step
+_SAYS = ("approved", "changes_requested", "reviewed", "comment", "reply")   # carry a message
+# The footer with whatever wraps it: "*(Drafted with Claude 🤖)*".
+_FOOTER = re.compile(r"(?:^|\n)(?:[^\w\n]|_)*(?:drafted|generated) with claude[^\n]*$", re.I)
 _TOOL_KINDS = ("checked", "drafted", "dismissed", "notified")
 _TIMELINE = {"ReadyForReviewEvent": ("ready", "marked it ready for review"),
              "ConvertToDraftEvent": ("draft", "moved it back to draft"),
@@ -55,27 +61,30 @@ def path_of(repo: str, number: int, folder: Path | None = None) -> Path:
 
 
 def load(repo: str, number: int, folder: Path | None = None) -> list[dict]:
-    """The PR's saved events, oldest first."""
+    """The PR's saved events, oldest first; the last line saved for an id is the one kept."""
     try:
         lines = path_of(repo, number, folder).read_text().splitlines()
     except OSError:
         return []
-    out = []
+    out = {}
     for line in lines:
         try:
-            out.append(json.loads(line))
+            e = json.loads(line)
         except ValueError:   # a line cut off by a crash
             continue
-    return sorted(out, key=lambda e: _ts(e.get("at")))
+        out[e.get("id")] = e
+    return sorted(out.values(), key=lambda e: _ts(e.get("at")))
 
 
 def append(repo: str, number: int, events: list[dict], folder: Path | None = None) -> int:
-    """Save the events not already there; how many were new."""
-    seen = {e.get("id") for e in load(repo, number, folder)}
+    """Save the events not already there, and the messages and commits whose text
+    changed; how many
+    were saved."""
+    seen = {e.get("id"): e.get("text") for e in load(repo, number, folder)}
     new = []
     for e in events:
-        if e["id"] not in seen:
-            seen.add(e["id"])
+        if e["id"] not in seen or (e["kind"] in _SAYS + ("commit",) and e["text"] != seen[e["id"]]):
+            seen[e["id"]] = e["text"]
             new.append(e)
     if new:
         path = path_of(repo, number, folder)
@@ -97,15 +106,21 @@ def _event(id_: str, at, actor: str, kind: str, text: str = "", url: str = "", *
             "url": url or "", **more}
 
 
-def quote(body: str, limit: int = 110) -> str:
-    """The first line of a comment that says something: past a leading @mention and a
-    "Decision:" line, which the event's kind already gives."""
-    lines = [ln for ln in (body or "").splitlines()
-             if ln.strip() and not re.match(r"[\s*_]*decision\b[\s*_]*:", ln, re.I)]
-    if not lines or re.match(r"\W*Drafted with Claude", lines[0]):
-        return ""
+def message(body: str) -> str:
+    """A comment's whole text, as written, without the "Drafted with Claude" footer; ''
+    when nothing else is in it."""
+    text = _FOOTER.sub("", (body or "").strip()).strip()
+    return text if re.search(r"[^\W_]", text) else ""
+
+
+def headline(text: str) -> str:
+    """A message's first line that says something, as plain text: past a "Decision:" line
+    (the step already gives it) and a leading @mention."""
+    lines = [ln for ln in text.splitlines()
+             if ln.strip() and not re.match(r"[\s*_]*decision\b[\s*_]*:", ln, re.I)] or [text]
     lines[0] = re.sub(r"^\s*(?:@[\w-]+[\s,:]*)+", "", lines[0])
-    return comment_kind.summary("\n".join(lines), limit)
+    line = comment_kind.summary("\n".join(lines), len(text) + 1) or " ".join(text.split())
+    return re.sub(r"\[([^\]]+)\]\([^)\s]*\)", r"\1", line).replace("`", "")
 
 
 def from_snapshot(pr: dict, first: bool, now: str) -> list[dict]:
@@ -126,12 +141,12 @@ def from_snapshot(pr: dict, first: bool, now: str) -> list[dict]:
         if r["is_bot"] or r["state"] == "PENDING" or (kind == "reviewed" and not r["body"].strip()):
             continue
         out.append(_event(f"rv:{r['id']}", r["submitted_at"], r["author"], kind,
-                          quote(r["body"]), r["url"], head=r.get("commit") or ""))
+                          message(r["body"]), r["url"], head=r.get("commit") or ""))
     for c in pr.get("issue_comments") or []:
         if not c["is_bot"]:
             to = re.match(r"\W*@([\w-]+)", c["body"])
             out.append(_event(f"ic:{c['id']}", c["created_at"], c["author"], "comment",
-                              quote(c["body"]), c["url"], to=to.group(1) if to else ""))
+                              message(c["body"]), c["url"], to=to.group(1) if to else ""))
     for t in pr.get("threads") or []:
         comments = [c for c in t["comments"] if c.get("review_state") != "PENDING"]
         for i, c in enumerate(comments):
@@ -140,11 +155,11 @@ def from_snapshot(pr: dict, first: bool, now: str) -> list[dict]:
             opener = comments[0]["author"]
             reply = i > 0 and opener != c["author"]
             out.append(_event(f"rc:{c['id']}", c["created_at"], c["author"],
-                              "reply" if reply else "comment", quote(c["body"]), c["url"],
+                              "reply" if reply else "comment", message(c["body"]), c["url"],
                               to=opener if reply else "", inline=True))
         if t["resolved"] and not first and comments:
             out.append(_event(f"rs:{t['id']}", now, t.get("resolved_by") or "", "resolved",
-                              quote(comments[0]["body"]), comments[0]["url"]))
+                              message(comments[0]["body"]), comments[0]["url"]))
     for r in pr.get("review_requests") or []:
         out.append(_event(f"rq:{r['id']}", r["at"], r["by"], "requested", "", pr["url"],
                           to=r["reviewer"]))
@@ -203,16 +218,16 @@ def record_tick(snapshots: list[dict], jobs: list[dict], cleared: dict[str, str]
 
 # --- the short version -----------------------------------------------------------------
 
-_SAYS = ("approved", "changes_requested", "reviewed", "comment", "reply")
 _PLAIN = {k: t for k, t in _TIMELINE.values()}
 _TONE = {"approved": "good", "merged": "good", "changes_requested": "bad", "closed": "bad"}
 
 
 def trail(events: list[dict], me: str, author: str, names=None) -> list[dict]:
-    """The PR's story in steps, oldest first: {at, who, what, quote, url, tone}. Pure.
+    """The PR's story in steps, oldest first: {at, who, what, messages, url, tone}. Pure.
 
     A run of commits by one person is one step. A review and the comments sent with it
-    are one, as are replies sent together. A review request shows only when it asks you,
+    are one, as are replies sent together; `messages` holds all of their texts, the one that
+    matters most to you first. A review request shows only when it asks you,
     and a base-branch merge or a resolved thread not at all."""
     names = names or {}
 
@@ -238,10 +253,10 @@ def trail(events: list[dict], me: str, author: str, names=None) -> list[dict]:
     for g in groups:
         kinds = [e["kind"] for e in g]
         lead = next((e for k in _SAYS[:3] for e in g if e["kind"] == k), g[-1])
-        kind, said = lead["kind"], ""
+        kind, said = lead["kind"], []
         if kind == "commit":
             what = f"pushed {len(g)} commits" if len(g) > 1 else "pushed a commit"
-            said = g[-1]["text"] if len(g) == 1 else ""
+            said = [g[-1]["text"]] if len(g) == 1 else []
         elif kind == "requested":
             what = "asked for your review"
         elif kind in _SAYS:
@@ -259,31 +274,39 @@ def trail(events: list[dict], me: str, author: str, names=None) -> list[dict]:
             pick = (next((e for e in g if e.get("to") == me and e["text"]), None)
                     or (next((e for e in inline if e["text"]), None) if kind != "changes_requested" else None)
                     or (lead if lead["text"] else next((e for e in g if e["text"]), lead)))
-            said, lead = pick["text"], pick
+            said = [e["text"] for e in [pick] + [e for e in g if e is not pick] if e["text"]]
+            lead = pick
         else:
             what = _PLAIN.get(kind) or g[-1]["text"]
         tone = _TONE.get(kind) or ("author" if g[-1]["actor"] == author else "plain")
-        out.append({"at": g[-1]["at"], "who": who(g[-1]["actor"]), "what": what, "quote": said,
+        out.append({"at": g[-1]["at"], "who": who(g[-1]["actor"]), "what": what, "messages": said,
                     "url": lead["url"], "tone": tone, "kinds": kinds})
     return out
 
 
 CSS = """
 .trail { list-style:none; margin:0 0 28px; padding:0; }
-.trail li { position:relative; display:grid; grid-template-columns:9.5em minmax(0,1fr); gap:0 28px;
+.trail > li { position:relative; display:grid; grid-template-columns:9.5em minmax(0,1fr); gap:0 28px;
             padding:0 0 12px; }
-.trail li::before { content:""; position:absolute; left:calc(9.5em + 9px); top:.5em; width:10px;
+.trail > li::before { content:""; position:absolute; left:calc(9.5em + 9px); top:.5em; width:10px;
                     height:10px; border-radius:50%; background:var(--dot, var(--muted)); }
-.trail li:not(:last-child)::after { content:""; position:absolute; left:calc(9.5em + 13px);
+.trail > li:not(:last-child)::after { content:""; position:absolute; left:calc(9.5em + 13px);
                     top:calc(.5em + 14px); bottom:-3px; width:2px; background:var(--border); }
 .trail time { color:var(--muted); font-size:13px; line-height:1.85; text-align:right;
               font-variant-numeric:tabular-nums; }
-.trail .said { color:var(--muted); font-size:14px; display:block; overflow:hidden;
-               text-overflow:ellipsis; white-space:nowrap; }
+.trail .said { color:var(--muted); font-size:14px; overflow-wrap:anywhere; }
+.trail .said > * { margin:.35em 0; } .trail .said a { text-decoration:underline; }
+.trail .said pre { white-space:pre-wrap; }
+.trail details.said { border:0; padding:0; margin:.35em 0; }
+.trail details.said > summary { font-weight:400; margin:0; overflow:hidden; text-overflow:ellipsis;
+                                white-space:nowrap; }
+.trail details.said > summary:hover { color:var(--fg); }
+.trail details.said[open] { padding-bottom:6px; }
+.trail details.said[open] > summary > .short, .trail details.said:not([open]) > summary > .less { display:none; }
 .trail .good { --dot:#1a7f37; } .trail .bad { --dot:#cf222e; } .trail .author { --dot:var(--accent); }
 .trail a { color:inherit; text-decoration:none; } .trail a:hover, .trail a:focus { text-decoration:underline; }
-@media (max-width:600px) { .trail li { grid-template-columns:minmax(0,1fr); padding-left:22px; }
-  .trail li::before { left:0; } .trail li:not(:last-child)::after { left:4px; }
+@media (max-width:600px) { .trail > li { grid-template-columns:minmax(0,1fr); padding-left:22px; }
+  .trail > li::before { left:0; } .trail > li:not(:last-child)::after { left:4px; }
   .trail time { text-align:left; } }
 """
 
@@ -296,13 +319,24 @@ def _when(iso: str) -> str:
     return f"{t:%b} {t.day}, {t:%H:%M %Z}"
 
 
+def _said_html(text: str) -> str:
+    """One message: its headline, which opens to the whole text; or just the text when it
+    is one short line."""
+    from review.view_draft import message_html
+    if "\n" not in text and len(text) <= ONE_LINE:
+        return f'<div class="said">{message_html(text)}</div>'
+    return (f'<details class="said"><summary><span class="short">{html.escape(headline(text))}</span>'
+            f'<span class="less">Show less</span></summary>{message_html(text)}</details>')
+
+
 def trail_html(steps: list[dict]) -> str:
-    """The steps as a small vertical timeline, the older ones folded; '' for none."""
+    """The steps as a small vertical timeline, each message a line that opens to
+    its whole text, the older steps folded; '' for none."""
     if not steps:
         return ""
 
     def item(s: dict) -> str:
-        said = f'<span class="said">“{html.escape(s["quote"])}”</span>' if s["quote"] else ""
+        said = "".join(map(_said_html, s["messages"]))
         text = f'<strong>{html.escape(s["who"])}</strong> {html.escape(s["what"])}'
         if s["url"].startswith("https://"):
             text = f'<a href="{html.escape(s["url"])}">{text}</a>'

@@ -197,7 +197,7 @@ several as "WS-5340 +2"; "#919", the PR number, when the title has none), and on
 the words after the key are cut to fit. Hovering a row shows its full title and why it has its dot. A row
 opens its PR, except a Replies to you row, which opens its follow-up page, or the
 newest reply until Claude's report is written. That page starts with a short timeline of
-what happened on the PR, from the events the watcher saves per PR (`watcher/history.py`;
+what happened on the PR, with each message as one line that opens to its full text, from the events the watcher saves per PR (`watcher/history.py`;
 `bin/watcher history '<repo>#<n>'` prints them all). Every line in a submenu does something
 when clicked: it opens a review, comment, reply, fix or page, or runs an action; facts
 with nothing to open (an auto-fix's steps, a reply as posted, what holds an approval
@@ -617,6 +617,7 @@ The tool exits non-zero with a clear message on:
 |---|---|
 | `gh_prs.py` | Shared fetch/auth logic (used by both front-ends). |
 | `pr_digest.py` | The CLI — prints the digest and writes the dated file. |
+| `claude_run.py` | Every headless `claude -p` run: its environment, launch, and reading its answer. |
 | `gitfetch.py` | `git fetch` into a shared local clone, one job at a time. |
 | `swiftbar_plugin.py` | The SwiftBar menu: fetch, sort into sections, render. |
 | `review/review_pr.py`, `bin/review-pr` | Runs the reviewer and verifier agents and saves the draft. |

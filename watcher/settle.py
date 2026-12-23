@@ -41,7 +41,6 @@ same comment (watcher/autofix.py `assessment`) is reused instead of a new run.
 
 from __future__ import annotations
 
-import json
 import re
 import shutil
 import subprocess
@@ -51,6 +50,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import claude_run  # noqa: E402
 import gitfetch  # noqa: E402
 import settings  # noqa: E402
 from watcher import followup, standing  # noqa: E402
@@ -323,10 +323,7 @@ def own_commits(shas: list[str], merged: list[dict]) -> list[str]:
 
 
 def parse_approve_result(text: str, ids: list[str]) -> dict:
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
-        raise ValueError("no JSON object in the result")
-    data = json.loads(text[start:end + 1])
+    data = claude_run.json_object(text)
     asks = {}
     for a in data.get("asks") or []:
         if isinstance(a, dict) and a.get("id") in ids:
@@ -511,17 +508,12 @@ def eligible(ask: dict, af: dict) -> bool:
 # --- the run ---------------------------------------------------------------------------
 
 
-def _claude(prompt: str, cfg: dict, cwd: Path, allowed: list[str], timeout: int) -> str:
-    argv = ["claude", "-p", "--model", cfg["models"]["followup"], "--output-format", "json",
-            "--permission-mode", "dontAsk", "--strict-mcp-config", "--allowedTools", *allowed,
-            "--disallowedTools", "Write", "Edit", "NotebookEdit", "Bash(gh:*)", "Bash(curl:*)",
-            "Bash(git push:*)", "WebFetch", "WebSearch", "Agent"]
-    proc = subprocess.run(argv, input=prompt, capture_output=True, text=True, cwd=str(cwd),
-                          env=followup._env(), timeout=timeout)
-    envelope = json.loads(proc.stdout or "{}")
-    if envelope.get("is_error") or not envelope.get("result"):
-        raise RuntimeError(f"claude failed: {str(envelope.get('result') or proc.stderr)[:200]}")
-    return envelope["result"]
+def _claude(prompt: str, cfg: dict, cwd: Path, allowed: list[str], timeout: int,
+            keys: tuple[str, ...]) -> str:
+    """Claude's answer: its last message with a JSON object holding one of `keys`."""
+    return claude_run.run(prompt, model=cfg["models"]["followup"], timeout=timeout, cwd=cwd,
+                          allowed=allowed, denied=claude_run.DENY_WRITES,
+                          usable=claude_run.has_keys(*keys))["result"]
 
 
 def check(snap: dict, cfg: dict, base: str, approval: dict | None,
@@ -571,7 +563,7 @@ def check(snap: dict, cfg: dict, base: str, approval: dict | None,
             text = _claude(prompt, cfg, settings.workspace(cfg),
                            ["Read", "Grep", "Glob", f"Bash(git -C {clone} show:*)",
                             f"Bash(git -C {clone} log:*)", f"Bash(git -C {clone} diff:*)"],
-                           int(cfg["watcher"]["followup_timeout"]))
+                           int(cfg["watcher"]["followup_timeout"]), ("asks", "beyond"))
             out["result"] = parse_approve_result(text, [a["id"] for a in asks])
             verify_followups(asks, out["result"], snap)
             if out["merges_only"]:
@@ -647,7 +639,7 @@ def assess(row: dict, ask: dict, cfg: dict) -> dict:
             pr_url=row["url"], reviewer=ask["actor"], kind=ask["kind"], path=ask["path"],
             line="see the comment", comment_url=ask["url"], comment=ask["body"], thread=thread)
         text = _claude(prompt, cfg, wt, ["Read", "Grep", "Glob"],
-                       int(cfg["autofix"].get("assess_timeout") or 600))
+                       int(cfg["autofix"].get("assess_timeout") or 600), ("mechanical",))
         return autofix.parse_assessment(text)
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
         return {"error": str(exc)[:200]}

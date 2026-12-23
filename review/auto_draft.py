@@ -60,6 +60,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import claude_run  # noqa: E402
 import settings  # noqa: E402
 from review import interdiff  # noqa: E402
 from review import record as rec_mod  # noqa: E402
@@ -418,17 +419,10 @@ def start(job: dict, kind: str, head: str, cfg: dict, now: float,
                finished_at=None)
     save_job(job, state_dir)
     proc = popen([sys.executable, "-m", "watcher", "draft-run", job["key"]],
-                 cwd=settings.REPO_DIR, start_new_session=True, env=_env(),
+                 cwd=settings.REPO_DIR, start_new_session=True, env=claude_run.env(),
                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     job["pid"] = proc.pid
     save_job(job, state_dir)
-
-
-def _env() -> dict:
-    env = dict(os.environ)
-    extra = [str(Path("~/.local/bin").expanduser()), "/opt/homebrew/bin", "/usr/local/bin"]
-    env["PATH"] = ":".join(extra + [env.get("PATH", "/usr/bin:/bin")])
-    return env
 
 
 def clone_of(cfg: dict, repo: str) -> Path:

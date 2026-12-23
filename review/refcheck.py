@@ -24,12 +24,13 @@ import json
 import re
 import subprocess
 
+import claude_run
+
 REF_RE = re.compile(r"`(?P<path>[\w./@+-]+\.[\w]+):(?P<a>\d+)(?:[-–](?P<b>\d+))?`")
 
 
 def _gh(args: list[str]) -> str:
-    from review import review_pr
-    proc = subprocess.run(["gh", *args], capture_output=True, text=True, env=review_pr._env(),
+    proc = subprocess.run(["gh", *args], capture_output=True, text=True, env=claude_run.env(),
                           timeout=60)
     if proc.returncode != 0:
         raise RuntimeError(proc.stderr.strip()[:200])

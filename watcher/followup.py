@@ -99,6 +99,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import claude_run  # noqa: E402
 import gitfetch  # noqa: E402
 import notify  # noqa: E402
 import settings  # noqa: E402
@@ -747,37 +748,6 @@ def _alive(pid: int | None) -> bool:
         return False
 
 
-COURSIER_BIN = Path("~/Library/Application Support/Coursier/bin").expanduser()
-SDKMAN_JAVA = Path("~/.sdkman/candidates/java/current").expanduser()
-
-
-def _env() -> dict:
-    """The environment for every command the watcher runs (claude, gh, git, a fix's
-    validate command). launchd starts the watcher with a bare PATH, so this adds the
-    tool dirs a login shell would have: Homebrew, ~/.local/bin, and Coursier's bin,
-    where sbt lives. With no JAVA_HOME set it uses sdkman's current Java, the one a
-    login shell runs sbt with, rather than whatever /usr/bin/java resolves to."""
-    env = dict(os.environ)
-    extra = [str(Path("~/.local/bin").expanduser()), "/opt/homebrew/bin", "/usr/local/bin",
-             str(COURSIER_BIN)]
-    if not env.get("JAVA_HOME") and (SDKMAN_JAVA / "bin" / "java").exists():
-        env["JAVA_HOME"] = str(SDKMAN_JAVA)
-    if env.get("JAVA_HOME"):
-        extra.insert(0, str(Path(env["JAVA_HOME"]) / "bin"))
-    env["PATH"] = ":".join(extra + [env.get("PATH", "/usr/bin:/bin")])
-    return env
-
-
-def claude_logged_in() -> bool | None:
-    try:
-        out = subprocess.run(["claude", "auth", "status", "--json"], capture_output=True,
-                             text=True, timeout=30, env=_env()).stdout
-        value = json.loads(out).get("loggedIn")
-        return value if isinstance(value, bool) else None
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return None
-
-
 def start_queued(cfg: dict) -> tuple[int, bool]:
     """Start every queued job. Returns (started, claude_logged_out)."""
     jobs = all_jobs()
@@ -788,7 +758,7 @@ def start_queued(cfg: dict) -> tuple[int, bool]:
     queued = [j for j in jobs if j["status"] == "queued"]
     if not queued:
         return 0, False
-    if claude_logged_in() is False:
+    if claude_run.logged_in() is False:
         return 0, True
     started = 0
     for job in queued:
@@ -797,7 +767,7 @@ def start_queued(cfg: dict) -> tuple[int, bool]:
         err = open(JOBS_DIR / f"{job['id']}.stderr.log", "w")
         proc = subprocess.Popen(
             [sys.executable, "-m", "watcher", "followup-run", job["id"]],
-            cwd=settings.REPO_DIR, start_new_session=True, env=_env(),
+            cwd=settings.REPO_DIR, start_new_session=True, env=claude_run.env(),
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err,
         )
         err.close()
@@ -929,10 +899,7 @@ def build_cr_prompt(job: dict, rng: dict, clone: Path, me: str, description: str
 
 def parse_result(text: str) -> dict:
     """The model's JSON verdict; raises ValueError when it isn't one."""
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
-        raise ValueError("no JSON object in the result")
-    data = json.loads(text[start:end + 1])
+    data = claude_run.json_object(text)
     if data.get("verdict") not in VERDICTS:
         raise ValueError(f"bad verdict: {data.get('verdict')!r}")
     data["evidence"] = [e for e in data.get("evidence") or [] if isinstance(e, dict)]
@@ -1103,10 +1070,7 @@ def build_answer_prompt(job: dict, clone: Path, me: str) -> str:
 
 
 def parse_answer_result(text: str) -> dict:
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
-        raise ValueError("no JSON object in the result")
-    data = json.loads(text[start:end + 1])
+    data = claude_run.json_object(text)
     if not str(data.get("reply") or "").strip():
         raise ValueError("empty reply")
     stance = data.get("stance") if data.get("stance") in STANCES else "needs_you"
@@ -1123,7 +1087,7 @@ def answer_report(job: dict, result: dict) -> str:
     quoted = "\n".join(f"> {ln}" for ln in (job.get("body") or "").splitlines())
     where = f" on `{job['path']}`" if job.get("path") else ""
     return "\n".join([
-        f"# Reply to @{job['actor']}: {render.subtitle(pr)}", "", f"🔗 {pr['url']}",
+        f"# Reply to @{job['actor']}: {render.heading(pr)}", "", f"🔗 {pr['url']}",
         f"Their comment{where}: {job.get('url') or ''}", "",
         f"**@{job['actor']}:** {result.get('summary') or ''}", "", quoted, "",
         f"**Claude {STANCE_WORDS.get(result['verdict'], result['verdict'])}.** "
@@ -1141,10 +1105,7 @@ def respond_link(pr_url: str) -> str:
 
 
 def parse_mention_result(text: str) -> dict:
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
-        raise ValueError("no JSON object in the result")
-    data = json.loads(text[start:end + 1])
+    data = claude_run.json_object(text)
     if not str(data.get("reply") or "").strip():
         raise ValueError("empty reply")
     return {"verdict": "mention", "mechanical": False, "evidence": [],
@@ -1155,7 +1116,7 @@ def mention_report(job: dict, result: dict) -> str:
     pr = job["pr"]
     quoted = "\n".join(f"> {ln}" for ln in (job.get("body") or "").splitlines())
     return "\n".join([
-        f"# Mention: {render.subtitle(pr)}", "", f"🔗 {pr['url']}",
+        f"# Mention: {render.heading(pr)}", "", f"🔗 {pr['url']}",
         f"Their comment: {job.get('url') or ''}", "",
         f"**@{job['actor']} asked:** {result.get('summary') or ''}", "", quoted, "",
         "## Drafted reply", "", with_footer(result["reply"]), ""])
@@ -1248,7 +1209,7 @@ def report_markdown(job: dict, result: dict) -> str:
     trigger = (" and ".join(CR_TRIGGER_WORDS.get(t, t) for t in job.get("triggers") or [])
                if cr else job["trigger"])
     lines = [
-        f"# Follow-up: {render.subtitle(pr)}",
+        f"# Follow-up: {render.heading(pr)}",
         "",
         f"🔗 {pr['url']}",
         f"Your {'change request' if cr else 'comment'}: {job.get('my_comment_url') or ''}",
@@ -1311,19 +1272,13 @@ def run(jid: str, cfg: dict | None = None) -> int:
             rng = collect_range(clone, pr["number"], job["arm_commit"], job["head"], job["path"])
             prompt = build_prompt(job, rng, clone, cfg["me"], pr_description(pr))
         job["prompt_sha256"] = hashlib.sha256(prompt.encode()).hexdigest()
-        argv = ["claude", "-p", "--model", cfg["models"]["followup"], "--output-format", "json",
-                "--permission-mode", "dontAsk",
-                "--allowedTools", "Read", "Grep", "Glob",
-                f"Bash(git -C {clone} show:*)", f"Bash(git -C {clone} log:*)",
-                f"Bash(git -C {clone} diff:*)",
-                "--disallowedTools", "Write", "Edit", "Bash(gh:*)", "Bash(curl:*)",
-                "Bash(git push:*)", "WebFetch", "WebSearch", "Agent"]
-        proc = subprocess.run(argv, input=prompt, capture_output=True, text=True,
-                              cwd=settings.workspace(cfg), env=_env(),
-                              timeout=cfg["watcher"]["followup_timeout"])
-        envelope = json.loads(proc.stdout or "{}")
-        if envelope.get("is_error") or not envelope.get("result"):
-            raise RuntimeError(f"claude failed: {str(envelope.get('result') or proc.stderr)[:200]}")
+        envelope = claude_run.run(
+            prompt, model=cfg["models"]["followup"], timeout=cfg["watcher"]["followup_timeout"],
+            cwd=settings.workspace(cfg),
+            usable=claude_run.has_keys("reply" if answer or mention else "verdict"),
+            allowed=[*claude_run.READ, f"Bash(git -C {clone} show:*)",
+                     f"Bash(git -C {clone} log:*)", f"Bash(git -C {clone} diff:*)"],
+            denied=claude_run.DENY_WRITES)
         result = (parse_answer_result if answer else parse_mention_result if mention
                   else parse_result)(envelope["result"])
     except (RuntimeError, ValueError, subprocess.SubprocessError, OSError) as exc:
@@ -1384,7 +1339,7 @@ def settle_report(job: dict, r: dict, mode: str) -> str:
     changed beyond them, and what the watcher did or would do."""
     pr = job["pr"]
     result = r.get("result") or {}
-    lines = [f"# Your comments: {render.subtitle(pr)}", "", f"🔗 {pr['url']}",
+    lines = [f"# Your comments: {render.heading(pr)}", "", f"🔗 {pr['url']}",
              f"Range {r.get('base', '')[:8]}..{job['head'][:8]}", ""]
     st = job.get("standing")
     if st:
@@ -1700,7 +1655,7 @@ def resolve_thread(thread_id: str) -> bool:
     proc = subprocess.run(["gh", "api", "graphql", "-f",
                            "query=mutation($id:ID!){resolveReviewThread(input:{threadId:$id})"
                            "{thread{isResolved}}}", "-F", f"id={thread_id}"],
-                          capture_output=True, text=True, env=_env())
+                          capture_output=True, text=True, env=claude_run.env())
     return proc.returncode == 0
 
 

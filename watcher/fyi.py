@@ -40,6 +40,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import claude_run  # noqa: E402
 import settings  # noqa: E402
 
 PATH = settings.STATE_DIR / "watcher" / "fyi.json"
@@ -195,15 +196,9 @@ def praise_only(body: str, cfg: dict, ask_claude=None) -> bool:
 
 def _ask_claude(text: str, cfg: dict) -> bool | None:
     """Claude's answer to "does it ask anything?"; None when there isn't a clear one."""
-    from watcher import followup
-    proc = subprocess.run(
-        ["claude", "-p", "--model", cfg["models"].get("fyi") or "haiku", "--output-format", "json",
-         "--permission-mode", "dontAsk", "--disallowedTools", "Bash", "Write", "Edit", "Read",
-         "WebFetch", "WebSearch", "Agent"],
-        input=PRAISE_PROMPT.format(body=text[:2000]), capture_output=True, text=True,
-        timeout=90, env=followup._env())
-    envelope = json.loads(proc.stdout or "{}")
-    result = str(envelope.get("result") or "").strip().strip("`")
-    result = result[result.find("{"):result.rfind("}") + 1] if "{" in result else result
-    asks = json.loads(result).get("asks")
+    envelope = claude_run.run(
+        PRAISE_PROMPT.format(body=text[:2000]), model=cfg["models"].get("fyi") or "haiku",
+        timeout=90, usable=claude_run.has_keys("asks"),
+        denied=["Bash", "Write", "Edit", "Read", "WebFetch", "WebSearch", "Agent"])
+    asks = claude_run.json_object(envelope["result"]).get("asks")
     return asks if isinstance(asks, bool) else None

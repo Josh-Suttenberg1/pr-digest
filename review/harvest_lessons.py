@@ -37,6 +37,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import claude_run  # noqa: E402
 import notify  # noqa: E402
 import settings  # noqa: E402
 
@@ -186,19 +187,16 @@ MAX_LESSONS = 20
 
 def _claude(cfg: dict, prompt: str, tools: bool) -> str:
     """One claude -p run on models.lessons; the prompt goes in on stdin. Returns the result."""
-    argv = ["claude", "-p", "--model", cfg["models"]["lessons"], "--output-format", "json"]
     if tools:
-        argv += ["--allowedTools", "Read", "Grep", "Glob",
-                 "--disallowedTools", "Edit", "Write", "Bash", "Agent"]
+        opts = {"allowed": claude_run.READ, "denied": ["Edit", "Write", "Bash", "Agent"]}
     else:
-        argv += ["--disallowedTools", "Read", "Grep", "Glob", "Edit", "Write", "Bash", "Agent",
-                 "WebFetch", "WebSearch"]
-    proc = subprocess.run(argv, input=prompt, capture_output=True, text=True,
-                          cwd=settings.workspace(cfg), timeout=3600)
-    envelope = json.loads(proc.stdout or "{}")
-    if envelope.get("is_error") or not envelope.get("result"):
-        raise SystemExit(f"claude run failed: {str(envelope.get('result'))[:300] or proc.stderr[-300:]}")
-    return envelope["result"]
+        opts = {"denied": ["Read", "Grep", "Glob", "Edit", "Write", "Bash", "Agent",
+                           "WebFetch", "WebSearch"]}
+    try:
+        return claude_run.run(prompt, model=cfg["models"]["lessons"], timeout=3600,
+                              cwd=settings.workspace(cfg), what="claude run", **opts)["result"]
+    except claude_run.ClaudeError as exc:
+        raise SystemExit(str(exc)) from exc
 
 
 def compact(thread: dict) -> str:
@@ -253,10 +251,10 @@ def propose(cfg: dict, threads: list[dict], days: int, out_dir: Path) -> Path:
 
 
 def parse_proposals(text: str) -> dict:
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
-        raise SystemExit("proposal run returned no JSON object")
-    data = json.loads(text[start:end + 1])
+    try:
+        data = claude_run.json_object(text)
+    except ValueError as exc:
+        raise SystemExit("proposal run returned no JSON object") from exc
     lessons = [l for l in data.get("lessons") or [] if isinstance(l, dict) and l.get("rule")]
     return {"lessons": lessons, "dropped": data.get("dropped") or []}
 

@@ -92,6 +92,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import markdown  # noqa: E402
 
+import claude_run  # noqa: E402
 import session  # noqa: E402
 import settings  # noqa: E402
 
@@ -151,6 +152,12 @@ def _prepare(md: str) -> str:
         out.append(line)
     # Let markdown inside <details> render (md_in_html reads markdown="1").
     return re.sub(r"<details(?: open)?>", '<details markdown="1">', "\n".join(out))
+
+
+def message_html(text: str) -> str:
+    """A GitHub comment as HTML, its raw HTML escaped and its line breaks kept."""
+    return markdown.markdown(_prepare(text), extensions=[
+        "tables", "fenced_code", "md_in_html", "sane_lists", "nl2br"])
 
 
 _LEAVES_PAGE = re.compile(r'<a (?=[^<>]*\bhref="(?:https?|file):)(?![^<>]*\btarget=)')
@@ -809,9 +816,8 @@ def validated_open(url: str, cfg: dict | None = None) -> tuple[str, Path]:
 
 def pr_state(pr_url: str) -> tuple[str, str]:
     """(state, title) of the PR from GitHub; ("", "") when it can't be read."""
-    from review import review_pr
     proc = subprocess.run(["gh", "pr", "view", pr_url, "--json", "state,title"],
-                          capture_output=True, text=True, env=review_pr._env(), timeout=30)
+                          capture_output=True, text=True, env=claude_run.env(), timeout=30)
     try:
         data = json.loads(proc.stdout or "{}")
     except ValueError:

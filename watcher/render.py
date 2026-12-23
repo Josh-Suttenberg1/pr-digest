@@ -24,13 +24,19 @@ def who(login: str, people: dict[str, str]) -> str:
     return people.get(login, login)
 
 
-def subtitle(pr: dict) -> str:
+def heading(pr: dict) -> str:
+    """'CONN-1 · Its whole title', for a page."""
+    return subtitle(pr, limit=None)
+
+
+def subtitle(pr: dict, limit: int | None = TITLE_MAX) -> str:
+    """'CONN-1 · Its title', cut to `limit` characters for a notification."""
     title = pr["title"]
     m = TICKET_RE.search(title)
     key = m.group(0) if m else f"{pr['repo']}#{pr['number']}"
     rest = title_without_keys(title)
-    if len(rest) > TITLE_MAX:
-        rest = rest[:TITLE_MAX - 1] + "…"
+    if limit and len(rest) > limit:
+        rest = rest[:limit - 1] + "…"
     return f"{key} · {rest}" if rest else key
 
 

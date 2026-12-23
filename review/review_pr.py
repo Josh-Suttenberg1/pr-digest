@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import subprocess
 import sys
@@ -42,6 +41,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import claude_run  # noqa: E402
 import notify  # noqa: E402
 import settings  # noqa: E402
 from review import record as review_record  # noqa: E402
@@ -175,40 +175,6 @@ def summary_line(counts: dict[str, int]) -> str:
 # --- claude runs ------------------------------------------------------------
 
 
-def _env() -> dict:
-    env = dict(os.environ)
-    extra = [str(Path("~/.local/bin").expanduser()), "/opt/homebrew/bin", "/usr/local/bin"]
-    env["PATH"] = ":".join(extra + [env.get("PATH", "/usr/bin:/bin")])
-    return env
-
-
-def claude_logged_in() -> bool | None:
-    try:
-        out = subprocess.run(
-            ["claude", "auth", "status", "--json"],
-            capture_output=True, text=True, timeout=30, env=_env(),
-        ).stdout
-        value = json.loads(out).get("loggedIn")
-        return value if isinstance(value, bool) else None
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return None
-
-
-def final_answer(envelope: dict, usable) -> dict:
-    """`envelope` with `result` set to the run's last message that `usable` accepts.
-
-    A headless run that ends with background commands still going is woken again when they
-    stop, and `result` is then its remark about them; the messages `result` displaced are in
-    `earlier_results`, read here as oldest first. When none is usable the envelope is returned as it
-    came, so the caller reports what the run actually said."""
-    earlier = envelope.get("earlier_results")
-    texts = [*(earlier if isinstance(earlier, list) else []), envelope.get("result")]
-    for text in reversed(texts):
-        if isinstance(text, str) and usable(text):
-            return {**envelope, "result": text}
-    return envelope
-
-
 def has_report(text: str) -> bool:
     """Whether `text` holds a review: at least one PR header."""
     return bool(PR_HEADER_RE.search(text))
@@ -221,7 +187,7 @@ def run_agent(agent: str, prompt: str, cwd: Path, timeout: int, log_path: Path) 
         try:
             proc = subprocess.run(
                 argv, cwd=cwd, stdout=subprocess.PIPE, stderr=err,
-                text=True, timeout=timeout, env=_env(),
+                text=True, timeout=timeout, env=claude_run.env(),
             )
         except subprocess.TimeoutExpired:
             raise ReviewError(f"{agent} timed out after {timeout // 60} min", EXIT_CLAUDE)
@@ -232,7 +198,7 @@ def run_agent(agent: str, prompt: str, cwd: Path, timeout: int, log_path: Path) 
     # Keep the run's metadata (models used, cost, turns) next to the stderr log.
     meta = {k: v for k, v in envelope.items() if k != "result"}
     log_path.with_suffix(".envelope.json").write_text(json.dumps(meta, indent=2) + "\n")
-    envelope = final_answer(envelope, has_report)
+    envelope = claude_run.final_answer(envelope, has_report)
     if envelope.get("is_error") or not envelope.get("result"):
         reason = str(envelope.get("result") or f"exit {proc.returncode}")[:200]
         raise ReviewError(f"{agent} failed: {reason}", EXIT_CLAUDE)
@@ -347,7 +313,7 @@ def review(target: str, phase_file: Path | None, refresh_plugin: str | None,
     needs_claude = reviewer_text is None or (not skip_verifier and severity_of(reviewer_text) == "substantive")
     if needs_claude:
         _phase(phase_file, "checking the claude login", refresh_plugin)
-        if claude_logged_in() is False:
+        if claude_run.logged_in() is False:
             raise ReviewError("claude CLI is logged out. Run: claude auth login", EXIT_AUTH)
 
     started = time.time()

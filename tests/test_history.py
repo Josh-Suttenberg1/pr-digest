@@ -77,6 +77,17 @@ class SaveTest(unittest.TestCase):
         self.assertIn("checked", kinds)
         self.assertIn("dismissed", kinds)
 
+    def test_a_message_saved_cut_short_is_replaced_by_the_whole_one(self):
+        pr = snapshot(issue_comments=[comment(8, "dev", "2026-12-16T10:00:05Z", "The start…")])
+        self.tick(pr)
+        n = len(h.load("api", 7, self.dir))
+        pr["issue_comments"][0]["body"] = "The start and the end."
+        self.assertEqual(self.tick(pr), 1)
+        self.assertEqual(self.tick(pr), 0)
+        events = h.load("api", 7, self.dir)
+        self.assertEqual(len(events), n)
+        self.assertEqual([e["text"] for e in events if e["id"] == "ic:8"], ["The start and the end."])
+
     def test_a_half_written_line_is_skipped(self):
         self.tick(snapshot())
         n = len(h.load("api", 7, self.dir))
@@ -90,20 +101,44 @@ class TrailTest(unittest.TestCase):
         return h.trail(h.from_snapshot(pr or snapshot(), True, ""), "me", "dev", {"tank": "Tank"})
 
     def test_it_tells_the_story_in_a_few_steps(self):
-        self.assertEqual([(s["who"], s["what"], s["quote"]) for s in self.steps()], [
-            ("dev", "opened the PR", ""),
-            ("You", "approved, with 1 comment", "no test here"),
-            ("Tank", "requested changes", "Clears with: a test"),
-            ("dev", "pushed 2 commits", ""),
-            ("dev", "replied to you and Tank", "Good catch, added."),
-            ("dev", "asked for your review", "")])
+        self.assertEqual([(s["who"], s["what"], s["messages"]) for s in self.steps()], [
+            ("dev", "opened the PR", []),
+            ("You", "approved, with 1 comment", ["nit: no test here", "Looks good."]),
+            ("Tank", "requested changes", ["**Decision:** Request changes\n**Clears with:** a test"]),
+            ("dev", "pushed 2 commits", []),
+            ("dev", "replied to you and Tank", ["Good catch, added.", "@tank Thanks, fixed."]),
+            ("dev", "asked for your review", [])])
 
     def test_comment_text_is_escaped(self):
         pr = snapshot(issue_comments=[comment(9, "dev", "2026-12-18T10:00:00Z", "<script>x</script>")])
         self.assertNotIn("<script>", h.trail_html(self.steps(pr)))
 
+    def test_a_long_message_is_shown_whole(self):
+        body = "word " * 200 + "\n\nSecond paragraph.\n\n- last point\n\nDrafted with Claude 🤖"
+        page = h.trail_html(self.steps(snapshot(
+            issue_comments=[comment(9, "dev", "2026-12-18T10:00:00Z", body)])))
+        self.assertIn(("word " * 200).strip(), page)
+        self.assertIn("Second paragraph.", page)
+        self.assertIn("<li>last point</li>", page)
+        self.assertNotIn("Drafted with", page)
+
+    def test_a_long_message_folds_to_its_headline_and_a_short_one_does_not(self):
+        long = "**Decision:** Request changes\n@tank **Clears with:** a [test](https://x.y/z) of `f`\n\nWhy."
+        page = h._said_html(long)
+        self.assertIn('<span class="short">Clears with: a test of f</span>', page)
+        self.assertIn("Request changes", page.split("</summary>")[1])
+        self.assertIn("Why.", page.split("</summary>")[1])
+        self.assertNotIn("<details", h._said_html("LGTM"))
+
+    def test_a_footer_alone_is_no_message(self):
+        self.assertEqual(h.message("_Drafted with Claude 🤖_"), "")
+        self.assertEqual(h.message("```\nx\n```\n\n*(Drafted with Claude 🤖)*"), "```\nx\n```")
+
+    def test_the_rows_styling_stays_off_lists_inside_a_message(self):
+        self.assertNotIn(".trail li", h.CSS)
+
     def test_older_steps_fold(self):
-        step = {"at": "2026-12-16T10:00:00Z", "who": "a", "what": "b", "quote": "", "url": "", "tone": "plain"}
+        step = {"at": "2026-12-16T10:00:00Z", "who": "a", "what": "b", "messages": [], "url": "", "tone": "plain"}
         self.assertIn("2 earlier steps", h.trail_html([step] * (h.SHOWN + 2)))
         self.assertNotIn("earlier", h.trail_html([step] * h.SHOWN))
 
@@ -112,11 +147,11 @@ class SnapshotTest(unittest.TestCase):
     def test_commits_and_state_changes_are_read(self):
         node = {"history": {"nodes": [
             {"__typename": "PullRequestCommit", "commit": {
-                "oid": "a", "committedDate": "t", "messageHeadline": "m",
+                "oid": "a", "committedDate": "t", "message": "m" * 90 + "\n\nWhy",
                 "parents": {"totalCount": 2}, "author": {"name": "Dev", "user": None}}},
             {"__typename": "MergedEvent", "id": "e", "createdAt": "t2", "actor": {"login": "x"}}]}}
         self.assertEqual(gh._history(node), [
-            {"type": "PullRequestCommit", "id": "a", "at": "t", "by": "Dev", "text": "m", "merge": True},
+            {"type": "PullRequestCommit", "id": "a", "at": "t", "by": "Dev", "text": "m" * 90, "merge": True},
             {"type": "MergedEvent", "id": "e", "at": "t2", "by": "x"}])
 
 

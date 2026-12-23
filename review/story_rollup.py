@@ -40,6 +40,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import claude_run  # noqa: E402
 import settings  # noqa: E402
 from review import record as rec_mod  # noqa: E402
 from triage import priority  # noqa: E402
@@ -230,9 +231,8 @@ def start(st: dict, sig: str, now: float, state_dir: Path | None = None, popen=N
     st.update(status="running", run_signature=sig, started_at=int(now), error="",
               finished_at=None)
     save(st, state_dir)
-    from review import auto_draft
     proc = popen([sys.executable, "-m", "watcher", "rollup-run", st["key"]],
-                 cwd=settings.REPO_DIR, start_new_session=True, env=auto_draft._env(),
+                 cwd=settings.REPO_DIR, start_new_session=True, env=claude_run.env(),
                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     st["pid"] = proc.pid
     save(st, state_dir)
@@ -298,31 +298,15 @@ def parse_result(text: str) -> tuple[str, str]:
 
 
 def _claude(prompt: str, cfg: dict, clones: dict[str, Path], timeout: int) -> dict:
-    from review import review_pr
-    model = (cfg.get("models") or {}).get("rollup") or "sonnet"
     git = [f"Bash(git -C {c} {verb}:*)" for c in clones.values()
            for verb in ("show", "grep", "log", "diff", "cat-file")]
-    argv = ["claude", "-p", "--model", model, "--output-format", "json",
-            "--permission-mode", "dontAsk",
-            "--allowedTools", "Read", "Grep", "Glob", *git,
-            "Bash(gh pr view:*)", "Bash(gh pr diff:*)", "Bash(acli jira workitem view:*)",
-            "--disallowedTools", "Write", "Edit", "NotebookEdit", "Bash(gh api:*)",
-            "Bash(gh pr comment:*)", "Bash(gh pr review:*)", "Bash(gh pr merge:*)",
-            "Bash(gh pr edit:*)", "Bash(curl:*)", "Bash(git push:*)", "WebFetch", "WebSearch",
-            "Agent"]
-    try:
-        proc = subprocess.run(argv, input=prompt, capture_output=True, text=True,
-                              cwd=settings.workspace(cfg), env=review_pr._env(), timeout=timeout)
-    except subprocess.TimeoutExpired:
-        raise RuntimeError(f"the contract check timed out after {timeout // 60} min")
-    try:
-        envelope = json.loads(proc.stdout or "{}")
-    except ValueError:
-        raise RuntimeError(f"the contract check returned no JSON (exit {proc.returncode})")
-    envelope = review_pr.final_answer(envelope, lambda text: bool(_CONTRACT_LINE.search(text)))
-    if envelope.get("is_error") or not envelope.get("result"):
-        raise RuntimeError(f"the contract check failed: {str(envelope.get('result') or proc.stderr)[:200]}")
-    return envelope
+    return claude_run.run(
+        prompt, model=(cfg.get("models") or {}).get("rollup") or "sonnet", timeout=timeout,
+        cwd=settings.workspace(cfg), what="the contract check",
+        usable=lambda text: bool(_CONTRACT_LINE.search(text)),
+        allowed=[*claude_run.READ, *git, "Bash(gh pr view:*)", "Bash(gh pr diff:*)",
+                 "Bash(acli jira workitem view:*)"],
+        denied=claude_run.DENY_WRITES_GH_READS)
 
 
 def run(key: str, cfg: dict, *, claude=None, state_dir: Path | None = None) -> int:

@@ -102,6 +102,7 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import claude_run  # noqa: E402
 import notify  # noqa: E402
 import settings  # noqa: E402
 from triage import comment_kind  # noqa: E402
@@ -448,12 +449,7 @@ def preconditions(job: dict, snap: dict | None, jobs: list[dict], cfg: dict,
 def parse_assessment(text: str) -> dict:
     """The assessment's JSON; raises ValueError when it isn't one. `mechanical` and
     `agrees` are true only when the model said literally true."""
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
-        raise ValueError("no JSON object in the assessment")
-    data = json.loads(text[start:end + 1])
-    if not isinstance(data, dict):
-        raise ValueError("the assessment isn't a JSON object")
+    data = claude_run.json_object(text, "in the assessment")
     conf = data.get("confidence")
     if isinstance(conf, bool) or not isinstance(conf, (int, float)) or not 0 <= conf <= 1:
         raise ValueError(f"bad confidence: {conf!r}")
@@ -492,12 +488,7 @@ def decide(a: dict, max_effort: int = 1) -> str | None:
 
 
 def parse_edit(text: str) -> dict:
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
-        raise ValueError("no JSON object after the edit")
-    data = json.loads(text[start:end + 1])
-    if not isinstance(data, dict):
-        raise ValueError("the edit's result isn't a JSON object")
+    data = claude_run.json_object(text, "after the edit")
     return {"changed": data.get("changed") is True,
             "summary": " ".join(str(data.get("summary") or "").split()),
             "reason": str(data.get("reason") or "").strip()}
@@ -506,12 +497,7 @@ def parse_edit(text: str) -> dict:
 def parse_elm_gate(text: str) -> dict:
     """The Elm gate session's JSON. `validation` and `conventions` pass only when the
     session said literally "pass"."""
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
-        raise ValueError("no JSON object in the gate's result")
-    data = json.loads(text[start:end + 1])
-    if not isinstance(data, dict):
-        raise ValueError("the gate's result isn't a JSON object")
+    data = claude_run.json_object(text, "in the gate's result")
     return {"validation": "pass" if data.get("validation") == "pass" else "fail",
             "conventions": data.get("conventions") if data.get("conventions") in
             ("pass", "fail", "not_run") else "fail",
@@ -832,7 +818,7 @@ class Fix:
         self.pr = job["pr"]
         self.org = cfg["org"]
         self.wt = worktree_path(self.pr, cfg)
-        self.env = followup._env()
+        self.env = claude_run.env()
         self.cost = 0.0
 
     # -- bookkeeping --
@@ -862,29 +848,27 @@ class Fix:
         return proc
 
     def claude(self, step: str, prompt: str, allowed: list[str], denied: list[str],
-               timeout: int, extra: list[str] = ()) -> str:
-        model = self.cfg["autofix"].get("model") or self.cfg["models"]["followup"]
-        argv = ["claude", "-p", "--model", model, "--output-format", "json",
-                "--permission-mode", "dontAsk", "--strict-mcp-config", *extra,
-                "--allowedTools", *allowed, "--disallowedTools", *denied]
+               timeout: int, extra: list[str] = (), usable=None) -> str:
+        """Claude's answer for one step; escalates when there is none. With no `usable`
+        only the run's last message counts as its answer."""
+        failed = None
         try:
-            proc = self.tools.run(argv, input=prompt, capture_output=True, text=True,
-                                  cwd=str(self.wt), env=self.env, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            self.escalate(step, f"Claude timed out after {timeout}s")
-        try:
-            envelope = json.loads(proc.stdout or "{}")
-        except ValueError:
-            envelope = {}
+            envelope = claude_run.run(
+                prompt, model=self.cfg["autofix"].get("model") or self.cfg["models"]["followup"],
+                timeout=timeout, cwd=self.wt, allowed=allowed, denied=denied, extra=extra,
+                usable=usable, what="Claude", runner=self.tools.run)
+        except claude_run.ClaudeError as exc:
+            failed, envelope = exc, exc.envelope
         self.cost += float(envelope.get("total_cost_usd") or 0)
         self.job["cost_usd"] = round(self.cost, 4)
-        denied = [f"{d.get('tool_name')}: {json.dumps(d.get('tool_input'))[:200]}"
-                  for d in envelope.get("permission_denials") or [] if isinstance(d, dict)]
-        if denied:
-            self.job.setdefault("denials", {})[step] = denied
-        if envelope.get("is_error") or not envelope.get("result"):
-            self.escalate(step, "Claude's run failed",
-                          _tail(str(envelope.get("result") or proc.stderr or proc.stdout)))
+        refused = [f"{d.get('tool_name')}: {json.dumps(d.get('tool_input'))[:200]}"
+                   for d in envelope.get("permission_denials") or [] if isinstance(d, dict)]
+        if refused:
+            self.job.setdefault("denials", {})[step] = refused
+        if failed and failed.timed_out:
+            self.escalate(step, str(failed))
+        if failed:
+            self.escalate(step, "Claude's run failed", _tail(str(failed)))
         return envelope["result"]
 
     # -- the run --
@@ -1071,7 +1055,8 @@ class Fix:
             thread=self._thread_text(thread))
         text = self.claude("assess", prompt, ["Read", "Grep", "Glob"],
                            ["Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch",
-                            "Agent"], int(self.cfg["autofix"]["assess_timeout"]))
+                            "Agent"], int(self.cfg["autofix"]["assess_timeout"]),
+                           usable=claude_run.has_keys("mechanical"))
         try:
             return parse_assessment(text)
         except ValueError as exc:
@@ -1111,7 +1096,8 @@ class Fix:
         text = self.claude("edit", prompt,
                            ["Read", "Grep", "Glob", f"Edit(/{wt}/**)", f"Write(/{wt}/**)"],
                            ["Bash", "NotebookEdit", "WebFetch", "WebSearch", "Agent"],
-                           int(self.cfg["autofix"]["edit_timeout"]))
+                           int(self.cfg["autofix"]["edit_timeout"]),
+                           usable=claude_run.has_keys("changed"))
         try:
             result = parse_edit(text)
         except ValueError as exc:
@@ -1204,6 +1190,8 @@ class Fix:
             self.escalate(step, f"can't load the Elm gate's agents: {exc}")
         wt = str(self.wt.resolve())
         prompt = ELM_GATE_PROMPT.format(wt=wt, repo=self.pr["repo"], pr_url=self.pr["url"])
+        # No `usable`: this run has background commands, and a "pass" it gave before one of
+        # them ended may not hold. Only its last word can let a fix be pushed.
         with self._elm_lock():
             text = self.claude(step, prompt,
                                ["Agent", "Read", "Grep", "Glob", f"Edit(/{wt}/**)",
@@ -1425,7 +1413,7 @@ class Fix:
 
 
 def start_queued(cfg: dict, spawn: Callable[[str], int] | None = None,
-                 logged_in: Callable[[], bool | None] = followup.claude_logged_in) -> tuple[int, bool]:
+                 logged_in: Callable[[], bool | None] = claude_run.logged_in) -> tuple[int, bool]:
     """Start queued fixes, one per PR at a time: two fixes never work on the same
     branch at once. A running job whose process died escalates. Returns (started,
     claude logged out). Starts nothing while `[autofix] enabled` is off."""
@@ -1460,7 +1448,7 @@ def start_queued(cfg: dict, spawn: Callable[[str], int] | None = None,
 def _spawn(jid: str) -> int:
     proc = subprocess.Popen(
         [sys.executable, "-m", "watcher", "autofix-run", jid],
-        cwd=settings.REPO_DIR, start_new_session=True, env=followup._env(),
+        cwd=settings.REPO_DIR, start_new_session=True, env=claude_run.env(),
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return proc.pid
 

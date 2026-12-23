@@ -23,13 +23,12 @@ stays readable.
 
 from __future__ import annotations
 
-import json
 import re
-import subprocess
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+import claude_run
 import settings
 from review import brief
 from review import record as rec_mod
@@ -165,10 +164,7 @@ def build_prompt(pr: dict, delta: dict, judge: list[dict], comments: list[dict],
 def parse_result(text: str, finding_ids: list[str], comment_ids: list[int]) -> dict:
     """The model's JSON, checked: one known status per finding and verdict per
     comment; anything unknown is dropped. Raises ValueError when it isn't JSON."""
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
-        raise ValueError("no JSON object in the result")
-    data = json.loads(text[start:end + 1])
+    data = claude_run.json_object(text)
     findings = {}
     for f in data.get("findings") or []:
         if isinstance(f, dict) and str(f.get("id")) in finding_ids \
@@ -198,14 +194,8 @@ def parse_result(text: str, finding_ids: list[str], comment_ids: list[int]) -> d
     return {"findings": findings, "comments": comments, "new_findings": new}
 
 
-def is_answer(text: str) -> bool:
-    """Whether `text` holds the JSON object the prompt asks for."""
-    start, end = text.find("{"), text.rfind("}")
-    try:
-        data = json.loads(text[start:end + 1]) if 0 <= start < end else None
-    except ValueError:
-        return False
-    return isinstance(data, dict) and bool({"findings", "comments", "new_findings"} & data.keys())
+# Whether a text holds the JSON object the prompt asks for.
+is_answer = claude_run.has_keys("findings", "comments", "new_findings")
 
 
 # --- verifying the new findings ----------------------------------------------------------
@@ -354,31 +344,18 @@ def section(pr: dict, old_head: str, new_head: str, delta: dict, line: str,
 
 def _claude(prompt: str, cfg: dict, clone: Path, timeout: int) -> dict:
     agent = agent_settings(cfg, cfg["review"]["reviewer_agent"] or "pr-reviewer")
-    argv = ["claude", "-p", "--model", agent.get("model") or "opus", "--output-format", "json",
-            "--permission-mode", "dontAsk"]
-    if agent.get("effort"):
-        argv += ["--effort", agent["effort"]]
-    argv += ["--allowedTools", "Read", "Grep", "Glob",
-             f"Bash(git -C {clone} show:*)", f"Bash(git -C {clone} log:*)",
-             f"Bash(git -C {clone} diff:*)", f"Bash(git -C {clone} grep:*)",
-             "Bash(gh pr view:*)", "Bash(gh pr diff:*)", "Bash(gh pr checks:*)",
-             "--disallowedTools", "Write", "Edit", "NotebookEdit", "Bash(gh api:*)",
-             "Bash(gh pr comment:*)", "Bash(gh pr review:*)", "Bash(gh pr merge:*)",
-             "Bash(gh pr edit:*)", "Bash(curl:*)", "Bash(git push:*)", "WebFetch", "WebSearch",
-             "Agent"]
     try:
-        proc = subprocess.run(argv, input=prompt, capture_output=True, text=True,
-                              cwd=settings.workspace(cfg), env=review_pr._env(), timeout=timeout)
-    except subprocess.TimeoutExpired:
-        raise UpdateError(f"the update review timed out after {timeout // 60} min")
-    try:
-        envelope = json.loads(proc.stdout or "{}")
-    except ValueError:
-        raise UpdateError(f"the update review returned no JSON (exit {proc.returncode})")
-    envelope = review_pr.final_answer(envelope, is_answer)
-    if envelope.get("is_error") or not envelope.get("result"):
-        raise UpdateError(f"the update review failed: {str(envelope.get('result') or proc.stderr)[:200]}")
-    return envelope
+        return claude_run.run(
+            prompt, model=agent.get("model") or "opus", timeout=timeout,
+            cwd=settings.workspace(cfg), what="the update review", usable=is_answer,
+            extra=["--effort", agent["effort"]] if agent.get("effort") else [],
+            allowed=[*claude_run.READ,
+                     f"Bash(git -C {clone} show:*)", f"Bash(git -C {clone} log:*)",
+                     f"Bash(git -C {clone} diff:*)", f"Bash(git -C {clone} grep:*)",
+                     "Bash(gh pr view:*)", "Bash(gh pr diff:*)", "Bash(gh pr checks:*)"],
+            denied=claude_run.DENY_WRITES_GH_READS)
+    except claude_run.ClaudeError as exc:
+        raise UpdateError(str(exc)) from exc
 
 
 def run(rec: dict, pr: dict, delta: dict, old_head: str, new_head: str, clone: Path,

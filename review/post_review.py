@@ -42,6 +42,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import claude_run  # noqa: E402
 import notify  # noqa: E402
 import settings  # noqa: E402
 from review import record as rec_mod  # noqa: E402
@@ -283,30 +284,22 @@ The draft ({repo}#{number}):
 
 
 def _claude(prompt: str, cfg: dict, timeout: int = 600) -> str:
-    from review import review_pr
-    model = (cfg.get("models") or {}).get("followup") or "sonnet"
-    argv = ["claude", "-p", "--model", model, "--output-format", "json",
-            "--permission-mode", "dontAsk", "--disallowedTools", "Bash", "Write", "Edit",
-            "NotebookEdit", "WebFetch", "WebSearch", "Agent"]
     try:
-        proc = subprocess.run(argv, input=prompt, capture_output=True, text=True,
-                              cwd=settings.workspace(cfg), env=review_pr._env(), timeout=timeout)
-    except subprocess.TimeoutExpired:
-        raise PostError(f"preparing the comments timed out after {timeout // 60} min")
-    try:
-        envelope = json.loads(proc.stdout or "{}")
-    except ValueError:
-        raise PostError(f"Claude returned no JSON (exit {proc.returncode})")
-    if envelope.get("is_error") or not envelope.get("result"):
-        raise PostError(f"Claude failed: {str(envelope.get('result') or proc.stderr)[:200]}")
-    return envelope["result"]
+        return claude_run.run(
+            prompt, model=(cfg.get("models") or {}).get("followup") or "sonnet",
+            timeout=timeout, cwd=settings.workspace(cfg), what="preparing the comments",
+            usable=claude_run.has_keys("comments"),
+            denied=["Bash", "Write", "Edit", "NotebookEdit", "WebFetch", "WebSearch", "Agent"],
+        )["result"]
+    except claude_run.ClaudeError as exc:
+        raise PostError(str(exc)) from exc
 
 
 def parse_comments(text: str, findings: list[dict]) -> dict:
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
-        raise PostError("no JSON object in Claude's answer")
-    data = json.loads(text[start:end + 1])
+    try:
+        data = claude_run.json_object(text)
+    except ValueError as exc:
+        raise PostError("no JSON object in Claude's answer") from exc
     by_n = {int(c["n"]): str(c.get("body") or "").strip() for c in data.get("comments") or []
             if isinstance(c, dict) and str(c.get("n", "")).isdigit()}
     out = []
@@ -381,8 +374,7 @@ def anchorable(patches: dict[str, str]) -> dict[str, set[int]]:
 def _gh_json(args: list[str], lines: bool = False):
     """gh's JSON output; with `lines`, one JSON value per output line (what `--paginate`
     with a per-item `--jq` prints), as a list."""
-    from review import review_pr
-    proc = subprocess.run(["gh", *args], capture_output=True, text=True, env=review_pr._env())
+    proc = subprocess.run(["gh", *args], capture_output=True, text=True, env=claude_run.env())
     if proc.returncode != 0:
         raise PostError(f"gh {' '.join(args[:2])} failed: {proc.stderr.strip()[:200]}")
     if lines:
@@ -500,8 +492,7 @@ def link_posted(repo: str, number: int, review_url: str, data: dict, picks: list
     for k in _OWN_NUMBER.findall(sent["body"]):
         urls.setdefault(int(k), review_url)
     again = payload(data, picks, event, lines, start, urls)
-    from review import review_pr
-    env = review_pr._env()
+    env = claude_run.env()
     failed = []
     for c in again["comments"]:
         hit = _OWN_NUMBER.match(c["body"])
@@ -586,10 +577,9 @@ def _post(draft: Path, picks: list[int], event: str, expect_sha: str, cfg: dict,
         return 1
     out = path.with_name(path.stem + ".payload.json")
     out.write_text(json.dumps(body, indent=2))
-    from review import review_pr
     proc = run(["gh", "api", "-X", "POST", f"repos/{repo}/pulls/{data['number']}/reviews",
                 "--input", str(out), "--jq", ".html_url"], capture_output=True, text=True,
-               env=review_pr._env())
+               env=claude_run.env())
     if proc.returncode != 0:
         _failed(title, draft, proc.stderr.strip(), run)
         return 1

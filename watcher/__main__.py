@@ -482,7 +482,7 @@ def _report_page(pr: dict, ready: list[dict], cfg: dict) -> str:
         md = Path(ready[0]["report"])
     else:
         md = settings.path_of(cfg["watcher"]["reports_dir"]) / f"{pr['repo']}-{pr['number']}-responses.md"
-        parts = [f"# Claude's drafted replies: {render.subtitle(pr)}", "", f"🔗 {pr['url']}", ""]
+        parts = [f"# Claude's drafted replies: {render.heading(pr)}", "", f"🔗 {pr['url']}", ""]
         for j in ready:
             parts += ["---", "", Path(j["report"]).read_text(errors="replace"), ""]
         md.write_text("\n".join(parts))
@@ -1261,7 +1261,7 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("give the PR as <repo>#<n>")
         for e in history.load(repo, int(number)):
             to = f" (to {e['to']})" if e.get("to") else ""
-            print(f"{history._when(e['at'])}  {e['actor'] or '?'}  {e['kind']}{to}  {e['text']}  {e['url']}")
+            print(f"{history._when(e['at'])}  {e['actor'] or '?'}  {e['kind']}{to}  {' '.join(e['text'].split())}  {e['url']}")
         return 0
     if args.cmd == "autosettle":
         from watcher import settle as autosettle

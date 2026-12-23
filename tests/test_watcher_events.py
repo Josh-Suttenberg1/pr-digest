@@ -307,6 +307,9 @@ class RenderAndStateTests(unittest.TestCase):
         self.assertEqual(render.subtitle({"title": "[CONN-1555] Delete step safeguard lists calculations that use it",
                                           "repo": "ui", "number": 1}),
                          "CONN-1555 · Delete step safeguard lists calculation…")
+        self.assertEqual(render.heading({"title": "[CONN-1555] Delete step safeguard lists calculations that use it",
+                                         "repo": "ui", "number": 7}),
+                         "CONN-1555 · Delete step safeguard lists calculations that use it")
         self.assertEqual(render.subtitle({"title": "no key", "repo": "ui", "number": 7}), "ui#7 · no key")
 
     def test_subtitle_recognizes_any_teams_ticket_key(self):

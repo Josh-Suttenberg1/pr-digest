@@ -59,7 +59,7 @@ query($ids: [ID!]!) {
         CONVERT_TO_DRAFT_EVENT, HEAD_REF_FORCE_PUSHED_EVENT, REVIEW_DISMISSED_EVENT,
         MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT]) { nodes {
       __typename
-      ... on PullRequestCommit { commit { oid committedDate messageHeadline
+      ... on PullRequestCommit { commit { oid committedDate message
         parents(first: 2) { totalCount } author { name user { login } } } }
       ... on ReadyForReviewEvent { id createdAt actor { login } }
       ... on ConvertToDraftEvent { id createdAt actor { login } }
@@ -158,7 +158,7 @@ def normalize_thread(node: dict, bots: set[str]) -> dict:
 
 def _history(node: dict) -> list[dict]:
     """Commits and state changes for watcher/history.py: {type, id, at, by}, and for a
-    commit its headline (`text`) and whether it is a merge."""
+    commit its whole subject line (`text`; GitHub's own headline field cuts it) and whether it is a merge."""
     out = []
     for n in (node.get("history") or {}).get("nodes") or []:
         if not n:
@@ -168,7 +168,7 @@ def _history(node: dict) -> list[dict]:
             author = c.get("author") or {}
             out.append({"type": n["__typename"], "id": c["oid"], "at": c.get("committedDate"),
                         "by": (author.get("user") or {}).get("login") or author.get("name") or "",
-                        "text": c.get("messageHeadline") or "",
+                        "text": (c.get("message") or "").partition("\n")[0],
                         "merge": ((c.get("parents") or {}).get("totalCount") or 0) > 1})
         elif n.get("id"):
             out.append({"type": n["__typename"], "id": n["id"], "at": n.get("createdAt"),
