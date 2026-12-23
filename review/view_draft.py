@@ -2,6 +2,8 @@
 
     .venv/bin/python review/view_draft.py <draft.md>         render + open in the browser
     .venv/bin/python review/view_draft.py --handle-url <url> what the prdigest:// handler runs
+    .venv/bin/python review/view_draft.py --approve-draft <draft.md> <head> <sha256>
+                                                             the menu's Approve on a clean draft
 
 The draft is rendered locally (Python-Markdown: tables, fenced code, `<details>`
 sections, bare links made clickable) into output/drafts-html/<name>.html and opened in
@@ -759,6 +761,17 @@ def run_review_link(url: str) -> tuple[int, Path]:
     return rc, path
 
 
+def approve_draft(path: Path, head: str, sha: str) -> int:
+    """Post a plain approval for a draft with nothing to raise, with the same checks as
+    its page's Approve (`run_review_link`), and without opening the page."""
+    try:
+        rc, _ = run_review_link(approve_draft_url(path, head, sha))
+    except ValueError as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 2
+    return rc
+
+
 def _update_menu(path: Path, event: str) -> None:
     """Have the menu row and the notification for this draft's PR reflect the review."""
     from review import post_review
@@ -901,6 +914,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"refused: {exc}", file=sys.stderr)
             return 2
         return session.launch(prompt, mine=mine, tab=tab, view=view)
+    if len(argv) == 4 and argv[0] == "--approve-draft":   # the menu's Approve
+        return approve_draft(Path(argv[1]), argv[2], argv[3])
     approve = None
     if len(argv) == 6 and argv[1] == "--approve":
         approve = dict(zip(("pr_id", "head", "verb", "repo"), argv[2:]))

@@ -238,7 +238,7 @@ What each kind of row means:
        in abc1234" when Claude found the commit that addressed your comment; hovering it
        shows 💬 their reply, 🔧 each fixing commit's diff scrolled to the line, and ↩︎
        your comment. The notification says "fixed in abc1234 at Foo.elm:131" too, and
-       the follow-up page lists the same links at the top. The menu posts nothing: the follow-up's page shows each drafted
+       the follow-up page lists the same links at the top. The follow-up's page shows each drafted
        reply's exact text with **Send this reply**, and, when Claude found everything
        your review asked for addressed, **Approve** or **Re-approve** with the exact
        approval text.
@@ -637,9 +637,17 @@ The tool exits non-zero with a clear message on:
 
 ## Pages and the prdigest:// links
 
-The menu never posts. Anything that posts lives on a page that shows the exact text
-first: **Send this reply** for a drafted reply, **Approve** / **Re-approve** for a
-follow-up ready to approve, and **Post review** on a coworker's review draft.
+The menu posts one thing: **Approve** (or **Re-approve**), above Dismiss in the submenu of
+a PR someone answered you on or a review you owe. It is green and clickable only when
+Claude recommends approving and there's nothing left to read: every comment of yours is
+settled with no pushback, or the review draft for this commit is clean. Changes you didn't
+ask for don't hold it; they are listed above it. Otherwise it is grey and says why ("read
+the drafted reply first", "your approval still counts"). Hovering shows the text it posts,
+and the click re-reads the PR first, so a push since then posts nothing.
+
+Everything else that posts lives on a page that shows the exact text first: **Send this
+reply** for a drafted reply, the same **Approve** / **Re-approve**, and **Post review** on a
+coworker's review draft.
 
 **Approve, at the top of a coworker's review draft.** With nothing open in the draft it
 posts a plain approval: no comments, no body. With findings, **Approve with N

@@ -818,6 +818,108 @@ def _draft_label(draft: dict) -> str:
     return "Read draft" + (f" ({', '.join(notes)})" if notes else "")
 
 
+APPROVE_COLOR = "#1A7F37,#3FB950"
+
+
+def _approve_line(label: str, action: dict | None, why: str, tip: str = "") -> None:
+    """The submenu's Approve, in its own group above Dismiss. Green and clickable when
+    `action` (what the click runs) is given; grey, inert and saying `why` otherwise.
+    `tip` is what the click posts."""
+    emit("-----")
+    if action:
+        emit(f"--**{label}**", **action, terminal="false", md="true", color=APPROVE_COLOR,
+             sfimage="checkmark.circle.fill", sfcolor=APPROVE_COLOR.split(",")[1],
+             tooltip=sanitize(tip))
+    else:
+        emit(f"--{label} · {sanitize(why)}", color="#888888", sfimage="checkmark.circle",
+             sfcolor="#888888")
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}" + ("" if n == 1 else "s")
+
+
+def followup_approval(e: dict, jobs: list[dict]) -> tuple[str, dict | None, str, str]:
+    """`_approve_line`'s arguments for a PR whose author answered your review. The click
+    runs the same command as the follow-up page's button (bin/watcher approve or
+    reapprove), which re-reads the PR and posts only if it is still ready on this head.
+    A drafted reply, or a new finding in the review draft of this head, has to be read on
+    its page first."""
+    ok, st, check = e.get("approval") or {}, e.get("st") or {}, e.get("check")
+    ready = [j for j in jobs if j.get("status") == "ready"]
+    proposed = next((j for j in ready if priority.proposes_reapproval(j)), None)
+    again = ok.get("verb") == "reapprove" or bool(proposed)
+    label = "Re-approve" if again else "Approve"
+    replies = sum(1 for j in ready if j.get("reply_file"))
+    if replies:
+        return label, None, ("read the drafted reply first" if replies == 1
+                             else f"read the {replies} drafted replies first"), ""
+    found = _new_findings(_key(e["url"]), ok.get("head") or st.get("head_sha") or "")
+    if found:
+        return label, None, f"read the {_plural(found, 'new finding')} first", ""
+    watcher = str(REPO_DIR / "bin" / "watcher")
+    if ok.get("ready") and (ready or check):
+        return label, {"bash": watcher, "param1": "approve", "param2": ok["pr_id"],
+                       "param3": ok["head"], "param4": "--verb", "param5": ok["verb"]}, "", (
+                           f"Posts on the PR: {approval_text(ok)}")
+    if proposed and proposed.get("would_post"):
+        from watcher import followup
+        text = proposed["would_post"]
+        return label, {"bash": watcher, "param1": "reapprove", "param2": proposed["id"],
+                       "param3": "--expect", "param4": followup.text_sha(text)}, "", (
+                           f"Posts on the PR: {text}")
+    if ok.get("why"):
+        return label, None, ok["why"], ""
+    if any(j.get("status") in ("queued", "running") for j in jobs):
+        return label, None, "Claude is still checking", ""
+    if (st.get("mine") or [""])[0] == "APPROVED" and not st.get("rerequested_at"):
+        return label, None, "your approval still counts", ""
+    return label, None, "Claude hasn't recommended it", ""
+
+
+def _new_findings(key: str, head: str) -> int:
+    """Open findings an update review raised (review/record.py ids "u…") in the draft of
+    `head`. The first review's findings aren't counted: you already chose which to post."""
+    from review import record
+    repo, _, number = key.rpartition("#")
+    rec = record.load(repo, int(number)) if number.isdigit() else None
+    if not rec or not head or rec.get("head") != head:
+        return 0
+    return sum(1 for f in rec.get("findings") or []
+               if str(f.get("id", "")).startswith("u") and f.get("status", "open") in record.OPEN)
+
+
+def draft_approval(key: str, head: str) -> tuple[str, dict | None, str, str]:
+    """`_approve_line`'s arguments for a review you owe. Clickable only when the draft is
+    for this head and has nothing to raise (review/post_review.py plain_head): the click
+    posts a plain approval. A draft with comments is read, and approved with them, on its
+    page."""
+    status = review_status(key, head)
+    draft = status.get("draft")
+    if "running" in status:
+        return "Approve", None, "Claude is still reviewing", ""
+    if not draft or not draft.get("path"):
+        return "Approve", None, "not reviewed yet", ""
+    if not draft["current"]:
+        return "Approve", None, "the draft is for an older commit", ""
+    if draft["severity"] != "clean":
+        return "Approve", None, "read the draft's comments first", ""
+    try:
+        import settings
+        from review import post_review
+        path = Path(draft["path"])
+        plain = post_review.plain_head(path, settings.load())
+        sha = post_review.text_sha(path.read_text(errors="replace"))
+    except Exception:  # noqa: BLE001 — the menu must draw without the draft
+        plain = ""
+    if not plain or plain != head:
+        return "Approve", None, "read the draft first", ""
+    return "Approve", {"bash": str(REPO_DIR / ".venv" / "bin" / "python"),
+                       "param1": str(REPO_DIR / "review" / "view_draft.py"),
+                       "param2": "--approve-draft", "param3": str(path), "param4": plain,
+                       "param5": sha}, "", "Posts a plain approval: no body, no comments"
+
+
 def _dismiss(e: dict, jobs: list[dict] = ()) -> None:
     """⌥ Dismiss for a colored row (or one already dismissed): it loses its dot until
     newer activity. Goes after the row's submenu."""
@@ -840,11 +942,12 @@ def _tooltip(e: dict, *more: str) -> str:
 
 def owed_block(e: dict, nick: dict[str, str]) -> None:
     """A review you owe: the row opens the PR; its submenu holds the review draft's
-    actions. The PR's size and why it has its dot are in the row's tooltip."""
+    actions and Approve (`draft_approval`). The PR's size and why it has its dot are in the row's tooltip."""
     st = e["st"]
     url = e["url"]
     emit(row_text(e), href=url, tooltip=_tooltip(e, st.get("size") or ""))
     _draft_actions(_key(url), st.get("head_sha") or "", url)
+    _approve_line(*draft_approval(_key(url), st.get("head_sha") or ""))
     _dismiss(e)
 
 
@@ -1284,7 +1387,7 @@ def _read_item(text: str, md_path: str, approve: dict | None = None,
                tooltip: str = "") -> None:
     """Open a draft or report as a rendered page in the browser (review/view_draft.py).
     `approve` (watcher/approval.py status, when ready) puts its Approve button on the
-    page: the bar itself never posts."""
+    page."""
     extra = {}
     if approve and approve.get("ready"):
         extra = {"param3": "--approve", "param4": approve["pr_id"], "param5": approve["head"],
@@ -1447,10 +1550,11 @@ def followup_block(e: dict, nick: dict[str, str]) -> None:
     (`followup_page_link`), or the newest reply until there is one; why it has its dot, a re-request and anything holding
     an approval back are in its tooltip. The submenu lists each response, linked to its
     reply or fix (or, once a check of the whole PR is in, what became of each of your
-    comments, `standing_rows`), then the follow-up page and the PR's actions. Nothing here posts: a
+    comments, `standing_rows`), then the follow-up page, the PR's actions and Approve
+    (`followup_approval`), the one thing here that posts. A
     drafted reply goes out from its page (review/view_draft.py "Send reply"), and when
     Claude found everything your review asked for addressed (the entry's `approval`,
-    watcher/approval.py), the same page carries "Approve" or "Re-approve", which posts
+    watcher/approval.py), the page carries "Approve" too or "Re-approve", which posts
     `approval_text` (the click is your approval)."""
     url = e["url"]
     st = e.get("st") or {}
@@ -1478,7 +1582,7 @@ def followup_block(e: dict, nick: dict[str, str]) -> None:
     proposed = next((j for j in ready if priority.proposes_reapproval(j)), None)
     if not approvable and proposed:
         # The page's Re-approve posts the check's proposed text (review/view_draft.py).
-        approvable, verb, tip = True, "Re-approve", proposed.get("would_post") or ""
+        approvable, verb, tip = True, "Re-approve", sanitize(proposed.get("would_post") or "")
     page = ("Read Claude's follow-up" + (f" and {verb.lower()}" if approvable
             else " and send its reply" if len(replies) == 1
             else f" and send its {len(replies)} replies" if replies else ""))
@@ -1501,6 +1605,7 @@ def followup_block(e: dict, nick: dict[str, str]) -> None:
              param2=_key(url), param3=head, terminal="false")
     else:
         _draft_actions(_key(url), head, url)
+    _approve_line(*followup_approval(e, jobs))
     _dismiss(e, jobs)
 
 

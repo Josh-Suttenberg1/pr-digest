@@ -231,21 +231,78 @@ class RowTest(unittest.TestCase):
         self.assertTrue(reason.startswith("DaVinci addressed"))
 
 
+class DraftApproveTest(unittest.TestCase):
+    """Approve on a review you owe (swiftbar_plugin.py draft_approval)."""
+
+    def line(self, draft, plain="c2", **status):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "x.md"
+            path.write_text("draft")
+            st = {**status, **({"draft": {"path": str(path), **draft}} if draft else {})}
+            with mock.patch.object(menu, "review_status", return_value=st), \
+                    mock.patch("review.post_review.plain_head", return_value=plain):
+                return menu.draft_approval("api#1", "c2")
+
+    def test_only_a_current_draft_with_nothing_to_raise_is_clickable(self):
+        clean = {"current": True, "severity": "clean"}
+        _, action, _, _ = self.line(clean)
+        self.assertEqual((action["param2"], action["param4"]), ("--approve-draft", "c2"))
+        for draft, kw, why in ((None, {}, "not reviewed yet"),
+                               (clean, {"running": {}}, "Claude is still reviewing"),
+                               ({**clean, "current": False}, {}, "the draft is for an older commit"),
+                               ({**clean, "severity": "nits-only"}, {}, "read the draft's comments first"),
+                               (clean, {"plain": ""}, "read the draft first")):
+            with self.subTest(why):
+                _, action, said, _ = self.line(draft, **kw)
+                self.assertEqual((action, said), (None, why))
+
+    def test_the_click_posts_through_the_pages_own_checks(self):
+        from review import view_draft
+        with mock.patch.object(view_draft, "run_review_link", return_value=(0, None)) as run:
+            self.assertEqual(view_draft.main(["--approve-draft", "/d/x.md", "a" * 40, "b" * 64]), 0)
+        self.assertIn("://approve-draft?", run.call_args[0][0])
+
+
 class MenuTest(unittest.TestCase):
-    def render(self, approval):
-        jobs = [{**cr_job(), "report": "/r/cr.md"}, {**t_job(), "report": "/r/t.md"}]
+    def render(self, approval, st=None, findings=0, **job):
+        jobs = [{**cr_job(), "report": "/r/cr.md"}, {**t_job(), "report": "/r/t.md", **job}]
         e = {"url": URL, "title": "t", "reason": "r", "why": "w", "color": P.RED,
-             "jobs": jobs, "st": None, "approval": approval}
+             "jobs": jobs, "st": st, "approval": approval}
         out = io.StringIO()
         with redirect_stdout(out), mock.patch.object(menu, "_org", return_value="avetta"), \
-                mock.patch.object(menu, "_draft_actions"):
+                mock.patch.object(menu, "_draft_actions"), \
+                mock.patch.object(menu, "_new_findings", return_value=findings):
             menu.followup_block(e, NICK)
         return out.getvalue().splitlines()
 
-    def test_approve_lives_on_the_follow_up_page_not_in_the_bar(self):
+    def approve(self, lines):
+        [line] = [l for l in lines if l.startswith(("--Approve", "--**Approve", "--Re-approve"))]
+        return line
+
+    def test_approve_is_the_last_line_above_dismiss_and_runs_the_pages_command(self):
         st = A.status(A.needs(snap([MY_CR], [T_BLOCK]), ME), [cr_job(), t_job()])
         lines = self.render(st)
-        self.assertFalse(any("param1=approve" in l or l.startswith("--Approve") for l in lines))
+        line = self.approve(lines)
+        self.assertTrue(line.startswith("--**Approve** | bash="))
+        self.assertIn("bin/watcher param1=approve param2=PR870 param3=c2 param4=--verb param5=approve", line)
+        self.assertIn("Posts on the PR: Approving, my review comments", line)
+        self.assertEqual(lines[lines.index(line) + 1:][:2][0], "-----")
+        self.assertTrue(lines[lines.index(line) + 2].startswith("--Dismiss"))
+
+    def test_approve_is_grey_until_what_is_attached_is_read(self):
+        st = A.status(A.needs(snap([MY_CR], [T_BLOCK]), ME), [cr_job(), t_job()])
+        for kw, why in (({"reply_file": "/r/x"}, "read the drafted reply first"),
+                        ({"findings": 2}, "read the 2 new findings first")):
+            with self.subTest(why):
+                line = self.approve(self.render(st, **kw))
+                self.assertTrue(line.startswith(f"--Approve · {why} | "))
+                self.assertNotIn("bash=", line)
+        line = self.approve(self.render(None, st={"mine": ["APPROVED", "c1"]}))
+        self.assertIn("your approval still counts", line)
+
+    def test_the_follow_up_page_carries_approve_too(self):
+        st = A.status(A.needs(snap([MY_CR], [T_BLOCK]), ME), [cr_job(), t_job()])
+        lines = self.render(st)
         self.assertTrue(any(l.startswith("--Read Claude's follow-up and approve")
                             for l in lines))
         reads = [l for l in lines if "view_draft.py" in l]
@@ -254,10 +311,12 @@ class MenuTest(unittest.TestCase):
             self.assertIn("param3=--approve param4=PR870 param5=c2 param6=approve "
                           "param7=processservice", l)
 
-    def test_not_ready_says_why_and_has_no_button(self):
+    def test_not_ready_says_why_and_approve_does_nothing(self):
         st = A.status(A.needs(snap([MY_CR], [T_BLOCK]), ME), [cr_job("partly"), t_job()])
         lines = self.render(st)
-        self.assertFalse(any(l.startswith("--Approve") or "--approve" in l for l in lines))
+        self.assertFalse(any("param1=approve" in l or "--approve" in l for l in lines))
+        self.assertTrue(self.approve(lines).startswith(
+            "--Approve · Claude found your change request partly addressed | "))
         # on hover over the row, not as a line in its submenu
         self.assertIn("Not ready to approve: Claude found your change request partly addressed",
                       lines[0])
