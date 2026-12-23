@@ -15,17 +15,14 @@ from collections import Counter
 # Display order: what needs the most thought first, nits last.
 ORDER = ("blocking", "suggestion", "question", "comment", "nit")
 
-LABELS = {
-    "blocking": "🛑 Blocking",
-    "suggestion": "💡 Suggestion",
-    "question": "❓ Question",
-    "comment": "🗨 Comment",
-    "nit": "🔹 Nit",
-}
-
 # The kind as a plain word, for menus and notifications.
 WORDS = {"blocking": "Blocking", "suggestion": "Suggestion", "question": "Question",
          "comment": "Comment", "nit": "Nit"}
+
+# The kind as a square: the only definition of these colors. Review drafts (review/record.py),
+# the menu and the follow-up pages all take them from here. Squares, because colored circles
+# are priorities (triage/priority.py DOTS). White is a question or an unlabeled comment.
+SQUARES = {"blocking": "🟥", "suggestion": "🟨", "nit": "🟦", "question": "⬜", "comment": "⬜"}
 
 _PLURAL = {"blocking": "blocking", "suggestion": "suggestions", "question": "questions",
            "comment": "comments", "nit": "nits"}

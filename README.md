@@ -195,8 +195,10 @@ Kyler**, **Ready** on yours. A review's action names its draft only when it isn'
 ready ("First review (draft failed)"). The title leads with its ticket key (the first of
 several as "WS-5340 +2"; "#919", the PR number, when the title has none), and only
 the words after the key are cut to fit. Hovering a row shows its full title and why it has its dot. A row
-opens its PR, except a Replies to you row, which opens the newest reply (a PR comment
-or thread reply in words, before a bare push). Every line in a submenu does something
+opens its PR, except a Replies to you row, which opens its follow-up page, or the
+newest reply until Claude's report is written. That page starts with a short timeline of
+what happened on the PR, from the events the watcher saves per PR (`watcher/history.py`;
+`bin/watcher history '<repo>#<n>'` prints them all). Every line in a submenu does something
 when clicked: it opens a review, comment, reply, fix or page, or runs an action; facts
 with nothing to open (an auto-fix's steps, a reply as posted, what holds an approval
 back) are on hover instead. A Jira story or a ticket with several PRs shows as a
@@ -240,6 +242,12 @@ What each kind of row means:
        reply's exact text with **Send this reply**, and, when Claude found everything
        your review asked for addressed, **Approve** or **Re-approve** with the exact
        approval text.
+       Once Claude has checked the whole PR, the submenu's blue top line counts how your
+       comments were answered, and each comment gets a line: a square for what kind it was
+       (🟥 blocking, 🟨 suggestion, 🟦 nit, ⬜ question or unlabeled), then an icon for what
+       became of it (✅ fixed, ↪️ moved to a ticket, ✋ pushed back, 🔀 done another way,
+       🌓 partly done, ❓ asked you something, ❌ fix looks wrong, ⏳ not done or
+       unanswered). "no reply" means the author changed the code without writing back.
      - A review you owe is a PR you haven't reviewed yet (or whose review of yours was
        dismissed): one that requests you, or a teammate's (`[triage] team`) that
        doesn't: `Dwight opened it · 0 of 2 approvals · 7d`, aged from when the PR was
@@ -451,8 +459,8 @@ With `[review] auto_draft = true`, the watcher's tick also runs `review/auto_dra
 ### A batch of PRs at once
 
 When someone hands you a list of PRs to review, `bin/review-batch` sorts them by what
-their drafts say: ✅ no findings, 🔵 nits only, 💬 discuss (an open suggestion or
-decision), 🛑 changes needed (an open blocking finding), ⏳ reviewing, 👍 you approved,
+their drafts say: ✅ no findings, 🟦 nits only, 💬 discuss (an open suggestion or
+decision), 🟥 changes needed (an open blocking finding), ⏳ reviewing, 👍 you approved,
 ⚫ closed. Every open finding, nits included, is listed under its PR in the reviewer's
 words, and each drafted PR links its draft page. It starts a review (`menubar.sh --review`) only for a PR whose draft is
 missing or out of date, and calls no model itself.

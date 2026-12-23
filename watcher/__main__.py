@@ -109,7 +109,7 @@ from watcher import events as ev  # noqa: E402
 from triage import mine as mine_triage  # noqa: E402
 from triage import comment_kind  # noqa: E402
 from triage import priority  # noqa: E402
-from watcher import approval, autofix, followup, fyi, gh, popups, render, state  # noqa: E402
+from watcher import approval, autofix, followup, fyi, gh, history, popups, render, state  # noqa: E402
 
 LABEL = "com.josh.pr-digest-watcher"
 PLIST = Path(f"~/Library/LaunchAgents/{LABEL}.plist").expanduser()
@@ -540,6 +540,8 @@ def deliver(notes: list[tuple], cfg: dict, dry_run: bool, quiet: bool = False) -
         sent = popups.send(popups.PR, n["pr"], n["color"], n["title"], n["subtitle"], n["body"],
                            cfg, href=n["href"])
         _log_sent({**n, "style": sent["style"]})
+        if not quiet:
+            history.note(n["pr"], "notified", n["body"])
     overflow = shown[room:]
     if overflow:
         msg = f"{len(overflow)} more PR{'s' if len(overflow) != 1 else ''} need you"
@@ -791,6 +793,7 @@ def tick(cfg: dict, dry_run: bool = False, since: str | None = None) -> int:
         _notice(cfg, "⚠️ claude CLI is logged out", "Follow-ups are waiting. Run: claude auth login", "alert")
     st["claude_auth_alerted"] = logged_out
     state.save(st)
+    save_history(detail, closed, bots, tok, now_iso)
     if settled:
         popups.withdraw(settled, log=lambda m: print(m, flush=True))
         _refetch_menu()
@@ -800,6 +803,18 @@ def tick(cfg: dict, dry_run: bool = False, since: str | None = None) -> int:
     drafts_pass(cfg)
     _refresh_menu(cfg)
     return 0
+
+
+def save_history(detail: dict[str, dict], closed: dict[str, str], bots: set[str], tok: str,
+                 now: str) -> None:
+    """Record what this tick saw (watcher/history.py). A PR that just merged or closed has
+    left the search, so it's fetched once more for its last events. Never fails the tick."""
+    try:
+        last = gh.details({pid: "others" for pid in closed if pid not in detail}, bots, tok) if closed else {}
+        history.record_tick(list(detail.values()) + list(last.values()), followup.all_jobs(),
+                            state.load_cleared(), now)
+    except Exception as exc:  # noqa: BLE001 — the record matters less than the tick
+        print(f"history not saved: {exc}", flush=True)
 
 
 def settle_popups(entries: dict[str, dict], checked: set[str], still_colored: set[str],
@@ -1183,6 +1198,8 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("--dry-run", action="store_true")
     t.add_argument("--since", help="with --dry-run: replay this window, e.g. 24h")
     sub.add_parser("status")
+    hi = sub.add_parser("history", help="everything recorded on a PR, oldest first")
+    hi.add_argument("pr", help="<repo>#<n>")
     sub.add_parser("settle", help="one tick after a menu action, once a running tick ends")
     rv = sub.add_parser("reviewed", help="update the menu and popups after a draft page posts")
     rv.add_argument("url")
@@ -1238,6 +1255,14 @@ def main(argv: list[str] | None = None) -> int:
         return tick(cfg, args.dry_run, args.since)
     if args.cmd == "status":
         return status(cfg)
+    if args.cmd == "history":
+        repo, _, number = args.pr.partition("#")
+        if not number.isdigit():
+            parser.error("give the PR as <repo>#<n>")
+        for e in history.load(repo, int(number)):
+            to = f" (to {e['to']})" if e.get("to") else ""
+            print(f"{history._when(e['at'])}  {e['actor'] or '?'}  {e['kind']}{to}  {e['text']}  {e['url']}")
+        return 0
     if args.cmd == "autosettle":
         from watcher import settle as autosettle
         return autosettle.main(args, cfg)

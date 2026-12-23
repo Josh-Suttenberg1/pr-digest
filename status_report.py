@@ -141,7 +141,7 @@ def _mine_comments(row: dict, nick: dict[str, str] | None = None) -> list[str]:
     out = []
     for n, (kind, author, path, url, bodies) in enumerate(items, 1):
         where = f" on {path}" if path else " (top-level comment)"
-        label = ck.LABELS.get(kind, kind).split(" ", 1)[-1]
+        label = ck.WORDS.get(kind, kind)
         out += [f"### {n}. {label} from {_name(author, nick)}{where}", "", url, ""]
         for b in bodies:
             if len(bodies) > 1:

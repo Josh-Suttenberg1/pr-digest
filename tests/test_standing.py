@@ -101,6 +101,40 @@ class LabelTest(unittest.TestCase):
                 self.assertEqual(st["label"] == "quick", decision == "approve")
 
 
+class KindTest(unittest.TestCase):
+    def line(self, body, v, later=(), where="inline", **kw):
+        a = [{"id": "I1", "where": where, "url": "u", "body": body, "later": list(later), **kw}]
+        v = {**v, "title": "t"}
+        return standing.item_text(standing.build(
+            a, {"asks": {"I1": v}, "beyond": []}, settle.ask_clear, author=DEV)["items"][0])
+
+    def test_the_square_is_your_comments_kind(self):
+        for body, square in (("Blocking: x", "🟥"), ("Suggestion: x", "🟨"), ("**Comment 2 · Nit:** x", "🟦"),
+                             ("x", "⬜"), ("x?", "⬜")):
+            with self.subTest(body):
+                self.assertTrue(self.line(body, verdict()).startswith(f"{square} ✅ t · fixed"))
+        self.assertTrue(self.line("x", verdict(optional=True)).startswith("🟦"))
+        self.assertTrue(self.line("Suggestion: x", verdict(optional=True)).startswith("🟨"))
+        self.assertTrue(self.line("later words", verdict(), kind="blocking").startswith("🟥"))
+
+    def test_a_silent_fix_says_so(self):
+        said = [{"author": DEV, "body": "Done"}]
+        self.assertEqual(self.line("Nit: x", verdict()), "🟦 ✅ t · fixed, no reply")
+        self.assertEqual(self.line("Nit: x", verdict(), said), "🟦 ✅ t · fixed, replied")
+        # someone else's words aren't the author's reply; a top-level ask has no thread
+        self.assertIn("no reply", self.line("Nit: x", verdict(), [{"author": "mthomas46", "body": "+1"}]))
+        self.assertEqual(self.line("Nit: x", verdict(), where="top-level"), "🟦 ✅ t · fixed")
+        self.assertEqual(self.line("Nit: x", verdict("pushback", note="not needed"), said),
+                         "🟦 ✋ t · pushed back: not needed")
+
+    def test_a_thread_keeps_the_kind_of_your_first_comment(self):
+        t = thread("T1", [c(1, ME, "Suggestion: x"), c(2, DEV, "why?"), c(3, ME, "Because y")])
+        self.assertEqual(settle.my_asks(snap(threads=[t]), ME)[0]["kind"], "suggestion")
+
+    def test_an_item_saved_without_a_kind_still_reads(self):
+        self.assertEqual(standing.item_text({"state": "fixed", "title": "t"}), "✅ t · fixed")
+
+
 class VerifyTest(unittest.TestCase):
     def test_a_link_must_be_in_a_reply_and_not_the_prs_own_ticket(self):
         v = {"response": "deferred", "followup": "linked", "ticket": "CONN-9"}
@@ -163,7 +197,9 @@ class GateAndMenuTest(unittest.TestCase):
         f, out = self.render(build([verdict(), verdict("deferred", followup="open")]))
         self.assertEqual(f["action"], "Your call: follow-up not linked")
         self.assertNotIn("--Read and approve", out)
-        self.assertIn("--↪️ thing 2 · follow-up not linked", out)
+        self.assertIn("--🟨 ↪️ thing 2 · follow-up not linked", out)
+        title = next(x for x in out.splitlines() if x.startswith("--**2 of") or x.startswith("--**All"))
+        self.assertIn(menu.TITLE_COLOR, title)
         _, out = self.render(build([verdict()], beyond=[NEW]))
         self.assertIn("--🆕 closes the panel", out)
         self.assertIn("for Kyler", out)

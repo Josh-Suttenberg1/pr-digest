@@ -55,6 +55,19 @@ query($ids: [ID!]!) {
     timelineItems(last: 30, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes {
       ... on ReviewRequestedEvent { id createdAt
         actor { login } requestedReviewer { ... on User { login } } } } }
+    history: timelineItems(last: 100, itemTypes: [PULL_REQUEST_COMMIT, READY_FOR_REVIEW_EVENT,
+        CONVERT_TO_DRAFT_EVENT, HEAD_REF_FORCE_PUSHED_EVENT, REVIEW_DISMISSED_EVENT,
+        MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT]) { nodes {
+      __typename
+      ... on PullRequestCommit { commit { oid committedDate messageHeadline
+        parents(first: 2) { totalCount } author { name user { login } } } }
+      ... on ReadyForReviewEvent { id createdAt actor { login } }
+      ... on ConvertToDraftEvent { id createdAt actor { login } }
+      ... on HeadRefForcePushedEvent { id createdAt actor { login } }
+      ... on ReviewDismissedEvent { id createdAt actor { login } }
+      ... on MergedEvent { id createdAt actor { login } }
+      ... on ClosedEvent { id createdAt actor { login } }
+      ... on ReopenedEvent { id createdAt actor { login } } } }
     reviewThreads(first: 100) {
       pageInfo { hasNextPage endCursor }
       nodes { id isResolved isOutdated path line originalLine resolvedBy { login }
@@ -143,6 +156,26 @@ def normalize_thread(node: dict, bots: set[str]) -> dict:
     }
 
 
+def _history(node: dict) -> list[dict]:
+    """Commits and state changes for watcher/history.py: {type, id, at, by}, and for a
+    commit its headline (`text`) and whether it is a merge."""
+    out = []
+    for n in (node.get("history") or {}).get("nodes") or []:
+        if not n:
+            continue
+        c = n.get("commit")
+        if c:
+            author = c.get("author") or {}
+            out.append({"type": n["__typename"], "id": c["oid"], "at": c.get("committedDate"),
+                        "by": (author.get("user") or {}).get("login") or author.get("name") or "",
+                        "text": c.get("messageHeadline") or "",
+                        "merge": ((c.get("parents") or {}).get("totalCount") or 0) > 1})
+        elif n.get("id"):
+            out.append({"type": n["__typename"], "id": n["id"], "at": n.get("createdAt"),
+                        "by": (n.get("actor") or {}).get("login", "")})
+    return out
+
+
 def normalize_pr(node: dict, kind: str, bots: set[str], extra_threads: list[dict] = ()) -> dict:
     reviews = []
     for r in (node.get("reviews") or {}).get("nodes") or []:
@@ -175,6 +208,7 @@ def normalize_pr(node: dict, kind: str, bots: set[str], extra_threads: list[dict
         "reviews": reviews,
         "issue_comments": [_comment(c, bots) for c in (node.get("comments") or {}).get("nodes") or []],
         "threads": threads,
+        "history": _history(node),
         # Direct review requests (team requests carry no login), oldest first.
         "review_requests": [
             {"id": n["id"], "at": n.get("createdAt"),

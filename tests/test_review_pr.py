@@ -162,8 +162,10 @@ class WriteDraftTests(unittest.TestCase):
                 [rec] = review_pr.write_drafts(SINGLE, {"target_key": None}, drafts)
             self.assertEqual(rec["severity"], "substantive")
             draft = drafts / "ABC-1555-processservice.md"
-            self.assertEqual(draft.read_text(), SINGLE.replace("\n\nSEVERITY: substantive", ""))
-            self.assertEqual(review_pr.notes_path(draft).read_text(), SINGLE)
+            stamped = review_pr.review_record.restamp(SINGLE)
+            self.assertEqual(draft.read_text(), stamped.replace("\n\nSEVERITY: substantive", ""))
+            self.assertIn("1. 🟥 **Blocking** · `src/A.scala:10`", draft.read_text())
+            self.assertEqual(review_pr.notes_path(draft).read_text(), stamped)
             self.assertEqual(rec["notes"], str(drafts / "notes" / "ABC-1555-processservice.md"))
             sidecar = json.loads((drafts / "ABC-1555-processservice.json").read_text())
             self.assertEqual(sidecar["head"], "0123456789abcdef0123456789abcdef01234567")

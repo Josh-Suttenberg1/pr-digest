@@ -1585,7 +1585,8 @@ def settle_outcome(job: dict, r: dict, cfg: dict) -> None:
     job["standing"] = standing.build(
         r.get("asks") or [], r.get("result"), settle.ask_clear, decision=job["decision"],
         why=r["why"] or ([job["reapproval"]] if job.get("reapproval") else []),
-        rebased=bool(r.get("rebased")), merges_only=bool(r.get("merges_only")))
+        rebased=bool(r.get("rebased")), merges_only=bool(r.get("merges_only")),
+        author=pr.get("author") or job.get("actor") or "")
     job["replied"] = any(c.get("author") == job.get("actor")
                          for a in r.get("asks") or [] for c in a.get("later") or [])
     stem.with_suffix(".md").write_text(settle_report(job, r, mode))

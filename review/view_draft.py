@@ -541,6 +541,34 @@ def csp(html_text: str) -> str:
             f"script-src {hashes or chr(39) + 'none' + chr(39)}; form-action 'none'; base-uri 'none'")
 
 
+def trail_parts(path: Path, text: str) -> tuple[str, str]:
+    """(the PR's short timeline, its CSS) for a follow-up page, from the saved history
+    (watcher/history.py); ("", "") for a review draft or a PR with nothing saved."""
+    pr = _PR_URL.search(text)
+    try:
+        if not pr or kind_of(path) != "followup":
+            return "", ""
+        from watcher import history
+        shown = history.page_html(pr.group(0))
+        return (shown, history.CSS) if shown else ("", "")
+    except Exception:  # noqa: BLE001 — the page matters more than its timeline
+        return "", ""
+
+
+def approve_for(pr_url: str) -> dict | None:
+    """render's `approve` for a PR that is ready for your approval now, from the
+    watcher's saved state; None when it isn't."""
+    try:
+        from watcher import approval, followup, state
+        repo, number = pr_url.split("/")[-3], int(pr_url.split("/")[-1])
+        saved = next((p for p in state.load()["prs"].values()
+                      if p.get("repo") == repo and p.get("number") == number), {})
+        ok = approval.status(saved.get("approval"), followup.all_jobs())
+    except Exception:  # noqa: BLE001 — the page still opens without the button
+        return None
+    return ok if ok and ok["ready"] else None
+
+
 def render(path: Path, approve: dict | None = None) -> Path:
     """Write the HTML page for one draft and return its path. `approve` (pr_id, head,
     verb, repo) adds the Approve button."""
@@ -568,6 +596,7 @@ def render(path: Path, approve: dict | None = None) -> Path:
         if page_server.PLIST.exists():   # else the link opens the handler app
             panel += APPROVE_SCRIPT % page_server.URL
     send_button, send_box = send_button + review_button, send_box + panel
+    trail, trail_css = trail_parts(path, text)
     body = markdown.markdown(_prepare(text), extensions=[
         "tables", "fenced_code", "md_in_html", "sane_lists"])
     pr = _PR_URL.search(text)
@@ -581,7 +610,7 @@ def render(path: Path, approve: dict | None = None) -> Path:
 <html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="{csp(send_box)}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{html.escape(path.stem)}</title><style>{CSS}</style></head>
+<title>{html.escape(path.stem)}</title><style>{CSS}{trail_css}</style></head>
 <body>
 <div class="bar">
   <span class="name">{html.escape(path.name)}</span>
@@ -592,7 +621,7 @@ def render(path: Path, approve: dict | None = None) -> Path:
      title="Opens a Claude Code session primed on this draft">💬 Discuss with Claude</a>
   {full_link or raw_link}
 </div>
-<main>{send_box}{body}
+<main>{trail}{send_box}{body}
 <p class="hint">Rendered from {html.escape(str(path))}. Re-open from the menu to refresh.</p>
 </main></body></html>
 """
@@ -784,7 +813,9 @@ def handle_open(url: str, state=pr_state) -> int:
     if st in ("MERGED", "CLOSED"):
         notify.banner(f"Already {st.lower()}", title or pr, "Nothing left to do on it.", href=pr)
         return 0
-    target = render(page) if page.suffix == ".md" else page
+    target = page
+    if page.suffix == ".md":
+        target = render(page, approve_for(pr) if kind_of(page) == "followup" else None)
     return subprocess.run(["/usr/bin/open", str(target)]).returncode
 
 

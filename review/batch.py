@@ -9,9 +9,9 @@ link (or `repo#n`) in the text, checks each PR's draft against the PR's live hea
 prints the PRs in groups:
 
   ✅ No findings        the current draft has no open finding at all
-  🔵 Nits only          open nits and nothing bigger
+  🟦 Nits only          open nits and nothing bigger
   💬 Discuss            an open suggestion or decision
-  🛑 Changes needed     an open blocking finding
+  🟥 Changes needed     an open blocking finding
   ⏳ Reviewing          no draft for the current head: one is already running, or this
                         run started one (review-drafter/menubar.sh --review, the menu's
                         own path, so the menu shows its progress)
@@ -53,9 +53,9 @@ _KIND = re.compile(r"^\*\*([^*]+)\*\*\s*·\s*")
 
 GROUPS = [
     ("clean", "✅ No findings"),
-    ("nits", "🔵 Nits only"),
+    ("nits", f"{review_record.SQUARES['nit']} Nits only"),
     ("discuss", "💬 Discuss"),
-    ("changes", "🛑 Changes needed"),
+    ("changes", f"{review_record.SQUARES['blocking']} Changes needed"),
     ("reviewing", "⏳ Reviewing"),
     ("approved", "👍 You approved"),
     ("closed", "⚫ Closed"),

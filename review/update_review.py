@@ -346,7 +346,7 @@ def section(pr: dict, old_head: str, new_head: str, delta: dict, line: str,
     out += [f"**What changed:** {_plural(len(delta['files']), 'file')}, "
             f"{_plural(delta['lines'], 'changed line')} of the PR's {delta['pr_lines']}.",
             "", stat, "", "---", rec_mod.UPDATE_END, "", ""]
-    return "\n".join(out)
+    return rec_mod.restamp("\n".join(out))
 
 
 # --- the run -----------------------------------------------------------------------------

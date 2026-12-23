@@ -1355,7 +1355,7 @@ def _response_text(job: dict, nick: dict[str, str]) -> str:
         what = f'{actor} replied: "{ck.summary(reply, 50)}"' if reply else f"{actor} replied"
     else:
         what = "code changed"
-    return f"{ck.WORDS.get(kind, kind)} · {where} · {what} · {state}"
+    return f"{ck.SQUARES.get(kind, '⬜')} {ck.WORDS.get(kind, kind)} · {where} · {what} · {state}"
 
 
 # Reasons that mean re-approval was never in play, so the menu doesn't mention them.
@@ -1429,9 +1429,22 @@ def latest_reply_link(jobs: list[dict], pr_url: str) -> str:
     return response_link(pick, pr_url) if pick else pr_url
 
 
+def followup_page_link(check: dict | None, jobs: list[dict], pr_url: str) -> str:
+    """The PR's follow-up page as a prdigest://open link: the check of the whole PR, else
+    the newest finished follow-up; '' while none has a report. The link's handler adds
+    Approve when the PR is ready for it."""
+    done = sorted((j for j in jobs if j.get("status") == "ready" and j.get("report")),
+                  key=lambda j: j.get("created_at") or "")
+    report = (check or {}).get("report") or (done[-1]["report"] if done else "")
+    if not report or not Path(report).exists():
+        return ""
+    from review import view_draft
+    return view_draft.open_url(pr_url, Path(report))
+
+
 def followup_block(e: dict, nick: dict[str, str]) -> None:
-    """Others' PR you reviewed, where someone responded. The row opens the newest
-    reply (`latest_reply_link`); why it has its dot, a re-request and anything holding
+    """Others' PR you reviewed, where someone responded. The row opens the follow-up page
+    (`followup_page_link`), or the newest reply until there is one; why it has its dot, a re-request and anything holding
     an approval back are in its tooltip. The submenu lists each response, linked to its
     reply or fix (or, once a check of the whole PR is in, what became of each of your
     comments, `standing_rows`), then the follow-up page and the PR's actions. Nothing here posts: a
@@ -1447,10 +1460,11 @@ def followup_block(e: dict, nick: dict[str, str]) -> None:
              f"{_who(st.get('author', ''), nick)} re-requested your review "
              f"{when(st['rerequested_at'])}" if st.get("rerequested_at") else "",
              reapproval_hold(jobs)]
-    emit(row_text(e), href=latest_reply_link(jobs, url), tooltip=_tooltip(e, *hover))
     check = e.get("check")
+    page_link = followup_page_link(check, jobs, url)
+    emit(row_text(e), href=page_link or latest_reply_link(jobs, url), tooltip=_tooltip(e, *hover))
     if check:
-        standing_rows(check, nick, url)
+        standing_rows(check, nick, url, page_link)
     for job in jobs:
         # The check's own lines cover every comment, so only @mentions are left to list.
         if not check or job.get("trigger") == "mention":
@@ -1500,9 +1514,11 @@ def _job_where(job: dict) -> str:
             + (f":{job['line']}" if job.get("line") else "")) or "thread"
 
 
-def standing_rows(check: dict, nick: dict[str, str], pr_url: str) -> None:
+def standing_rows(check: dict, nick: dict[str, str], pr_url: str, page_link: str = "") -> None:
     """How the author answered your review (watcher/standing.py): the one-line count,
-    each comment of yours with what became of it, linked to its thread, then each change
+    which opens the follow-up page (`page_link`),
+    each comment of yours with its kind as a square (triage/comment_kind.py SQUARES) and
+    what became of it, linked to its thread, then each change
     you didn't ask for, linked to the new commits."""
     from watcher import standing
     st, new_code = check["standing"], new_commits_link(check, pr_url)
@@ -1510,7 +1526,7 @@ def standing_rows(check: dict, nick: dict[str, str], pr_url: str) -> None:
     def named(text: str) -> str:
         return re.sub(r"@([\w-]+)", lambda m: _who(m.group(1), nick), text)
 
-    emit(f"--{sanitize(st['line'])}", href=new_code)
+    emit(f"--**{sanitize(st['line'])}**", href=page_link or new_code, color=TITLE_COLOR, md="true")
     for item in st["items"]:
         text = sanitize(named(standing.item_text(item)))
         emit(f"--{truncate(text, 110)}", href=item["url"] or pr_url,

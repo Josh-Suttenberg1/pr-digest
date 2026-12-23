@@ -84,7 +84,7 @@ class BuildTest(unittest.TestCase):
         out = B.build(UPDATED, rec)
         self.assertIn("**Updated at bbbbbbb:** Since aaaaaaa, 1 commit", out)
         self.assertIn("_Written at the first review", out)
-        self.assertIn("- 🟡 `a/C.scala:9`: **Bug** · A late reply wipes the page. Say the user "
+        self.assertIn("- 🟨 **Suggestion** · `a/C.scala:9`: **Bug** · A late reply wipes the page. Say the user "
                       "moves on first. *Fix:* check the id.", out)
         self.assertNotIn("long line", out)
         self.assertNotIn("**Approve.**", out)

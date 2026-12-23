@@ -122,7 +122,7 @@ _LEAD = re.compile(r"^[\s*-]*(?:\d+\.\s*)?" + review_record.SEVERITY_LEAD, re.I)
 
 
 def _rank(line: str) -> int:
-    """A bullet's place by the severity it leads with: circle, word, or both."""
+    """A bullet's place by the severity it leads with: mark, word, or both."""
     m = _LEAD.match(line)
     return _ORDER[review_record.severity_of_mark(m)] if m and (m["mark"] or m["word"]) else 9
 
@@ -249,7 +249,7 @@ def build(text: str, rec: dict | None = None, cfg: dict | None = None) -> str:
                     "proposal was for an older commit, so it's left out here._"]
     else:
         out.append(_separate_rules(secs.get("Decisions for you") or "No decisions in the draft."))
-    return "\n".join(out).rstrip() + "\n"
+    return review_record.restamp("\n".join(out).rstrip() + "\n")
 
 
 def write(draft: Path, rec: dict | None = None) -> Path:

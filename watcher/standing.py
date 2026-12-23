@@ -74,6 +74,8 @@ STATES = {
 }
 _CALL_ORDER = ("wrong", "pushback", "question", "unlinked", "declined", "blocking_deferred",
                "partial", "different")
+# States a commit alone can reach, so a line says whether words came with it.
+_SAYS_REPLY = ("fixed", "partial", "different")
 _APPROVABLE = ("fixed", "linked", "declined", "blocking_deferred")
 
 
@@ -94,16 +96,33 @@ def ask_state(verdict: dict, clear: bool) -> str:
             "different": "different", "agreed_pending": "pending"}.get(response, "unanswered")
 
 
+def ask_kind(ask: dict, verdict: dict) -> str:
+    """What kind of comment the ask is (triage/comment_kind.py ORDER): its label, or for an
+    unlabeled one, a nit when Claude judged it one."""
+    from triage import comment_kind
+    kind = ask.get("kind") or comment_kind.kind(ask.get("body") or "")
+    return "nit" if kind in ("comment", "question") and verdict.get("optional") else kind
+
+
+def author_replied(ask: dict, author: str) -> bool | None:
+    """Whether the PR's author wrote in the ask's thread after your last comment there.
+    None for a top-level ask, which has no thread to answer in."""
+    if ask.get("where") != "inline" or not author:
+        return None
+    return any(c.get("author") == author for c in ask.get("later") or [])
+
+
 def _plural(n: int, word: str) -> str:
     return f"{n} {word}" + ("" if n == 1 else "s")
 
 
 def build(asks: list[dict], result: dict | None, clear, *, decision: str = "none",
-          why: list[str] = (), rebased: bool = False, merges_only: bool = False) -> dict | None:
-    """{"label", "reasons", "approvable", "line", "items": [{state, title, url, note,
-    evidence, ticket, clear}], "new": [{what, why}]}, or None when there is nothing to
+          why: list[str] = (), rebased: bool = False, merges_only: bool = False,
+          author: str = "") -> dict | None:
+    """{"label", "reasons", "approvable", "line", "items": [{state, kind, replied,
+    title, url, note, evidence, ticket, clear}], "new": [{what, why}]}, or None when there is nothing to
     say (no verdicts, and no re-approval in play). `clear(ask, verdict)` says an ask
-    stands in the way of nothing."""
+    stands in the way of nothing. `author` is the PR's, for whether they replied."""
     from triage import comment_kind
     if rebased:
         return {"label": "call", "reasons": ["branch was rebased"], "approvable": False,
@@ -119,6 +138,7 @@ def build(asks: list[dict], result: dict | None, clear, *, decision: str = "none
             continue
         ok = bool(clear(a, v))
         items.append({"state": ask_state(v, ok), "url": a.get("url") or "", "clear": ok,
+                      "kind": ask_kind(a, v), "replied": author_replied(a, author),
                       "title": v.get("title") or comment_kind.summary(a.get("body") or "", 50),
                       "note": v.get("note") or "", "evidence": v.get("evidence") or "",
                       "ticket": v.get("ticket") or "",
@@ -186,7 +206,10 @@ def action(st: dict, verb: str) -> str:
 
 
 def item_text(item: dict) -> str:
-    """'✅ Archive-tab helper times out · fixed in f620d12'."""
+    """'🟨 ✅ Archive-tab helper times out · fixed in f620d12, no reply': your comment's kind
+    as a square, then what became of it. Whether the author wrote back is said only for
+    the states that don't already mean they did."""
+    from triage import comment_kind
     icon, words, _ = STATES[item["state"]]
     sha = re.search(r"\b[0-9a-f]{7,40}\b", item.get("evidence") or "")
     if item["state"] == "fixed" and sha:
@@ -195,7 +218,10 @@ def item_text(item: dict) -> str:
         words = f"moved to {item['ticket']}"
     elif item["state"] in ("pushback", "declined", "question", "wrong") and item.get("note"):
         words += f": {item['note']}"
-    return f"{icon} {item['title']} · {words}"
+    if item["state"] in _SAYS_REPLY and item.get("replied") is not None:
+        words += ", replied" if item["replied"] else ", no reply"
+    square = comment_kind.SQUARES.get(item.get("kind") or "")
+    return f"{square + ' ' if square else ''}{icon} {item['title']} · {words}"
 
 
 def latest(jobs: list[dict], head: str = "") -> dict | None:

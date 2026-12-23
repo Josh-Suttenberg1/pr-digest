@@ -259,6 +259,7 @@ def _slug(target: str) -> str:
 
 def _write_draft(draft: Path, text: str) -> None:
     """The human-readable draft at `draft`, and the whole report at notes_path(draft)."""
+    text = review_record.restamp(text)
     notes = notes_path(draft)
     notes.parent.mkdir(parents=True, exist_ok=True)
     notes.write_text(text)

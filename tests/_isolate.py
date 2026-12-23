@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 import notify
-from watcher import fyi, popups, shadow
+from watcher import fyi, history, popups, shadow
 
 if not getattr(notify, "_TEST_ISOLATED", False):
     _TMP = Path(tempfile.mkdtemp(prefix="pr-digest-tests-"))
@@ -16,4 +16,5 @@ if not getattr(notify, "_TEST_ISOLATED", False):
     fyi.PATH = _TMP / "fyi.json"
     notify.ALERT_APP = _TMP / "no-alert-app.app"
     shadow.DIR = _TMP / "shadow"
+    history.DIR = _TMP / "history"
     notify._TEST_ISOLATED = True

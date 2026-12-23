@@ -45,34 +45,40 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import settings  # noqa: E402
+from triage import comment_kind  # noqa: E402
 
 INDEX_DIR = settings.STATE_DIR / "reviews"
 
-# A finding's line leads with its severity: `1. 🔴 **Blocking** · \`path:line\` — …`.
-# Reading is forgiving: the circle, the word, or both; the word bold or plain, any case.
-# So older circle-only drafts and word-only drafts parse the same way.
+# A finding's line leads with its severity: `1. 🟥 **Blocking** · \`path:line\` — …`.
+# The square is comment_kind.SQUARES'; a "decision" is a question put to someone.
+# Reading is forgiving: the mark, the word, or both; the word bold or plain, any case; and
+# the mark a square or one of OLD_MARKS, which drafts on disk still carry. Writers don't
+# have to add the square: `restamp` does.
+SEVERITY_KINDS = {"blocking": "blocking", "suggestion": "suggestion", "nit": "nit",
+                  "decision": "question"}
+SQUARES = {s: comment_kind.SQUARES[k] for s, k in SEVERITY_KINDS.items()}
+WORDS = {s: comment_kind.WORDS[k] for s, k in SEVERITY_KINDS.items()}
+OLD_MARKS = {"🔴": "blocking", "🟡": "suggestion", "🔵": "nit", "⚠": "decision"}
+_MARK_SEVERITY = {**OLD_MARKS, **{sq: s for s, sq in SQUARES.items()}}
 SEVERITIES = {"blocking": "blocking", "suggestion": "suggestion", "nit": "nit",
               "question": "decision", "decision": "decision",
-              "product question": "decision", "code question": "decision",
-              "🔴": "blocking", "🟡": "suggestion", "🔵": "nit", "⚠": "decision"}
-CIRCLES = {"blocking": "🔴", "suggestion": "🟡", "nit": "🔵", "decision": "⚠️"}
-WORDS = {"blocking": "Blocking", "suggestion": "Suggestion", "nit": "Nit", "decision": "Question"}
+              "product question": "decision", "code question": "decision"}
 # What writers put at the head of a finding: PLAIN for terminal output and HTML, MARKS
 # (word in bold) for a draft or brief.
-PLAIN = {k: f"{CIRCLES[k]} {w}" for k, w in WORDS.items()}
-MARKS = {k: f"{CIRCLES[k]} **{w}**" for k, w in WORDS.items()}
+PLAIN = {k: f"{SQUARES[k]} {w}" for k, w in WORDS.items()}
+MARKS = {k: f"{SQUARES[k]} **{w}**" for k, w in WORDS.items()}
 SUMMARY_LIMIT = 240   # characters of a finding's text the record keeps
 OPEN = ("open", "partly", "not")
 STATUSES = ("addressed", "partly", "not", "no_longer_relevant")
 
-_CIRCLE = r"🔴|🟡|🔵|⚠\ufe0f?"
+_MARK = "(?:" + "|".join(_MARK_SEVERITY) + ")\ufe0f?"
 _WORD = r"blocking|suggestion|nit|question|decision|product question|code question"
 _WORD_SEP = r"\*{0,2}(?:" + _WORD + r"):?\*{0,2}(?=\s*(?:[·—:–`-]|$))"
-# The severity lead: an optional circle, then an optional word that a separator follows;
+# The severity lead: an optional mark, then an optional word that a separator follows;
 # the lookahead insists on at least one of the two.
 SEVERITY_LEAD = (
-    r"(?=" + _CIRCLE + r"|" + _WORD_SEP + r")"
-    r"(?:(?P<mark>" + _CIRCLE + r")\s*)?"
+    r"(?=" + _MARK + r"|" + _WORD_SEP + r")"
+    r"(?:(?P<mark>" + _MARK + r")\s*)?"
     r"(?:\*{0,2}(?P<word>" + _WORD + r"):?\*{0,2}(?=\s*(?:[·—:–`-]|$)))?")
 
 FINDING_LINE_RE = re.compile(
@@ -82,10 +88,53 @@ FINDING_LINE_RE = re.compile(
 
 
 def severity_of_mark(m: re.Match) -> str:
-    """The severity a SEVERITY_LEAD match carries: its word when it has one, else its circle."""
+    """The severity a SEVERITY_LEAD match carries: its word when it has one, else its mark."""
     if m["word"]:
         return SEVERITIES[m["word"].lower()]
-    return SEVERITIES[m["mark"].replace("\ufe0f", "")]
+    return _MARK_SEVERITY[m["mark"].replace("\ufe0f", "")]
+
+
+_ISSUES_HEADING = re.compile(r"^#{2,4} (?:Issues|Actions required|New issues)\b", re.I)
+_LEAD_LINE = re.compile(r"^(?P<lead>\s*(?:[-*]\s+)?(?P<num>\d+\.\s+)?)" + SEVERITY_LEAD, re.I)
+_TLDR_START = "**TL;DR:**"
+
+
+def marked(text: str) -> set[str]:
+    """The severities whose mark (a square, or an old one) appears anywhere in `text`."""
+    return {s for m, s in _MARK_SEVERITY.items() if m in text}
+
+
+def restamp(text: str) -> str:
+    """`text` (a draft, brief or update section) with every severity shown as its square:
+    each finding's lead becomes "🟥 **Blocking**", and marks in the TL;DR line become
+    squares. A lead that is only a word gets its square inside an issues section, and is
+    left alone elsewhere: it may be comment text bound for GitHub, where labels carry no
+    emoji."""
+    out, issues = [], False
+    for line in text.split("\n"):
+        if line.startswith("#"):
+            issues = bool(_ISSUES_HEADING.match(line))
+        if line.startswith(_TLDR_START):
+            for old, severity in OLD_MARKS.items():
+                line = re.sub(old + "\ufe0f?", SQUARES[severity], line)
+            line = re.sub(r"^(\*\*TL;DR:\*\*) (?=\d+ blocking\b)", rf"\1 {SQUARES['blocking']} ", line)
+            line = re.sub(r"^(\*\*TL;DR:\*\*) (?=needs decision\b)", rf"\1 {SQUARES['decision']} ", line)
+        else:
+            m = _LEAD_LINE.match(line)
+            if m and m["lead"].strip() and (m["mark"] or (issues and m["num"])):
+                severity = severity_of_mark(m)
+                word = m["word"].capitalize() if m["word"] else WORDS[severity]
+                if word == "Decision":
+                    word = WORDS["decision"]
+                rest = line[m.end():].strip()
+                # The word reads as a severity only when a separator (or a path) follows it.
+                after = "·—:–-" + ("`" if m["word"] else "")
+                gap = "" if not rest else " " if rest[0] in after else " · "
+                line = f"{m['lead']}{SQUARES[severity]} **{word}**{gap}{rest}"
+        out.append(line)
+    return "\n".join(out)
+
+
 UPDATE_START, UPDATE_END = "<!-- update:start -->", "<!-- update:end -->"
 UPDATE_BLOCK_RE = re.compile(re.escape(UPDATE_START) + r".*?" + re.escape(UPDATE_END) + r"\n*",
                              re.S)
@@ -186,7 +235,7 @@ def _where(where: str | None) -> tuple[str | None, int | None]:
 
 
 def parse_findings(text: str, prefix: str = "f") -> list[dict]:
-    """The numbered findings in a pr-reviewer report: `1. 🔴 \\`path:line\\` — claim`."""
+    """The numbered findings in a pr-reviewer report: `1. 🟥 **Blocking** · \\`path:line\\` — claim`."""
     out = []
     for m in FINDING_LINE_RE.finditer(without_updates(text)):
         path, line = _where(m["where"])

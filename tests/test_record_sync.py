@@ -73,12 +73,44 @@ class RenamedTest(unittest.TestCase):
         self.assertEqual(R.severity(rec["counts"]), "substantive")
 
 
+class RestampTest(unittest.TestCase):
+    def test_old_marks_and_bare_words_become_squares(self):
+        text = ("**TL;DR:** 🔴 1 blocking, ⚠️ 1 decision.\n\n### Issues\n1. 🔴 `a.py:1` — x.\n"
+                "2. **Suggestion** · `a.py:2` — y.\n3. 🔵 **Nit** · `a.py:3` — z.\n"
+                "4. ⚠️ **Product question** — **Decision** · q?\n   - detail 🔵 stays\n")
+        out = R.restamp(text)
+        self.assertEqual(out, (
+            "**TL;DR:** 🟥 1 blocking, ⬜ 1 decision.\n\n### Issues\n1. 🟥 **Blocking** · `a.py:1` — x.\n"
+            "2. 🟨 **Suggestion** · `a.py:2` — y.\n3. 🟦 **Nit** · `a.py:3` — z.\n"
+            "4. ⬜ **Product question** — **Decision** · q?\n   - detail 🔵 stays\n"))
+        self.assertEqual(R.restamp(out), out)
+        shape = lambda t: [(f["n"], f["severity"], f["path"], f["line"]) for f in R.parse_findings(t)]
+        self.assertEqual(shape(out), shape(text))
+
+    def test_a_circle_only_finding_with_no_path_is_stable(self):
+        once = R.restamp("### Issues\n1. 🔵 PR body: x.\n2. ⚠️ — Ship it?\n")
+        self.assertEqual(once, "### Issues\n1. 🟦 **Nit** · PR body: x.\n2. ⬜ **Question** — Ship it?\n")
+        self.assertEqual(R.restamp(once), once)
+
+    def test_a_bare_word_outside_the_issues_is_comment_text(self):
+        text = "### Decisions for you\n---\n1. Nit: rename it.\n**Comment 1 · Nit:** x\n---\n"
+        self.assertEqual(R.restamp(text), text)
+
+    def test_the_tldr_gets_its_square(self):
+        self.assertEqual(R.restamp("**TL;DR:** 2 blocking — x."), "**TL;DR:** 🟥 2 blocking — x.")
+        self.assertEqual(R.marked("🔴 1 blocking"), R.marked("🟥 1 blocking"))
+
+    def test_the_colors_are_comment_kinds(self):
+        from triage import comment_kind
+        self.assertEqual(R.SQUARES["nit"], comment_kind.SQUARES["nit"])
+
+
 if __name__ == "__main__":
     unittest.main()
 
 
 class SeverityLeadTest(unittest.TestCase):
-    def test_circle_word_or_both_lead_a_finding(self):
+    def test_mark_word_or_both_lead_a_finding(self):
         text = ("1. 🔴 **Blocking** · `a/Repo.scala:3470` — **Bug** · skips the filter.\n"
                 "2. **Suggestion** · `a/Repo.scala:3471` — **Test gap** · no test.\n"
                 "3. 🔵 `a/B.scala:1` — **Convention** · old draft.\n"
@@ -96,6 +128,6 @@ class SeverityLeadTest(unittest.TestCase):
         self.assertEqual(found[0]["summary"], "**Bug** · skips the filter.")
         self.assertIsNone(found[3]["path"])
 
-    def test_writers_put_the_circle_before_the_word(self):
-        self.assertEqual(R.MARKS["nit"], "🔵 **Nit**")
-        self.assertEqual(R.PLAIN["decision"], "⚠️ Question")
+    def test_writers_put_the_square_before_the_word(self):
+        self.assertEqual(R.MARKS["nit"], "🟦 **Nit**")
+        self.assertEqual(R.PLAIN["decision"], "⬜ Question")

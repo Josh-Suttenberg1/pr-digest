@@ -120,6 +120,16 @@ def top_level_asks(snap: dict, me: str) -> list[dict]:
     return events.top_level_asks(snap, me)
 
 
+def thread_kind(thread: dict, me: str) -> str:
+    """The kind (triage/comment_kind.py) of your comment that opened your side of a
+    thread, or "blocking" when any of your comments in it blocks."""
+    from triage import comment_kind
+    from watcher import events
+    if events.thread_blocking(thread, me):
+        return "blocking"
+    return comment_kind.kind(next(c["body"] for c in thread["comments"] if c["author"] == me))
+
+
 def my_asks(snap: dict, me: str, base: str = "") -> list[dict]:
     """Every ask of yours on the PR, each with an id the prompt and the result share:
     I<n> for a thread with your comment, T<n> for a top-level comment or review body.
@@ -139,7 +149,7 @@ def my_asks(snap: dict, me: str, base: str = "") -> list[dict]:
                      "arm_id": last["id"], "path": t.get("path") or "",
                      "line": t.get("line") or t.get("original_line"), "url": last.get("url") or "",
                      "at": last.get("created_at") or "", "body": last["body"],
-                     "resolved": bool(t["resolved"]),
+                     "resolved": bool(t["resolved"]), "kind": thread_kind(t, me),
                      "later": [{"author": c["author"], "body": c["body"]} for c in later
                                if not c["is_bot"]]})
     n = 0
