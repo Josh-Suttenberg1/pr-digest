@@ -70,6 +70,7 @@ class FetchLockTest(unittest.TestCase):
     def test_a_fetch_holds_the_clones_lock(self):
         import fcntl
         import tempfile
+        import gitfetch
         from pathlib import Path
         from unittest import mock
         from watcher import followup
@@ -78,7 +79,7 @@ class FetchLockTest(unittest.TestCase):
             (clone / ".git").mkdir()
             seen = []
 
-            def fake_git(c, *args, **kw):
+            def fake_run(*args, **kw):
                 with open(clone / ".git" / "pr-digest-fetch.lock", "a") as other:
                     try:
                         fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -86,9 +87,19 @@ class FetchLockTest(unittest.TestCase):
                     except BlockingIOError:
                         seen.append("held")
                 return mock.Mock(returncode=0)
-            with mock.patch.object(followup, "_git", fake_git):
+            with mock.patch("gitfetch.subprocess.run", fake_run):
                 followup._fetch(clone, "pull/1/head")
-            self.assertEqual(seen, ["held"])
+                gitfetch.fetch_branch(clone, "main")
+            self.assertEqual(seen, ["held", "held"])
+
+    def test_a_settle_check_refuses_to_compare_against_an_old_base(self):
+        from pathlib import Path
+        from unittest import mock
+        from watcher import settle
+        ok, bad = mock.Mock(returncode=0), mock.Mock(returncode=1, stderr="no such ref")
+        with mock.patch("gitfetch.subprocess.run", side_effect=[ok, bad]):
+            with self.assertRaisesRegex(RuntimeError, "couldn't fetch main"):
+                settle.author_commits(Path("/no/clone"), 1, "main", "a", "b")
 
 
 if __name__ == "__main__":

@@ -51,6 +51,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import gitfetch  # noqa: E402
 import settings  # noqa: E402
 from watcher import followup, standing  # noqa: E402
 
@@ -281,12 +282,12 @@ def _ask_text(a: dict) -> str:
 def author_commits(clone: Path, number: int, base_ref: str, arm: str, head: str) -> dict:
     """The author's own commits between your approved commit and the head, without
     merges or the base branch's commits: {"rebased", "commits", "diff"}. Raises
-    RuntimeError when the commits can't be read."""
-    followup._git(clone, "fetch", "-q", "--no-write-fetch-head", "origin", f"pull/{number}/head")
-    followup._git(clone, "fetch", "-q", "origin", base_ref)
+    RuntimeError when the commits can't be read or the base branch can't be fetched."""
+    gitfetch.fetch(clone, f"pull/{number}/head")
+    gitfetch.fetch_branch(clone, base_ref)
     for sha in (arm, head):
         if not followup._has_commit(clone, sha):
-            followup._git(clone, "fetch", "-q", "--no-write-fetch-head", "origin", sha)
+            gitfetch.fetch(clone, sha)
         if not followup._has_commit(clone, sha):
             raise RuntimeError(f"couldn't fetch {sha[:8]} into {clone}")
     rebased = followup._git(clone, "merge-base", "--is-ancestor", arm, head).returncode == 1
@@ -627,8 +628,11 @@ def assess(row: dict, ask: dict, cfg: dict) -> dict:
         return {"error": f"no local clone at {clone}"}
     wt = WORKTREES / f"{repo}-{number}-{ask['thread_id'][-8:]}"
     try:
-        followup._git(clone, "fetch", "-q", "origin", f"pull/{number}/head")
-        head = followup._git_out(clone, "rev-parse", "FETCH_HEAD").strip()
+        with gitfetch.locked(clone):   # held until FETCH_HEAD is read: any fetch rewrites it
+            got = followup._git(clone, "fetch", "-q", "origin", f"pull/{number}/head")
+            if got.returncode != 0:
+                raise RuntimeError(f"couldn't fetch PR {number} into {clone}: {got.stderr.strip()[:200]}")
+            head = followup._git_out(clone, "rev-parse", "FETCH_HEAD").strip()
         WORKTREES.mkdir(parents=True, exist_ok=True)
         if wt.exists():
             followup._git(clone, "worktree", "remove", "--force", str(wt))
@@ -701,7 +705,7 @@ def _pr_head(pr_url: str, title: str) -> str:
     from triage import priority
     parts = pr_url.rstrip("/").split("/")
     key = priority.ticket(title, pr_url)
-    rest = re.sub(r"^\[?(?:CONN|WS)-\d+\]?:?\s*", "", title).strip()
+    rest = priority.title_without_keys(title)
     return f"**{parts[-3]}#{parts[-1]}** · {key} ({rest[:90]})\n🔗 {pr_url}"
 
 

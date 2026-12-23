@@ -200,6 +200,19 @@ def ticket(title: str, url: str) -> str:
     return f"{parts[-3]}#{parts[-1]}" if len(parts) >= 3 else url
 
 
+LEADING_KEYS = re.compile(
+    r"^\[?\s*[A-Z][A-Z0-9]+-\d+(?:\s*[,/&]\s*[A-Z][A-Z0-9]+-\d+)*\s*\]?\s*:?\s*")
+
+
+def title_without_keys(title: str) -> str:
+    """The title's words without its ticket keys: the leading ones ("[WS-1, WS-2] Read
+    x", "WS-1: Read x") and a "KEY:" left later in it ("[INTERNAL REVIEW] CONN-813: Store
+    y"). Other words that look like a key ("UTF-8") stay."""
+    rest = LEADING_KEYS.sub("", title or "", count=1)
+    rest = re.sub(r"\b[A-Z][A-Z0-9]+-\d+\s*:\s*", "", rest)
+    return rest.strip(" :·-")
+
+
 def team_pr(author: str, title: str, team, tickets) -> bool:
     """A teammate's PR that counts as asking for your review whether or not GitHub
     requests you (`[triage] team`): its author is in `team` and, when `tickets` names
@@ -1216,6 +1229,15 @@ def _owed_pod_review(st: dict) -> bool:
     if any(t.startswith("CI failing") for t in st.get("tags") or []):
         return False
     return st.get("bucket") in ("needs_you", "well_approved")
+
+
+def classify_config(cfg: dict) -> dict:
+    """`classify`'s settings from config.toml, for a caller outside the menu that has to
+    rank PRs the way the menu does."""
+    return {"required": cfg["watcher"]["required_approvals"],
+            "stale_after_days": cfg["priority"]["stale_after_days"],
+            "max_engaged": cfg["priority"]["max_engaged_for_stale"],
+            "pod": frozenset(cfg["triage"].get("pod") or ())}
 
 
 def classify(mine_rows: list[dict], reviews: dict[str, list[dict]], jobs: list[dict], *,

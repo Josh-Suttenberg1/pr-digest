@@ -99,6 +99,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import gitfetch  # noqa: E402
 import notify  # noqa: E402
 import settings  # noqa: E402
 from watcher import render, standing  # noqa: E402
@@ -163,11 +164,22 @@ def ask_needs_you(response: str, optional: bool, broken: bool = False) -> bool:
 DIFF_LIMIT = 60_000
 VERDICTS = ("addressed", "partly", "not_addressed")
 
+DESCRIPTION_RULE = """A request to edit the PR description is
+judged against the description above, not the commits: "done" when it now says what was
+asked. Say the description still has something to remove only when you can quote
+it from the description above; when you can't find it, it's gone, and that part is done."""
+
 CR_PROMPT = """@{me} requested changes on a coworker's pull request. Since then, {trigger_text}.
 Decide whether the author has addressed the change request, and draft @{me}'s reply.
 
 PR: {org}/{repo}#{number} — {title}
 PR author: @{author}
+
+The PR description as it reads now (may be cut off):
+---
+{description}
+---
+
 @{me}'s change request ({comment_url}):
 ---
 {my_comment}
@@ -210,7 +222,7 @@ asked), "ack" (only thanks or agreement, nothing asked still open), "none" (noth
 answers it yet). Judge the code change, not the timing: a change made sooner than asked,
 as described, is "done". A comment that names an outcome it would accept ("if product is
 fine with X, the code can stay as it is") is "done" when the author reports that outcome,
-even if a change the comment also suggested wasn't made.
+even if a change the comment also suggested wasn't made. {description_rule}
 
 "broken" is true only when a change the author made for this comment is wrong: it
 introduces a bug, breaks behavior it shouldn't touch, or doesn't do what the change itself
@@ -288,10 +300,7 @@ asked), "ack" (only thanks or agreement, nothing asked still open), "none" (noth
 answers it yet). Judge the code change, not the timing: a change made sooner than asked,
 as described, is "done". A comment that names an outcome it would accept ("if product is
 fine with X, the code can stay as it is") is "done" when the author reports that outcome,
-even if a change the comment also suggested wasn't made. A request to edit the PR description is
-judged against the description above, not the commits: "done" when it now says what was
-asked. Say the description still has something to remove only when you can quote
-it from the description above; when you can't find it, it's gone, and that part is done.
+even if a change the comment also suggested wasn't made. {description_rule}
 
 "broken" is true only when a change the author made for this comment is wrong: it
 introduces a bug, breaks behavior it shouldn't touch, or doesn't do what the change itself
@@ -807,18 +816,8 @@ def _git(clone: Path, *args: str, check: bool = False) -> subprocess.CompletedPr
 
 
 def _fetch(clone: Path, ref: str) -> subprocess.CompletedProcess:
-    """`git fetch` of one ref into the clone, holding the clone's fetch lock: two jobs on
-    the same repo (follow-ups often start in the same second) otherwise fetch at once and
-    one can come back without the commit it needed."""
-    import fcntl
-    lock = clone / ".git" / "pr-digest-fetch.lock"
-    try:
-        f = open(lock, "a")
-    except OSError:   # no .git folder (no clone): let git report it
-        return _git(clone, "fetch", "-q", "--no-write-fetch-head", "origin", ref)
-    with f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        return _git(clone, "fetch", "-q", "--no-write-fetch-head", "origin", ref)
+    """One ref into the clone, holding its fetch lock (gitfetch.py)."""
+    return gitfetch.fetch(clone, ref)
 
 
 def _has_commit(clone: Path, sha: str) -> bool:
@@ -887,7 +886,7 @@ def build_prompt(job: dict, rng: dict, clone: Path, me: str, description: str = 
     }[job["trigger"]]
     thread = "\n".join(f"- @{c['author']}: {c['body'][:1500]}" for c in job["thread"])
     return PROMPT.format(
-        nit=NIT_DEFINITION, followup_rule=standing.FOLLOWUP_RULE,
+        nit=NIT_DEFINITION, followup_rule=standing.FOLLOWUP_RULE, description_rule=DESCRIPTION_RULE,
         org=org_of(pr), me=me, trigger_text=trigger_text, repo=pr["repo"], number=pr["number"], title=pr["title"],
         author=pr["author"], path=job["path"],
         line_suffix=f":{job['line']}" if job.get("line") else "",
@@ -903,7 +902,7 @@ CR_TRIGGER_WORDS = {"pushed": "pushed commits", "commented": "commented on the P
                     "review": "answered in a review"}
 
 
-def build_cr_prompt(job: dict, rng: dict, clone: Path, me: str) -> str:
+def build_cr_prompt(job: dict, rng: dict, clone: Path, me: str, description: str = "") -> str:
     pr = job["pr"]
     did = [CR_TRIGGER_WORDS[t] for t in job.get("triggers") or [] if t in CR_TRIGGER_WORDS]
     trigger_text = f"@{job['actor']} " + (" and ".join(did) or "responded")
@@ -916,7 +915,8 @@ def build_cr_prompt(job: dict, rng: dict, clone: Path, me: str) -> str:
     responses = "\n".join(f"- ({r.get('trigger')}, {r.get('url') or ''}) {(r.get('body') or '')[:2000]}"
                           for r in said) or "(none; the author only pushed commits)"
     return CR_PROMPT.format(
-        nit=NIT_DEFINITION, followup_rule=standing.FOLLOWUP_RULE,
+        nit=NIT_DEFINITION, followup_rule=standing.FOLLOWUP_RULE, description_rule=DESCRIPTION_RULE,
+        description=description[:DESCRIPTION_LIMIT] or "(empty or unavailable)",
         org=org_of(pr), me=me, trigger_text=trigger_text, repo=pr["repo"], number=pr["number"],
         title=pr["title"], author=pr["author"], comment_url=job.get("my_comment_url") or "",
         my_comment=job.get("my_comment") or "(no body; see the inline comments)",
@@ -1306,7 +1306,7 @@ def run(jid: str, cfg: dict | None = None) -> int:
             raise RuntimeError(f"no local clone at {clone}")
         elif cr:
             rng = collect_range(clone, pr["number"], job["arm_commit"], job["head"], None)
-            prompt = build_cr_prompt(job, rng, clone, cfg["me"])
+            prompt = build_cr_prompt(job, rng, clone, cfg["me"], pr_description(pr))
         else:
             rng = collect_range(clone, pr["number"], job["arm_commit"], job["head"], job["path"])
             prompt = build_prompt(job, rng, clone, cfg["me"], pr_description(pr))

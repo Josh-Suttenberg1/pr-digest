@@ -45,11 +45,11 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
+import gitfetch
 import names
 import settings
 from triage import priority
@@ -82,10 +82,6 @@ QUICK_LINES = 50
 WORKERS = 8
 
 TIER_REREVIEW, TIER_FIRST, TIER_PARKED = 0, 1, 2
-
-# One lock per local clone, so parallel triage never runs two fetches into one repo.
-_FETCH_LOCKS: dict[str, threading.Lock] = {}
-_FETCH_LOCKS_GUARD = threading.Lock()
 
 
 def configure(cfg: dict | None = None) -> None:
@@ -211,11 +207,6 @@ def _commit_has_content(git, sha: str) -> bool:
                for ln in shown.stdout.splitlines())
 
 
-def _fetch_lock(repo: Path) -> threading.Lock:
-    with _FETCH_LOCKS_GUARD:
-        return _FETCH_LOCKS.setdefault(str(repo), threading.Lock())
-
-
 def _new_work_since(owner_repo: str, pr_number, approved_sha: str, head: str,
                     passes=None) -> bool:
     """Did work you need to re-review land after your review, or was it only a branch
@@ -257,13 +248,14 @@ def _new_work_since(owner_repo: str, pr_number, approved_sha: str, head: str,
         except (OSError, subprocess.TimeoutExpired):
             return None
 
-    with _fetch_lock(repo):
-        present = _git("cat-file", "-e", f"{head}^{{commit}}")
-        if present is None or present.returncode != 0:
-            got = _git("fetch", "--no-write-fetch-head", "-q", "origin",
-                       f"pull/{pr_number}/head")
-            if got is None or got.returncode != 0:
-                return True                # couldn't obtain the commits — show it
+    present = _git("cat-file", "-e", f"{head}^{{commit}}")
+    if present is None or present.returncode != 0:
+        try:
+            got = gitfetch.fetch(repo, f"pull/{pr_number}/head", timeout=45)
+        except (OSError, subprocess.TimeoutExpired):
+            return True
+        if got.returncode != 0:
+            return True                    # couldn't obtain the commits — show it
     # The branch's own new commits since the review, each printed with its parents.
     rev = _git("rev-list", "--first-parent", "--parents", f"{approved}..{head}")
     if rev is None or rev.returncode != 0:

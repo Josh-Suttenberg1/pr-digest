@@ -15,7 +15,7 @@ logged out) keep their own plain banners.
 
 from __future__ import annotations
 
-from triage.priority import TICKET_RE
+from triage.priority import TICKET_RE, title_without_keys
 
 TITLE_MAX = 40
 
@@ -28,7 +28,7 @@ def subtitle(pr: dict) -> str:
     title = pr["title"]
     m = TICKET_RE.search(title)
     key = m.group(0) if m else f"{pr['repo']}#{pr['number']}"
-    rest = TICKET_RE.sub("", title).strip(" []:·-")
+    rest = title_without_keys(title)
     if len(rest) > TITLE_MAX:
         rest = rest[:TITLE_MAX - 1] + "…"
     return f"{key} · {rest}" if rest else key
@@ -121,7 +121,7 @@ def render_pr(pr: dict, color: str, reason: str, events: list[dict],
     exists already."""
     from triage import priority
     key = priority.ticket(pr["title"], pr["url"])
-    rest = priority.TICKET_RE.sub("", pr["title"]).strip(" []:·-")
+    rest = title_without_keys(pr["title"])
     if len(rest) > TITLE_MAX * 2:
         rest = rest[:TITLE_MAX * 2 - 1] + "…"
     lines = [x for x in (_event_line(e, people) for e in events) if x]

@@ -8,14 +8,14 @@
 #
 # Standalone list: every open PR that requests your review (your org). Each PR gets:
 #   -- View on GitHub          just look, costs nothing
-#   -- 🤖 Auto code review     runs drafter.sh --pr for THAT PR only
+#   -- 🤖 Auto code review     runs bin/review-pr for THAT PR only
 # Claude never runs unless you click Auto code review, so no tokens burn
 # in the background. The scheduled refresh (30 min) and menu-open refresh
 # only re-run the cheap GitHub GraphQL scan.
 #
 # Row states:
 #   🤖 Auto code review        not reviewed yet — click to draft
-#   🔄 <step> · elapsed         engine is running: live step from drafter.sh,
+#   🔄 <step> · elapsed         engine is running: live step from bin/review-pr,
 #                              time since the click, last run's size/duration,
 #                              and a Cancel row
 #   ⏳ Draft ready             pending review waiting for YOUR submit (click to open)
@@ -31,7 +31,7 @@
 # --mark-seen.
 # State: state/menu.json (scan cache), state/fetchstamp, state/inflight-<key>,
 # state/newdone (red badge), state/engine.log, state/fail-<key> (last failure
-# reason, written by drafter.sh), state/claude-auth (loggedIn true/false).
+# reason, written by --run-review), state/claude-auth (loggedIn true/false).
 
 set -u
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
@@ -162,7 +162,7 @@ case "${1:-}" in
     key="${2:-}"; [ -z "$key" ] && exit 0
     pid="$(cat "$ST/inflight-$key" 2>/dev/null)"
     [ -n "$pid" ] && kill_tree "$pid"
-    rm -f "$ST/inflight-$key" "$ST/phase-$key"; rmdir "$ST/lock" 2>/dev/null
+    rm -f "$ST/inflight-$key" "$ST/phase-$key"
     printf '%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "cancelled by you" > "$ST/fail-$key"
     echo "$(date '+%Y-%m-%d %H:%M:%S')  cancelled $key from the menu" >> "$LOG"
     refresh_plugin; exit 0 ;;

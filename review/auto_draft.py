@@ -322,10 +322,7 @@ def classify_owed(data: dict, cfg: dict, followup_jobs: list[dict], nick: dict[s
     still being written (`drafting`): they have no notification yet."""
     entries = priority.classify(
         [], data.get("reviews") or {}, followup_jobs, nick=nick, now=now,
-        required=cfg["watcher"]["required_approvals"],
-        stale_after_days=cfg["priority"]["stale_after_days"],
-        max_engaged=cfg["priority"]["max_engaged_for_stale"],
-        pod=frozenset(cfg["triage"].get("pod") or ()), drafts=drafts)
+        drafts=drafts, **priority.classify_config(cfg))
     return [e for e in entries if e["section"] == priority.OWED and not e.get("drafting")]
 
 
@@ -787,7 +784,7 @@ def notify_reviews(notes: list[dict], cfg: dict, dry_run: bool = False, log=prin
         else:
             title = (f"{priority.dot(n['color'])} {priority.who(pr['author'], nick)} "
                      f"asked you to review {pr['key']}")
-        sub = priority.TICKET_RE.sub("", pr.get("title") or "").strip(" []:·-") or pr["key"]
+        sub = priority.title_without_keys(pr.get("title") or "") or pr["key"]
         href = pr["url"]
         if n.get("draft"):
             try:

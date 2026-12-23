@@ -71,6 +71,7 @@ from pathlib import Path
 REPO_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(REPO_DIR))
 
+import settings  # noqa: E402
 from triage import priority  # noqa: E402
 from watcher import approval  # noqa: E402
 LAUNCHER = REPO_DIR / "swiftbar-plugins" / "prdigest.1h.sh"
@@ -227,7 +228,6 @@ def review_drafts(org: str) -> list[dict]:
 
 def collect() -> dict:
     """Everything the menu shows, from GitHub. Raises on failure."""
-    import settings
     from gh_prs import collect_prs, get_token, load_env
     from triage import mine as M
     from triage import reviews as R
@@ -342,7 +342,6 @@ def mine_activity(row: dict) -> str:
 def _priority_settings() -> dict:
     """[priority], plus `pod` from [triage]: whose PRs are red reviews from the start."""
     try:
-        import settings
         cfg = settings.load()
         return {**cfg["priority"], "pod": list(cfg["triage"].get("pod") or [])}
     except Exception:  # noqa: BLE001
@@ -598,34 +597,22 @@ def fmt_dur(seconds: float) -> str:
     return f"{s}s"
 
 
-_LEADING_KEYS = re.compile(
-    r"^\[?\s*[A-Z][A-Z0-9]+-\d+(?:\s*[,/&]\s*[A-Z][A-Z0-9]+-\d+)*\s*\]?\s*:?\s*")
-
-
 def _title(item: dict) -> str:
     """A PR title without its leading ticket key, or keys: '[WS-1, WS-2] Read x' and
     'WS-1: Read x' both give 'Read x'."""
-    return _LEADING_KEYS.sub("", item.get("title") or "").strip()
+    return priority.LEADING_KEYS.sub("", item.get("title") or "").strip()
 
 
 def ticket_label(title: str, url: str) -> str:
     """The ticket a row is about, for the front of its title: the PR title's leading
     key, or its first key anywhere ("[INTERNAL REVIEW] CONN-813: …"), with "+2" when it
     names more ("WS-5340 +2"); "#919", the PR's number, when the title has none."""
-    lead = _LEADING_KEYS.match(title or "")
+    lead = priority.LEADING_KEYS.match(title or "")
     keys = list(dict.fromkeys(priority.TICKET_RE.findall(lead.group(0) if lead and lead.group(0).strip()
                                                          else title or "")))
     if not keys:
         return "#" + (url or "").rstrip("/").split("/")[-1]
     return keys[0] + (f" +{len(keys) - 1}" if len(keys) > 1 else "")
-
-
-def _rest_of_title(title: str) -> str:
-    """The title's words without its ticket keys: the leading ones (`_title`), and a
-    "KEY:" left later in it ("[INTERNAL REVIEW] CONN-813: Duplicate …")."""
-    rest = _LEADING_KEYS.sub("", title or "", count=1)
-    rest = re.sub(r"\b[A-Z][A-Z0-9]+-\d+\s*:\s*", "", rest)
-    return rest.strip()
 
 
 def _pid_alive(path: Path) -> bool:
@@ -746,7 +733,7 @@ def row_text(e: dict, limit: int = ROW_MAX) -> str:
     The parts come from the entry (triage/priority.py): the repo (priority.repo_short),
     `action` (a verb, or a status such as 'Waiting on Kyler' or 'Ready'), the approval
     count (`approvals_text`, colored), the title led by its ticket key in blue
-    (`ticket_label`, `_rest_of_title`),
+    (`ticket_label`, priority.title_without_keys),
     `who` and `age`; empty parts are left out. An entry without an `action` (a PR that
     needs nothing from you, an FYI) shows its `reason` in the action's place. Only the
     title is cut to fit. A row with no dot keeps a dot's width of blank (`NO_DOT`) so
@@ -763,7 +750,7 @@ def row_text(e: dict, limit: int = ROW_MAX) -> str:
     before = [x for x in (repo, label, count) if x]
     after = [sanitize(x) for x in (e.get("who"), e.get("age")) if x] if e.get("action") else []
     key = ticket_label(e.get("title") or "", e["url"])
-    words = sanitize(_rest_of_title(e.get("title") or ""))
+    words = sanitize(priority.title_without_keys(e.get("title") or ""))
     visible = len(head) + sum(len(x) + 3 for x in before + after)
     if count:
         visible -= len(count) - len(re.sub(r"\x1b\[[0-9;]*m", "", count))
@@ -905,7 +892,6 @@ def draft_approval(key: str, head: str) -> tuple[str, dict | None, str, str]:
     if draft["severity"] != "clean":
         return "Approve", None, "read the draft's comments first", ""
     try:
-        import settings
         from review import post_review
         path = Path(draft["path"])
         plain = post_review.plain_head(path, settings.load())
@@ -1330,7 +1316,6 @@ def _rollup_status(st: dict) -> str:
 
 def _jira_url(key: str) -> str:
     try:
-        import settings
         base = settings.load()["jira"]["browse_url"]
     except Exception:  # noqa: BLE001
         return ""
@@ -1842,7 +1827,6 @@ def _people(fetch: bool = False):
 def _reviews_on() -> bool:
     """False when review.reviewer_agent is empty: the menu offers no reviews."""
     try:
-        import settings
         return bool(settings.load()["review"]["reviewer_agent"])
     except Exception:  # noqa: BLE001
         return True
@@ -1855,7 +1839,6 @@ def _draft_states(data: dict) -> dict[str, dict] | None:
     try:
         import time
 
-        import settings
         from review import auto_draft
         cfg = settings.load()
         if not auto_draft.enabled(cfg):
@@ -1869,7 +1852,6 @@ def _draft_states(data: dict) -> dict[str, dict] | None:
 
 def _required_approvals() -> int:
     try:
-        import settings
         return int(settings.load()["watcher"]["required_approvals"])
     except Exception:  # noqa: BLE001
         return 2
@@ -1942,7 +1924,6 @@ def _autofix_jobs() -> list[dict]:
 
 def _org() -> str:
     try:
-        import settings
         return settings.load()["org"]
     except Exception:  # noqa: BLE001
         return "avetta"

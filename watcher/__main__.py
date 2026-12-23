@@ -861,7 +861,7 @@ def _pr_of(pr: dict) -> dict:
 
 def _fyi_item(kind: str, pr: dict, headline: str, row: str, detail: str = "",
               who: str = "") -> dict:
-    rest = priority.TICKET_RE.sub("", pr.get("title") or "").strip(" []:·-")
+    rest = priority.title_without_keys(pr.get("title") or "")
     return {"id": fyi.item_id(kind, pr, who), "kind": kind, "pr": _pr_of(pr),
             "headline": headline, "row": row, "detail": detail, "subtitle": rest}
 

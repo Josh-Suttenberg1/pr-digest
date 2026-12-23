@@ -26,6 +26,8 @@ import re
 import subprocess
 from pathlib import Path
 
+import gitfetch
+
 DIFF_LIMIT = 60_000
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.M)
 
@@ -50,14 +52,16 @@ def _has(clone: Path, sha: str) -> bool:
 def fetch(clone: Path, number: int, base_ref: str, shas: list[str]) -> str:
     """Fetch the PR head, the base branch tip and any of `shas` the clone lacks, into
     the object store only. Returns the base branch tip's sha."""
-    _git(clone, "fetch", "-q", "--no-write-fetch-head", "origin", f"pull/{number}/head")
+    got = gitfetch.fetch(clone, f"pull/{number}/head")
+    if got.returncode != 0:
+        raise InterdiffError(f"git fetch failed: {got.stderr.strip()[:200]}")
     out = _git(clone, "ls-remote", "origin", f"refs/heads/{base_ref}").stdout.split()
     if not out:
         raise InterdiffError(f"no base branch {base_ref} on origin")
     base_tip = out[0]
     for sha in [base_tip, *shas]:
         if sha and not _has(clone, sha):
-            _git(clone, "fetch", "-q", "--no-write-fetch-head", "origin", sha, check=False)
+            gitfetch.fetch(clone, sha)
             if not _has(clone, sha):
                 raise InterdiffError(f"commit {sha[:12]} is not on origin any more")
     return base_tip

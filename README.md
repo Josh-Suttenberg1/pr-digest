@@ -617,6 +617,7 @@ The tool exits non-zero with a clear message on:
 |---|---|
 | `gh_prs.py` | Shared fetch/auth logic (used by both front-ends). |
 | `pr_digest.py` | The CLI — prints the digest and writes the dated file. |
+| `gitfetch.py` | `git fetch` into a shared local clone, one job at a time. |
 | `swiftbar_plugin.py` | The SwiftBar menu: fetch, sort into sections, render. |
 | `review/review_pr.py`, `bin/review-pr` | Runs the reviewer and verifier agents and saves the draft. |
 | `review/auto_draft.py`, `review/interdiff.py`, `review/update_review.py`, `review/record.py` | Automatic drafts and their updates on new commits; the per-PR record of what was reviewed. |

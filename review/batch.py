@@ -42,6 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import settings  # noqa: E402
 from review import auto_draft  # noqa: E402
 from review import record as review_record  # noqa: E402
+from triage import priority  # noqa: E402
 
 MENUBAR = settings.REPO_DIR / "review-drafter" / "menubar.sh"
 DEFAULT_OWNER = "avetta"
@@ -140,8 +141,8 @@ def ticket_of(pr: dict, rec: dict | None) -> str:
 
 
 def clean_title(title: str) -> str:
-    """The PR title without its leading ticket keys ("[WS-1, WS-2] Do x" -> "Do x")."""
-    return re.sub(r"^\s*(\[[^\]]*\]|[A-Z][A-Z0-9]+-\d+:?)\s*", "", title or "").strip() or title
+    """The PR title without its ticket keys, or whole when there's nothing else in it."""
+    return priority.title_without_keys(title) or title
 
 
 def format_report(rows: list[dict]) -> str:
@@ -173,8 +174,8 @@ def format_report(rows: list[dict]) -> str:
 
 # --- I/O ---------------------------------------------------------------------
 
-def _gh_json(path: str) -> object:
-    out = subprocess.run(["gh", "api", path], capture_output=True, text=True, check=True)
+def _gh_json(path: str, *flags: str) -> object:
+    out = subprocess.run(["gh", "api", path, *flags], capture_output=True, text=True, check=True)
     return json.loads(out.stdout)
 
 
@@ -190,7 +191,7 @@ def my_decision(reviews: list[dict], me: str) -> str | None:
 
 def fetch_pr(owner: str, repo: str, number: int, me: str) -> dict:
     p = _gh_json(f"repos/{owner}/{repo}/pulls/{number}")
-    reviews = _gh_json(f"repos/{owner}/{repo}/pulls/{number}/reviews?per_page=100") if me else []
+    reviews = _gh_json(f"repos/{owner}/{repo}/pulls/{number}/reviews?per_page=100", "--paginate") if me else []
     state = "merged" if p.get("merged") else p["state"]
     return {"owner": owner, "repo": repo, "number": number, "url": p["html_url"],
             "title": p.get("title") or "", "head": p["head"]["sha"], "state": state,

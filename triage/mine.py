@@ -60,8 +60,8 @@ query($owner:String!,$name:String!,$num:Int!){
         isOutdated
         comments(first:100){nodes{author{login __typename} createdAt path body url}}
       }}
-      reviews(first:100){nodes{author{login __typename} state submittedAt body url commit{oid}}}
-      comments(first:100){nodes{author{login __typename} createdAt body url}}
+      reviews(last:100){nodes{author{login __typename} state submittedAt body url commit{oid}}}
+      comments(last:100){nodes{author{login __typename} createdAt body url}}
       timelineItems(last:100,itemTypes:[REVIEW_REQUESTED_EVENT]){nodes{
         ... on ReviewRequestedEvent{createdAt requestedReviewer{... on User{login}}}
       }}

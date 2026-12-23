@@ -234,6 +234,10 @@ class ChangeRequestClearingTest(unittest.TestCase):
         self.assertIn("pushed commits and commented on the PR", text)
         self.assertIn("V1Routes.scala:12: Still used.", text)
         self.assertIn("Removed it.", text)
+        self.assertIn("(empty or unavailable)", text)
+        text = followup.build_cr_prompt(job, rng, "/clone", ME, "Now says QA is done.")
+        self.assertIn("as it reads now (may be cut off):\n---\nNow says QA is done.\n---", text)
+        self.assertIn("judged against the description above", text)
 
 
 class ChangeRequestRowTest(unittest.TestCase):
