@@ -1693,6 +1693,49 @@ def section(title: str, entries: list[dict], nick: dict[str, str], required: int
     return True
 
 
+def your_prs(sections: dict, nick: dict[str, str], required: int) -> bool:
+    """Your PRs, then a button that copies them as a message for the team
+    (`copy_my_prs`) when at least one needs someone else's review."""
+    import share_prs
+    drew = section(priority.YOURS_NAME, sections.get("yours") or [], nick, required)
+    if drew and share_prs.shareable([e["row"] for e in sections.get("mine") or []], required):
+        emit("Copy PRs that need review", bash=str(LAUNCHER), param1="--copy-my-prs",
+             terminal="false", sfimage="doc.on.doc",
+             tooltip="A message for your team: how long each has been up for review, who to "
+                     "thank, and whether new commits need reading or only merged main")
+    return drew
+
+
+def copy_my_prs() -> None:
+    """Copy your PRs that need a review as a message for the team (share_prs.py) and say so in a
+    banner. Reads GitHub when the cache is older than REFRESH_TTL or predates a field the
+    message needs, so a merged PR isn't shared; if that read fails, nothing is copied."""
+    import notify
+    import share_prs
+    from triage import mine as M
+    try:
+        cache = load_cache() or {}
+        rows = cache.get("mine") or []
+        age = cache_age(cache)
+        if age is None or age > REFRESH_TTL or any("new_since" not in r for r in rows):
+            cfg = settings.load()
+            me = cfg.get("me") or cache.get("me") or ""
+            if not me:
+                raise RuntimeError("Set `me` in ~/.config/pr-digest/config.toml")
+            rows = M.mine_triage(me, set((cfg.get("watcher") or {}).get("bots") or []))
+        required = _required_approvals()
+        text, html = share_prs.message(rows, _people(fetch=True), required)
+        if not text:
+            notify.banner("No PRs to share", "", "None of your PRs needs someone else's review.")
+            return
+        share_prs.copy(text, html)
+        n = len(share_prs.shareable(rows, required))
+        notify.banner(f"Copied {n} PR{'' if n == 1 else 's'}", "", "Paste it in your team chat.")
+    except Exception as exc:  # noqa: BLE001 — a click has no terminal to show a traceback
+        reason = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
+        notify.banner("Couldn't copy your PRs", "", reason)
+
+
 def review_section(title: str, split: dict, nick: dict[str, str], required: int) -> bool:
     """New reviews or Older reviews: your pod mates' PRs under "Pod mates" first, then
     everyone else's. With no pod mate PR, no subsections at all."""
@@ -1713,7 +1756,7 @@ def work_rows(sections: dict, nick: dict[str, str], required: int = 2) -> None:
     waiting on you), Your PRs, New reviews, Older reviews. The dot on each row is its
     priority (triage/priority.py); the section is what kind of work it is."""
     drew = [section(priority.REPLIES_NAME, sections.get("replies") or [], nick, required),
-            section(priority.YOURS_NAME, sections.get("yours") or [], nick, required),
+            your_prs(sections, nick, required),
             review_section(priority.NEW_NAME, sections.get("new_reviews") or {}, nick, required),
             review_section(priority.OLDER_NAME, sections.get("older_reviews") or {}, nick,
                            required)]
@@ -2008,6 +2051,10 @@ def main() -> int:
         set_marker()
         trigger_refresh()
         fetch_and_cache(trigger_redraw=True)
+        return 0
+
+    if "--copy-my-prs" in args:
+        copy_my_prs()
         return 0
 
     if "--dismiss-done" in args:

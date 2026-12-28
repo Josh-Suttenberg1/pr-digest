@@ -21,7 +21,10 @@ was given on, and `on_head`, whether that commit is the PR's current head),
 `requested` (reviewers asked for a review who haven't given one since) with
 `requested_since` (when each was last asked), `head_oid` and `head_at` (the head
 commit and its commit time), and for every comment to answer its `kind`
-(triage/comment_kind.py) and a one-line `summary`.
+(triage/comment_kind.py) and a one-line `summary`. `reviewers` is everyone who has
+submitted a review of any kind, in the order they first did, and `ready_at` is when the PR
+last left draft ('' when it was never a draft). `new_since` says, per reviewer, what was
+pushed after their latest review (`_new_since`).
 
 A reviewer's standing decision is their latest APPROVED, CHANGES_REQUESTED or
 DISMISSED review, as GitHub counts it: a later plain comment doesn't withdraw an
@@ -54,6 +57,7 @@ query($owner:String!,$name:String!,$num:Int!){
       baseRefName
       headRefOid
       commits(last:1){nodes{commit{oid committedDate author{user{login}}}}}
+      history:commits(last:100){nodes{commit{oid committedDate parents(first:2){totalCount}}}}
       reviewThreads(first:100){nodes{
         id
         isResolved
@@ -62,7 +66,9 @@ query($owner:String!,$name:String!,$num:Int!){
       }}
       reviews(last:100){nodes{author{login __typename} state submittedAt body url commit{oid}}}
       comments(last:100){nodes{author{login __typename} createdAt body url}}
-      timelineItems(last:100,itemTypes:[REVIEW_REQUESTED_EVENT]){nodes{
+      timelineItems(last:100,itemTypes:[REVIEW_REQUESTED_EVENT,READY_FOR_REVIEW_EVENT]){nodes{
+        __typename
+        ... on ReadyForReviewEvent{createdAt}
         ... on ReviewRequestedEvent{createdAt requestedReviewer{... on User{login}}}
       }}
       reviewRequests(first:30){nodes{requestedReviewer{
@@ -165,6 +171,12 @@ def analyze(pr: dict, me: str, bots: set[str] | frozenset = frozenset()) -> dict
             continue
         if rv.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
             latest_by_author[_login(rv)] = rv  # reviews come in chronological order
+    reviewers = list(dict.fromkeys(
+        _login(rv) for rv in pr["reviews"]["nodes"]
+        if rv.get("author") and rv.get("state") != "PENDING"
+        and not is_bot(rv, bots) and _login(rv) != me))
+    last_review = {_login(rv): rv for rv in pr["reviews"]["nodes"] if _login(rv) in reviewers}
+    history = [n["commit"] for n in (pr.get("history") or {}).get("nodes") or []]
     head_oid = pr.get("headRefOid") or ""
     approvals = [
         {"author": a, "at": rv.get("submittedAt") or "", "url": rv.get("url", ""),
@@ -179,7 +191,10 @@ def analyze(pr: dict, me: str, bots: set[str] | frozenset = frozenset()) -> dict
         appr["ordinal"] = i
     # When you last (re-)requested each reviewer.
     rerequested: dict[str, str] = {}
+    ready_at = ""
     for ev in ((pr.get("timelineItems") or {}).get("nodes") or []):
+        if (ev or {}).get("__typename") == "ReadyForReviewEvent":
+            ready_at = max(ready_at, ev.get("createdAt") or "")
         login = ((ev or {}).get("requestedReviewer") or {}).get("login")
         if login:
             rerequested[login] = max(rerequested.get(login, ""), ev.get("createdAt") or "")
@@ -236,12 +251,33 @@ def analyze(pr: dict, me: str, bots: set[str] | frozenset = frozenset()) -> dict
         "answered_change_requests": answered,
         "unanswered_comments": unanswered_comments,
         "approvals": approvals,
+        "reviewers": reviewers,
+        "new_since": {a: _new_since(rv, history) for a, rv in last_review.items()},
+        "base_ref": pr.get("baseRefName") or "main",
+        "ready_at": ready_at,
         "requested": requested,
         # When each pending reviewer was last asked, for "waiting since".
         "requested_since": {r: rerequested[r] for r in requested if rerequested.get(r)},
         "head_oid": head_oid,
         "head_at": head_at,
     }
+
+
+def _new_since(review: dict, history: list[dict]) -> dict:
+    """What the branch gained after `review`: how many `commits` of its own and `merges`,
+    and `base`, the commit just before the first of them ('' when that isn't known).
+
+    A commit is new when it comes after the reviewed commit or is dated after the review.
+    Both are needed: GitHub moves a review's commit forward over later merges of the base
+    branch, and a commit can be pushed after a review but dated before it."""
+    oids = [c["oid"] for c in history]
+    reviewed = (review.get("commit") or {}).get("oid")
+    after = oids.index(reviewed) if reviewed in oids else len(oids)
+    new = [i for i, c in enumerate(history)
+           if i > after or c["committedDate"] > review["submittedAt"]]
+    merges = sum(1 for i in new if history[i]["parents"]["totalCount"] > 1)
+    return {"commits": len(new) - merges, "merges": merges,
+            "base": oids[new[0] - 1] if new and new[0] else ""}
 
 
 def _on_head(commit: str, head: str) -> bool:

@@ -226,7 +226,8 @@ class YourPrsSectionTest(unittest.TestCase):
                if not x.startswith("--") and "Dismiss" not in x]
         self.assertEqual(top[0], "**Your PRs (3)**")      # every PR of yours, in one place
         self.assertTrue(top[1].startswith("🔴 UI · Answer 1 question · 0/2 · ABC-4 thing 4 · "))
-        self.assertEqual([x.split(" · ")[3] for x in top[2:]], ["ABC-2 thing 2", "ABC-1 thing 1"])
+        self.assertEqual([x.split(" · ")[3] for x in top[2:-1]], ["ABC-2 thing 2", "ABC-1 thing 1"])
+        self.assertEqual(top[-1], "Copy PRs that need review")
 
     def mine_text(self, row):
         out = io.StringIO()

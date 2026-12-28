@@ -162,7 +162,11 @@ The sections, in the order to work through them (empty ones are left out):
    comment or a fix under it, an answer to your change request, a re-request, a
    mention, or Claude finding your comments addressed (Approve / Re-approve).
 2. **Your PRs (N):** every open PR of yours, the ones that need you first, then those
-   waiting on reviewers, then Ready ones, then GitHub drafts.
+   waiting on reviewers, then Ready ones, then GitHub drafts. **Copy PRs that need
+   review**, under them, copies a message for your team's chat: each PR that still needs
+   someone's review, linked, with how long it has been up for review, what it needs, a
+   thank-you to everyone who has reviewed it, and whether anything pushed since then needs
+   reading or only merged main (`share_prs.py`).
 3. **New reviews (N):** reviews you owe that landed on you on the last 2 work days
    (Monday to Friday; `NEW_WORK_DAYS`), newest first.
 4. **Older reviews (N):** the rest of the reviews you owe, oldest first.
