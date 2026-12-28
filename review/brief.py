@@ -7,8 +7,8 @@ issues with evidence, pre-merge gates, acceptance criteria, what the reviewer re
 brief keeps four things from it, in its own words:
 
   - the heading, links to the PR and its Jira ticket, and the TL;DR
-  - "The ticket": what the ticket asks for, in a few sentences, above the TL;DR so the
-    goal is read before the verdict (left out when the draft has none)
+  - "The ticket": what the ticket asks for, in a few sentences, right under the heading so
+    the goal is read before anything else (left out when the draft has none)
   - "What I propose": the draft's "Decisions for you" section, which holds the proposed
     action (approve, comment, request changes) and the exact text of each comment
     proposed for posting. The verdict has no number; the comments count from 1
@@ -210,13 +210,13 @@ def build(text: str, rec: dict | None = None, cfg: dict | None = None) -> str:
     out: list[str] = []
     if heading:
         out.append(f"# {heading.group(1).strip()}")
+    if secs.get(TICKET):   # one paragraph: view_draft.render lifts it above the post panel
+        out += ["", f"**{TICKET}:** {' '.join(secs[TICKET].split())}", ""]
     if pr:
         out.append(f"🔗 {pr.group(0)}")
     for url in ticket_urls(heading.group(1), cfg) if heading else []:
         out += ["", f"🔗 {url}"]   # the blank line keeps each link on its own line
     out.append("")
-    if secs.get(TICKET):
-        out += [f"**{TICKET}:** {secs[TICKET]}", ""]
 
     if update:
         block = update.group(1)
@@ -276,19 +276,32 @@ def write(draft: Path, rec: dict | None = None) -> Path:
     return out
 
 
-def is_review_draft(path: Path, cfg: dict | None = None) -> bool:
-    """A coworker or self review draft: a .md directly in review.drafts_dir (not its
-    notes/ folder) with a Summary or Decisions section to brief."""
+def _draft_sections(path: Path, cfg: dict | None = None) -> dict[str, str]:
+    """The first review's sections of a .md directly in review.drafts_dir (not its notes/
+    folder); {} for any other file."""
     if path.name.endswith("-rollup.md"):   # a story rollup (review/story_rollup.py)
-        return False
+        return {}
     try:
         drafts = settings.path_of((cfg or settings.load())["review"]["drafts_dir"]).resolve()
         if path.suffix != ".md" or path.resolve().parent != drafts:
-            return False
-        secs = sections(_UPDATE.sub("", path.read_text(errors="replace")))
+            return {}
+        return sections(_UPDATE.sub("", path.read_text(errors="replace")))
     except (OSError, KeyError):
-        return False
+        return {}
+
+
+def is_review_draft(path: Path, cfg: dict | None = None) -> bool:
+    """A coworker or self review draft with a Summary or Decisions section to brief."""
+    secs = _draft_sections(path, cfg)
     return "Summary" in secs or "Decisions for you" in secs
+
+
+def ticket_first(text: str, ticket: str) -> str:
+    """A whole draft with its heading and what the ticket asks for moved to the top."""
+    heading = _HEADING.search(_UPDATE.sub("", text))
+    rest = re.sub(rf"^### {TICKET}\s*?\n.*?(?=^#{{1,3}} |\Z)", "", text, count=1, flags=re.S | re.M)
+    lead = f"# {heading.group(1).strip()}\n\n" if heading else ""
+    return f"{lead}**{TICKET}:** {' '.join(ticket.split())}\n\n{rest}"
 
 
 def record_for(draft: Path) -> dict | None:
@@ -302,12 +315,19 @@ def record_for(draft: Path) -> dict | None:
 
 
 def for_viewing(path: Path, cfg: dict | None = None) -> Path:
-    """What to show a person for `path`: the brief of a review draft (written fresh),
-    else `path` itself."""
-    if not is_review_draft(path, cfg):
-        return path
+    """What to show a person for `path`: the brief of a review draft (written fresh); a
+    draft with nothing to brief in full, led by what its ticket asks for; else `path`
+    itself."""
     try:
-        return write(path, record_for(path))
+        if is_review_draft(path, cfg):
+            return write(path, record_for(path))
+        ticket = _draft_sections(path, cfg).get(TICKET)
+        if not ticket:
+            return path
+        OUT_DIR.mkdir(parents=True, exist_ok=True)
+        out = OUT_DIR / f"{path.stem}.md"
+        out.write_text(ticket_first(path.read_text(errors="replace"), ticket), encoding="utf-8")
+        return out
     except OSError:
         return path
 

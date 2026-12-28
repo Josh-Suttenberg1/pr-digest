@@ -671,6 +671,11 @@ def render(path: Path, approve: dict | None = None) -> Path:
     body = markdown.markdown(_prepare(text), extensions=[
         "tables", "fenced_code", "md_in_html", "sane_lists"])
     title = ""
+    if shown != path and not for_you:
+        # The heading and what the ticket asks for lead the page, above the post panel.
+        m = re.match(rf"\s*(<h1>.*?</h1>\s*(?:<p><strong>{brief.TICKET}:</strong>.*?</p>)?)",
+                     body, flags=re.S)
+        title, body = (m[1], body[m.end():]) if m else ("", body)
     if for_you:
         # The section leads, under the report's title; the report and the timeline fold away.
         m = re.match(r"\s*(<h1>.*?</h1>)", body, flags=re.S)

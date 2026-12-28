@@ -347,6 +347,24 @@ class ReviewPanelTest(unittest.TestCase):
         answer = _json.dumps({"summary": "One thing.", "comments": [{"n": 1, "body": "Keep <rows>."}]})
         return post_review.prepare(self.draft, self.cfg, claude=lambda p, c: answer)
 
+    def test_what_the_ticket_asks_for_leads_the_page_above_the_post_panel(self):
+        from unittest import mock
+        from review import brief
+        self.draft.write_text(f"## ABC-1 (t) · acme/api#7 · @dev · head {self.HEAD}\n"
+                              "🔗 https://github.com/acme/api/pull/7\n**TL;DR:** One bug.\n\n"
+                              "### The ticket\nRows go missing.\nThey shouldn't.\n\n"
+                              "### Summary\nIt keeps rows.\n\n"
+                              "### Issues\n1. 🔴 `a.scala:3`: drops rows <b>.\n")
+        root = self.draft.parent.parent
+        with mock.patch.object(v, "OUT_DIR", root / "html"), \
+                mock.patch.object(brief, "OUT_DIR", root / "briefs"):
+            page = v.render(self.draft).read_text()
+        order = [page.index(s) for s in ("<h1>ABC-1", "<strong>The ticket:</strong> Rows go "
+                                         "missing. They shouldn't.", '<div class="send-box">',
+                                         "<strong>TL;DR:</strong>", "It keeps rows.")]
+        self.assertEqual(order, sorted(order))
+        self.assertEqual(page.count("Rows go missing."), 1)
+
     def test_unprepared_offers_a_signed_prepare_and_names_the_target(self):
         panel = v.review_parts(self.draft, self.cfg)[1]
         self.assertIn("Prepare comments to post", panel)

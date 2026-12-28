@@ -67,15 +67,27 @@ class BuildTest(unittest.TestCase):
                      "Acceptance"):
             self.assertNotIn(gone, out)
 
-    def test_what_the_ticket_asks_for_comes_before_the_verdict(self):
+    def test_what_the_ticket_asks_for_comes_right_under_the_heading(self):
         section = "### The ticket\nWorkers can't see their shifts. They should.\n\n### Summary"
         line = "\n\n**The ticket:** Workers can't see their shifts. They should.\n\n"
         fresh = B.build(DRAFT.replace("### Summary", section))
-        self.assertIn(line + "**TL;DR:**", fresh)
+        self.assertIn("· @dev" + line + "🔗 https://github.com/avetta/svc/pull/7", fresh)
         self.assertEqual(fresh.count("Workers can't see"), 1)
-        self.assertIn(line + "**Updated at bbbbbbb:**",
+        self.assertIn("· @dev" + line,
                       B.build(UPDATED.replace("### Summary", section)))
         self.assertNotIn("The ticket", B.build(DRAFT))
+
+    def test_a_draft_with_nothing_to_brief_is_shown_whole_led_by_its_ticket(self):
+        text = UPDATED.replace("### Summary\nIt does the thing well.",
+                               "### The ticket\nWorkers can't see\ntheir shifts.").replace(
+            "### Decisions for you", "### Actions required")
+        out = B.ticket_first(text, "Workers can't see\ntheir shifts.")
+        self.assertTrue(out.startswith("# KEY-1 (svc: do the thing) · avetta/svc#7 · @dev\n\n"
+                                       "**The ticket:** Workers can't see their shifts.\n\n"
+                                       "<!-- update:start -->"))
+        self.assertNotIn("### The ticket", out)
+        for kept in ("### New issues", "### Issues", "### Actions required", "### Pre-merge gates"):
+            self.assertIn(kept, out)
 
     def test_links_the_ticket_the_heading_leads_with(self):
         cfg = {"jira": {"browse_url": "https://jira.test/browse/"}}
