@@ -324,6 +324,11 @@ Review drafts and follow-up reports open as rendered pages in your browser
 draft, once you register the `prdigest://` link handler: run `url-handler/install.sh`
 (`--remove` to undo).
 
+To question specific comments, click **Ask** beside a proposed comment or the verdict, or
+select any text and click **Ask about this**, and type. **Send N questions to Claude** at the
+bottom sends them all to one session on that draft (`review/ask.py`). Unsent questions
+survive a reload. It needs the page helper: `review/page_server.py install`.
+
 Each refresh also writes `output/status/`: an `index.md` and one file per PR stating
 its section, its menu part, its priority, the reason, and the facts behind it, so a Claude session can start from
 them. The menu's Open in Claude items point the session at that file.
@@ -651,6 +656,7 @@ The tool exits non-zero with a clear message on:
 | `review/auto_draft.py`, `review/interdiff.py`, `review/update_review.py`, `review/record.py` | Automatic drafts and their updates on new commits; the per-PR record of what was reviewed. |
 | `review/batch.py`, `bin/review-batch` | Sorts a pasted batch of PRs into no findings / nits only / discuss / changes from their drafts. |
 | `herdr-mods/` | Herdr mods (`review-page`) and `install.sh`, which links them into `~/.config/herdr-app/mods`. |
+| `review/ask.py` | The page's Ask buttons, and sending all the questions to one Claude session. |
 | `review/view_draft.py`, `url-handler/` | Draft pages in the browser + the `prdigest://` handler for Discuss with Claude. |
 | `status_report.py` | Writes `output/status/` on each menu refresh: one plain-text file per PR saying where the menu put it and why, plus `index.md`, for Claude sessions to read. |
 | `triage/` | Whose move is it: reviews you owe (`reviews.py`), your PRs waiting on you (`mine.py`). |

@@ -64,6 +64,9 @@ draft's record is at, since those can't post.
 
 A story rollup's page gets one Approve button for all its PRs (review/story_approve.py).
 
+Every page lets you write questions on its comments, or on any selected text, and send
+them all to one Claude session (review/ask.py), once that same helper is installed.
+
 A notification can click through `prdigest://open?pr=<PR url>&page=<file>` instead of
 straight to its page: the handler reads the PR's state first and, when it has merged or
 closed since the notification went out, says so in a banner rather than opening a page
@@ -554,7 +557,7 @@ def send_parts(path: Path, cfg: dict | None = None) -> tuple[str, str]:
 
 def csp(html_text: str) -> str:
     """The page's Content-Security-Policy: no network beyond the
-    Approve button's local helper, no remote images, and only the inline scripts this module wrote (by hash), so nothing quoted from a comment runs."""
+    Approve and Ask buttons' local helper, no remote images, and only the inline scripts this module wrote (by hash), so nothing quoted from a comment runs."""
     import base64
     import hashlib
     hashes = " ".join(
@@ -646,6 +649,7 @@ def render(path: Path, approve: dict | None = None) -> Path:
     if shown != path:
         text = shown.read_text(errors="replace")
         full_link = f'<a class="btn" href="file://{href}">Full draft</a>'
+    from review import ask, page_server
     send_button, send_box = send_parts(path)
     for_you, for_you_css = for_you_parts(path, text)
     must_read = analysis_page(approve)
@@ -660,7 +664,6 @@ def render(path: Path, approve: dict | None = None) -> Path:
         from review import story_approve
         review_button, panel = story_approve.parts(path)
     if 'id="approve"' in review_button:
-        from review import page_server
         if page_server.PLIST.exists():   # else the link opens the handler app
             panel += APPROVE_SCRIPT % page_server.URL
     send_button, send_box = send_button + review_button, send_box + panel
@@ -686,11 +689,12 @@ def render(path: Path, approve: dict | None = None) -> Path:
     top = next((ln for ln in text.splitlines() if ln.startswith("#")), "")
     jira_link = "".join(f'<a class="btn" href="{html.escape(u)}">Open {u.rsplit("/", 1)[-1]} in Jira</a>'
                         for u in ticket_urls(top))
+    ask_script = ask.script(path) if page_server.PLIST.exists() else ""
     page = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="{csp(send_box)}">
+<meta http-equiv="Content-Security-Policy" content="{csp(send_box + ask_script)}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{html.escape(path.stem)}</title><style>{CSS}{for_you_css}{trail_css}</style></head>
+<title>{html.escape(path.stem)}</title><style>{CSS}{ask.CSS}{for_you_css}{trail_css}</style></head>
 <body>
 <div class="bar">
   <span class="name">{html.escape(path.name)}</span>
@@ -703,7 +707,7 @@ def render(path: Path, approve: dict | None = None) -> Path:
 </div>
 <main>{title}{for_you}{trail}{send_box}{body}
 <p class="hint">Rendered from {html.escape(str(path))}. Re-open from the menu to refresh.</p>
-</main></body></html>
+</main>{ask_script}</body></html>
 """
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     out = OUT_DIR / f"{path.stem}.html"

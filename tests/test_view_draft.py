@@ -298,7 +298,9 @@ class ApprovePageTest(unittest.TestCase):
         md.write_text('> <img src=x onerror="alert(1)">\n\n<details open><summary>S</summary>\n\nok\n</details>\n'
                       "\n`<b>code</b>`\n\n<script>alert(2)</script>\n")
         from unittest import mock
-        with mock.patch.object(v, "OUT_DIR", Path(self.tmp.name) / "html"):
+        from review import page_server
+        with mock.patch.object(v, "OUT_DIR", Path(self.tmp.name) / "html"), \
+                mock.patch.object(page_server, "PLIST", Path(self.tmp.name) / "none"):
             page = v.render(md).read_text()
         self.assertNotIn("<img", page)
         self.assertNotIn("<script>alert(2)", page)

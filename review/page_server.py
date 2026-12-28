@@ -1,4 +1,4 @@
-"""What a draft page's Approve button calls, so a click posts without opening an app.
+"""What a draft page's Approve and Ask buttons call, so a click works without opening an app.
 
     .venv/bin/python review/page_server.py install     register it with launchd
     .venv/bin/python review/page_server.py uninstall   remove it
@@ -6,7 +6,8 @@
 A page opened from a file can't run a command, and a prdigest:// link makes the browser
 ask before it opens the handler app. So the button sends its signed link here instead:
 `POST http://127.0.0.1:<PORT>/` with the link as the body, answered with
-{"ok", "url", "error"}. launchd owns the port and starts this script once per connection
+{"ok", "url", "error"}. The page's questions for Claude (review/ask.py) come the same way,
+as a JSON body. launchd owns the port and starts this script once per connection
 (inetd style), so nothing runs between clicks and each click runs the current code.
 
 Any web page can send a request to a local port. As with prdigest:// links, what makes a
@@ -32,12 +33,17 @@ PLIST = Path("~/Library/LaunchAgents").expanduser() / f"{LABEL}.plist"
 LOG = Path("~/.cache/pr-digest/pages.log").expanduser()
 REPO_DIR = Path(__file__).resolve().parent.parent
 ACTIONS = ("approve-draft", "post-review")
-MAX_BODY = 8192
+MAX_BODY = 65536
 
 
 def act(link: str) -> dict:
-    """Run one signed link and say how it went."""
-    from review import post_review, story_approve, view_draft
+    """Run one signed link, or send the page's signed questions, and say how it went."""
+    from review import ask, post_review, story_approve, view_draft
+    if link.startswith("{"):
+        try:
+            return ask.act(link)
+        except ValueError as exc:
+            return {"ok": False, "url": "", "error": str(exc)}
     try:
         action, _, _ = view_draft.validated_review_link(link)
         if action not in ACTIONS:
