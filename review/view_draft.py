@@ -62,6 +62,8 @@ A draft with a blocking finding gets no Approve button; the panel's verdict pick
 still approve it. Neither does one with comments written for an older head than the
 draft's record is at, since those can't post.
 
+A story rollup's page gets one Approve button for all its PRs (review/story_approve.py).
+
 A notification can click through `prdigest://open?pr=<PR url>&page=<file>` instead of
 straight to its page: the handler reads the PR's state first and, when it has merged or
 closed since the notification went out, says so in a banner rather than opening a page
@@ -286,6 +288,14 @@ def approve_draft_url(path: Path, head: str, sha: str) -> str:
             f"&sig={sign('approve-draft', file_s, head, sha)}")
 
 
+def post_review_url(path: Path, sha: str) -> str:
+    """The link that posts a draft's prepared comments, to which the page adds `pick` and
+    `event`."""
+    file_s = str(path.resolve())
+    return (f"{SCHEME}://post-review?file={quote(file_s, safe='')}&sha={sha}"
+            f"&sig={sign('post-review', file_s, sha)}")
+
+
 def _approve_button(url: str, label: str, title: str) -> str:
     return (f'<a class="btn send" id="approve" href="{html.escape(url)}" '
             f'title="{html.escape(title)}">✅ {label}</a>'
@@ -374,8 +384,7 @@ def review_parts(path: Path, cfg: dict | None = None) -> tuple[str, str]:
         return badge, (f'<div class="send-box done"><h3>✓ {done} on GitHub</h3><p><a href="'
                 f'{html.escape(data["posted_url"])}">{html.escape(data["posted_url"])}</a></p></div>')
     sha = pr_mod.text_sha(raw)
-    base = (f"{SCHEME}://post-review?file={file_q}&sha={sha}"
-            f"&sig={sign('post-review', file_s, sha)}")
+    base = post_review_url(path, sha)
     rows = []
     for c in data["comments"]:
         where = f"{c.get('path') or ''}:{c.get('line')}" if c.get("line") else (c.get("path") or "")
@@ -647,6 +656,9 @@ def render(path: Path, approve: dict | None = None) -> Path:
         approve_button, approve_box = reapprove_parts(path)
     send_button, send_box = approve_button + send_button, approve_box + send_box
     review_button, panel = review_parts(path)
+    if path.name.endswith("-rollup.md"):
+        from review import story_approve
+        review_button, panel = story_approve.parts(path)
     if 'id="approve"' in review_button:
         from review import page_server
         if page_server.PLIST.exists():   # else the link opens the handler app

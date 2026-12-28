@@ -37,7 +37,7 @@ MAX_BODY = 8192
 
 def act(link: str) -> dict:
     """Run one signed link and say how it went."""
-    from review import post_review, view_draft
+    from review import post_review, story_approve, view_draft
     try:
         action, _, _ = view_draft.validated_review_link(link)
         if action not in ACTIONS:
@@ -50,6 +50,7 @@ def act(link: str) -> dict:
         return {"ok": False, "url": "", "error": post_review.last_error or "it didn't post"}
     try:
         view_draft.render(path)      # so a refresh of the page shows it's done
+        story_approve.refresh(path)
     except Exception as exc:  # noqa: BLE001 — the review is out either way
         print(f"page not re-rendered: {exc}", file=sys.stderr)
     data = post_review.load_comments(path) or {}

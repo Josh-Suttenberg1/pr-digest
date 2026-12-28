@@ -470,7 +470,11 @@ With `[review] auto_draft = true`, the watcher's tick also runs `review/auto_dra
   (`contract ✅` agree, `❌` disagree, `❔` can't tell) and the land order. It doesn't
   review the PRs again. The 📘 row shows the verdict and opens one page: the
   check first, then one section per PR with its brief and a link to its own draft page,
-  where you approve and post as before. A new push re-runs the check once the drafts are
+  where you approve and post as before. **Approve both PRs** (or all N) at the top of that page
+  approves every PR at once, each with the review body and comments its draft proposes,
+  shown in full with a checkbox per comment (`review/story_approve.py`). It is held back,
+  with the reason, when a PR has a blocking finding or can't be approved from its draft,
+  or when the PRs disagree. A new push re-runs the check once the drafts are
   current again; a PR whose draft failed is listed as not covered instead of holding it
   back. The row's submenu has the Jira link and "Re-run the contract check". State is in
   `state/rollups/<KEY>.json`, the page in `<drafts_dir>/<KEY>-rollup.md`.
