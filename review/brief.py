@@ -4,9 +4,11 @@
 
 A draft (code_reviews/<KEY>-<repo>.md) carries everything the review process needs:
 issues with evidence, pre-merge gates, acceptance criteria, what the reviewer read. The
-brief keeps three things from it, in its own words:
+brief keeps four things from it, in its own words:
 
   - the heading, links to the PR and its Jira ticket, and the TL;DR
+  - "The ticket": what the ticket asks for, in a few sentences, above the TL;DR so the
+    goal is read before the verdict (left out when the draft has none)
   - "What I propose": the draft's "Decisions for you" section, which holds the proposed
     action (approve, comment, request changes) and the exact text of each comment
     proposed for posting. The verdict has no number; the comments count from 1
@@ -41,6 +43,9 @@ OUT_DIR = settings.REPO_DIR / "output" / "briefs"
 
 # The update section's heading for what to post at its head (review/update_review.py).
 PROPOSED = "Proposed action and comments"
+
+# The draft's section on what the Jira ticket asks for (the pr-reviewer agent writes it).
+TICKET = "The ticket"
 
 _UPDATE = re.compile(re.escape(review_record.UPDATE_START) + r"(.*?)"
                      + re.escape(review_record.UPDATE_END), re.S)
@@ -210,6 +215,8 @@ def build(text: str, rec: dict | None = None, cfg: dict | None = None) -> str:
     for url in ticket_urls(heading.group(1), cfg) if heading else []:
         out += ["", f"🔗 {url}"]   # the blank line keeps each link on its own line
     out.append("")
+    if secs.get(TICKET):
+        out += [f"**{TICKET}:** {secs[TICKET]}", ""]
 
     if update:
         block = update.group(1)

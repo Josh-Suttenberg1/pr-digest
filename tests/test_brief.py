@@ -67,6 +67,16 @@ class BuildTest(unittest.TestCase):
                      "Acceptance"):
             self.assertNotIn(gone, out)
 
+    def test_what_the_ticket_asks_for_comes_before_the_verdict(self):
+        section = "### The ticket\nWorkers can't see their shifts. They should.\n\n### Summary"
+        line = "\n\n**The ticket:** Workers can't see their shifts. They should.\n\n"
+        fresh = B.build(DRAFT.replace("### Summary", section))
+        self.assertIn(line + "**TL;DR:**", fresh)
+        self.assertEqual(fresh.count("Workers can't see"), 1)
+        self.assertIn(line + "**Updated at bbbbbbb:**",
+                      B.build(UPDATED.replace("### Summary", section)))
+        self.assertNotIn("The ticket", B.build(DRAFT))
+
     def test_links_the_ticket_the_heading_leads_with(self):
         cfg = {"jira": {"browse_url": "https://jira.test/browse/"}}
         out = B.build(DRAFT.replace("do the thing", "undo OLD-9"), cfg=cfg)
