@@ -103,7 +103,7 @@ def groups(keys, cfg: dict, *, path: Path = CACHE, now: float | None = None,
 
 def statuses(keys, cfg: dict, *, path: Path | None = None, now: datetime | None = None,
              view=qa.read_status) -> dict[str, dict]:
-    """{key: {"key", "status", "type", "since"}} for every key the CLI could read; {} when
+    """{key: {"key", "status", "type", "test_steps", "since"}} for every key the CLI could read; {} when
     `[jira] cli` is empty."""
     cli = (cfg.get("jira") or {}).get("cli") or ""
     keys = sorted({k for k in keys if k})

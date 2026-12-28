@@ -504,7 +504,7 @@ def mine(row: dict, nick: dict[str, str], required: int = 2,
                     "red if it can't",
              "waiting_since": "", "activity_at": "", "aged": False}
     else:
-        p = _mine_not_on_you(row, nick, required, now, stale_after_days)
+        p = _with_test_steps(row, _mine_not_on_you(row, nick, required, now, stale_after_days))
     # A row that waits on someone ends with how long; Ready, drafts and "no reviewer
     # requested" have nothing to age (`aged` False).
     aged = p.pop("aged", True)
@@ -577,6 +577,27 @@ def _mine_needs_you(row: dict, nick: dict[str, str], required: int,
             "why": f"Why it's {'red' if red else 'yellow'}: " + "; ".join(why),
             "waiting_since": min(stamps, default=""),
             "activity_at": max(stamps, default="")}
+
+
+def lacks_test_steps(row: dict) -> bool:
+    """Whether the PR's ticket was read and has no testing section (triage/qa.py)."""
+    return (row.get("ticket") or {}).get("test_steps") is False
+
+
+def _with_test_steps(row: dict, p: dict) -> dict:
+    """`p`, asking for the ticket's testing section when it has none and nobody has started
+    testing: that puts the row on you, at least yellow. A GitHub draft only mentions it,
+    since the section is due when the PR goes up for review."""
+    if not lacks_test_steps(row) or p.get("qa") not in (None, qa.HANDOFF, qa.QUEUED, qa.NO_STEP):
+        return p
+    key = row["ticket"]["key"]
+    if row.get("isDraft"):
+        return {**p, "action": f"{p['action']}, ticket needs testing steps"}
+    why = f"Why it's {p['color'] or YELLOW}: {key} has no testing section for QA to follow"
+    before = p["why"].partition(": ")[2]
+    return {**p, "group": NEEDS, "color": p["color"] or YELLOW, "action": "Write testing steps",
+            "reason": f"Write testing steps · {p['reason']}",
+            "why": why + (f"; {before}" if before else "")}
 
 
 def _with_qa(row: dict, count: str, approved_at: str, now: datetime,

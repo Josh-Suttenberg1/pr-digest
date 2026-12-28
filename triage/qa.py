@@ -17,11 +17,16 @@ triage/jira.py `statuses`):
 `move(key, ...)` takes a ticket from its code review status to where QA picks it up. CONN
 has a queue for that ("Ready for Team Testing"); WS doesn't, so it goes to "Team Testing In
 Progress".
+
+`has_test_steps(description)` says whether a ticket tells a tester what to do: a section of
+its description labelled as testing, with something under it. Steps in a comment don't
+count, since a tester reads the description.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from typing import Callable
 
@@ -41,6 +46,17 @@ _QA_STATUS = {"CONN": "Ready for Team Testing", "WS": "Team Testing In Progress"
 
 TIMEOUT = 45
 
+# How a testing section is labelled: "How to test", "Testing instructions for QA", "Test 1:
+# no timeout", "QA Validation Guide", "Acceptance Criteria for QA".
+_TEST_LABEL = re.compile(
+    r"^\W*(?:\d+\.\s*)?(?:how to test\b|testing\b|(?:manual |qa )?test (?:plan|steps|instructions"
+    r"|notes|cases?|[a-z\d]\b)|qa (?:testing|test|validation|instructions|steps|notes)\b"
+    r"|.*\bfor qa\b)", re.I)
+_CONTAINERS = ("panel", "expand", "layoutSection", "layoutColumn")
+_BOLD_LABEL_LEVEL = 7   # below every real heading, so any heading ends its section
+_LABEL_MAX = 90
+MIN_STEPS = 40          # characters under the label; "TBD" or "see PR" isn't a section
+
 
 def stage(ticket: dict | None) -> str:
     if not (ticket or {}).get("status"):
@@ -48,6 +64,55 @@ def stage(ticket: dict | None) -> str:
     if (ticket.get("type") or "").lower() in _NO_QA_TYPES:
         return NO_STEP
     return _STAGES.get(ticket["status"].lower(), OTHER)
+
+
+def _text(node: dict) -> str:
+    if node.get("type") == "text":
+        return node.get("text") or ""
+    if node.get("type") in ("inlineCard", "blockCard"):
+        return (node.get("attrs") or {}).get("url") or ""
+    return "".join(_text(c) for c in node.get("content") or [])
+
+
+def _blocks(node: dict):
+    for child in node.get("content") or []:
+        if child.get("type") in _CONTAINERS:
+            yield from _blocks(child)
+        else:
+            yield child
+
+
+def _label_level(block: dict) -> int | None:
+    """A heading's level, `_BOLD_LABEL_LEVEL` for a short all-bold paragraph, else None."""
+    if block.get("type") == "heading":
+        return (block.get("attrs") or {}).get("level") or 1
+    words = [c for c in block.get("content") or [] if _text(c).strip()]
+    if (block.get("type") == "paragraph" and words and len(_text(block)) <= _LABEL_MAX
+            and all(any(m.get("type") == "strong" for m in c.get("marks") or []) for c in words)):
+        return _BOLD_LABEL_LEVEL
+    return None
+
+
+def has_test_steps(description) -> bool | None:
+    """Whether a ticket's description (Atlassian Document Format) has a testing section with
+    at least `MIN_STEPS` characters in it. None for a format this can't read."""
+    if not description:
+        return False
+    if not isinstance(description, dict):
+        return None
+    inside, size = None, 0
+    for block in _blocks(description):
+        level = _label_level(block)
+        if inside is not None and level is not None and level <= inside and level < _BOLD_LABEL_LEVEL:
+            inside, size = None, 0
+        if inside is None:
+            if level is not None and _TEST_LABEL.search(_text(block).strip()):
+                inside = level
+            continue
+        size += len(_text(block).strip())
+        if size >= MIN_STEPS:
+            return True
+    return False
 
 
 def qa_status(key: str) -> str:
@@ -67,6 +132,8 @@ def move(key: str, cli: str, view: Callable, run: Callable = subprocess.run) -> 
         raise RuntimeError(f"couldn't read {key} from Jira")
     if stage(now) != HANDOFF:
         raise RuntimeError(f"{key} is in {now['status']}, not code review")
+    if now.get("test_steps") is False:
+        raise RuntimeError(f"{key} has no testing section for QA to follow")
     said = run([cli, "jira", "workitem", "transition", "--key", key, "--status", target, "--yes"],
                capture_output=True, text=True, timeout=TIMEOUT)
     # acli exits 0 on some refusals, so the ticket itself says whether it moved.
@@ -79,12 +146,14 @@ def move(key: str, cli: str, view: Callable, run: Callable = subprocess.run) -> 
 
 
 def read_status(cli: str, key: str) -> dict | None:
-    """{"status", "type"} of a ticket as Jira has it now, or None when it can't be read."""
+    """{"status", "type", "test_steps" (`has_test_steps`)} of a ticket as Jira has it now, or
+    None when it can't be read."""
     try:
         r = subprocess.run([cli, "jira", "workitem", "view", key, "--fields",
-                            "status,issuetype", "--json"],
+                            "status,issuetype,description", "--json"],
                            capture_output=True, text=True, timeout=TIMEOUT)
         fields = json.loads(r.stdout)["fields"] if r.returncode == 0 else {}
-        return {"status": fields["status"]["name"], "type": fields["issuetype"]["name"]}
+        return {"status": fields["status"]["name"], "type": fields["issuetype"]["name"],
+                "test_steps": has_test_steps(fields.get("description"))}
     except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
         return None

@@ -1083,10 +1083,13 @@ def mine_block(e: dict, nick: dict[str, str], required: int) -> None:
         autofix_lines(loose, nick)
     emit("-----")
     key = (row.get("ticket") or {}).get("key") or ""
-    if e.get("qa") == qa.HANDOFF and qa.qa_status(key):
+    if priority.lacks_test_steps(row):
+        _claude_item(f"--Write testing steps for {key} with Claude", _test_steps_prompt(key, url),
+                     e, mine=True)
+    elif e.get("qa") == qa.HANDOFF and qa.qa_status(key):
         emit(f"--Move {key} to {qa.qa_status(key)}", bash=str(LAUNCHER), param1="--hand-to-qa",
              param2=url, terminal="false")
-    if e.get("qa") and key and _jira_url(key):
+    if (e.get("qa") or priority.lacks_test_steps(row)) and key and _jira_url(key):
         emit(f"--Open {key} in Jira", href=_jira_url(key))
     if opens != url:
         _open_pr(url)
@@ -1358,6 +1361,13 @@ def _status_prompt(prompt: str, pr_url: str) -> str:
     import status_report
     status = status_report.path_for(re.sub(r"#.*$", "", pr_url))
     return f"{prompt} The PR's current status is in {status}."
+
+
+def _test_steps_prompt(key: str, pr_url: str) -> str:
+    return (f"Ticket {key} has no testing section in its description, and its PR is {pr_url}. "
+            f"Draft one a tester can follow by hand, from the ticket (its comments too), the "
+            f"PR's diff and the screens it changes. Show me the exact text and wait for my OK "
+            f"before changing the ticket.")
 
 
 def _respond_prompt(pr_url: str) -> str:
@@ -1725,8 +1735,10 @@ def qa_section(sections: dict, nick: dict[str, str], required: int) -> bool:
 
 
 def _needs_tester(sections: dict) -> list[dict]:
-    """The rows of your PRs that are done with code review and that nobody is testing yet."""
-    return [e["row"] for e in sections.get("mine") or [] if e.get("qa") in (qa.HANDOFF, qa.QUEUED)]
+    """The rows of your PRs that are done with code review, that nobody is testing yet, and
+    whose ticket tells a tester what to do."""
+    return [e["row"] for e in sections.get("mine") or []
+            if e.get("qa") in (qa.HANDOFF, qa.QUEUED) and not priority.lacks_test_steps(e["row"])]
 
 
 def mine_rows_with_tickets(me: str, cfg: dict) -> list[dict]:
@@ -1750,7 +1762,8 @@ def _fresh_cache() -> dict:
     cache = load_cache() or {}
     age = cache_age(cache)
     if (age is not None and age <= REFRESH_TTL
-            and all("ticket" in r and "head_ref" in r for r in cache.get("mine") or [])):
+            and all("ticket" in r and "head_ref" in r
+                    and (not r["ticket"] or "test_steps" in r["ticket"]) for r in cache.get("mine") or [])):
         return cache
     cfg = settings.load()
     me = cfg.get("me") or cache.get("me") or ""
@@ -1798,7 +1811,7 @@ def copy_for_qa() -> None:
         rows = _needs_tester(menu_sections(cache, _people()))
         browse = (settings.load().get("jira") or {}).get("browse_url") or ""
         return len(rows), *share_prs.qa_message(rows, browse, _required_approvals())
-    _copy_message(build, "Nothing that's done with code review needs a tester.")
+    _copy_message(build, "Nothing that's done with code review is ready for a tester.")
 
 
 def hand_to_qa(url: str) -> None:

@@ -135,6 +135,84 @@ class StatusesTest(unittest.TestCase):
         self.assertEqual(jira.statuses(["WS-1"], {"jira": {"cli": ""}}, view=self.fail), {})
 
 
+def doc(*blocks):
+    """A description from ("h2", text), ("b", text) for an all-bold line, or plain text."""
+    out = []
+    for b in blocks:
+        kind, text = b if isinstance(b, tuple) else ("p", b)
+        node = {"type": "text", "text": text}
+        if kind == "b":
+            node["marks"] = [{"type": "strong"}]
+        block = {"type": "heading" if kind[0] == "h" else "paragraph", "content": [node]}
+        if kind[0] == "h":
+            block["attrs"] = {"level": int(kind[1])}
+        out.append(block)
+    return {"type": "doc", "content": out}
+
+
+STEPS = "Log in as a client, open the Projects list and check the total matches."
+
+
+class HasTestStepsTest(unittest.TestCase):
+    def test_the_labels_tickets_use(self):
+        for label in ("How to test", "Testing instructions for QA", "Testing notes", "Testing:",
+                      "Test 1: no timeout (search box empty)", "Test plan", "QA Validation Guide",
+                      "Acceptance Criteria for QA", "Testing Instructions (APSO API)"):
+            for kind in ("h2", "b"):
+                self.assertTrue(qa.has_test_steps(doc((kind, label), STEPS)), label)
+
+    def test_other_sections_dont_count(self):
+        for label in ("Acceptance criteria", "Steps to reproduce", "Blocked on test data",
+                      "Latest findings", "Verification"):
+            self.assertFalse(qa.has_test_steps(doc(("h2", label), STEPS)), label)
+
+    def test_steps_under_sub_headings_count(self):
+        self.assertTrue(qa.has_test_steps(doc(("h2", "How to test"), ("h3", "Setup"), STEPS)))
+        self.assertTrue(qa.has_test_steps(doc(("b", "Testing notes"), ("b", "Setup"), STEPS)))
+
+    def test_an_empty_or_placeholder_section_doesnt(self):
+        self.assertFalse(qa.has_test_steps(doc(("h2", "How to test"), "TBD", ("h2", "Notes"), STEPS)))
+        self.assertFalse(qa.has_test_steps(None))
+
+    def test_a_section_inside_a_panel_counts(self):
+        panel = {"type": "panel", "content": doc(("h2", "How to test"), STEPS)["content"]}
+        self.assertTrue(qa.has_test_steps({"type": "doc", "content": [panel]}))
+
+    def test_an_unknown_format_is_not_called_missing(self):
+        self.assertIsNone(qa.has_test_steps("h2. How to test"))
+
+
+def without_steps(n, status="Code Review", **over):
+    row = pr(n, status, **over)
+    return {**row, "ticket": {**row["ticket"], "test_steps": False}}
+
+
+class MissingStepsTest(unittest.TestCase):
+    def test_it_is_on_you_from_review_until_testing_starts(self):
+        for status, over, color in (("Code Review", {"approvals": []}, "yellow"),
+                                    ("Code Review", {}, "red"),
+                                    ("Ready for Team Testing", {}, "yellow")):
+            e = entry(without_steps(1, status, **over))
+            self.assertEqual((e["action"], e["color"], e["group"]),
+                             ("Write testing steps", color, priority.NEEDS))
+            self.assertIn("WS-1 has no testing section", e["why"])
+        self.assertEqual(entry(without_steps(1, "Team Testing In Progress"))["action"], "QA is testing")
+
+    def test_a_draft_only_mentions_it(self):
+        e = entry(without_steps(1, "In Progress", approvals=[], isDraft=True))
+        self.assertEqual((e["action"], e["color"]),
+                         ("GitHub draft, ticket needs testing steps", None))
+
+    def test_a_ticket_that_couldnt_be_read_isnt_flagged(self):
+        self.assertNotIn("testing steps", entry(pr(1, "", approvals=[]))["action"])
+
+    def test_the_row_offers_the_draft_and_not_the_move(self):
+        _, out = SectionTest().drawn([without_steps(1)])
+        self.assertIn("--Write testing steps for WS-1 with Claude", out)
+        self.assertNotIn("--hand-to-qa", out)
+        self.assertNotIn("--copy-for-qa", out)
+
+
 class MoveTest(unittest.TestCase):
     def move(self, key, *statuses, type_="Bug"):
         views = iter([{"status": s, "type": type_} if s else None for s in statuses])
@@ -155,6 +233,13 @@ class MoveTest(unittest.TestCase):
         for key, status in (("WS-1", "Blocked"), ("WS-1", ""), ("ABC-1", "Code Review")):
             _, run = self.move(key, status)
             run.assert_not_called()
+
+    def test_a_ticket_with_no_testing_section_isnt_moved(self):
+        run = mock.Mock()
+        with self.assertRaisesRegex(RuntimeError, "no testing section"):
+            qa.move("WS-1", "acli", lambda cli, k: {"status": "Code Review", "type": "Bug",
+                                                    "test_steps": False}, run)
+        run.assert_not_called()
 
     def test_a_silent_refusal_is_reported(self):
         self.assertEqual(self.move("WS-1", "Code Review", "Code Review")[0],

@@ -173,6 +173,10 @@ The sections, in the order to work through them (empty ones are left out):
    development or has waited for a tester past `stale_after_days`, and no dot while QA is
    testing or once it passed. **Copy PRs ready for QA** copies a message for testers: each
    ticket that needs one, its branch and its PR.
+
+   In both sections, a PR whose ticket has no testing section in its description says 🟡
+   **Write testing steps** (a GitHub draft only mentions it), its submenu opens Claude to
+   draft one, and the ticket can't be moved to QA or copied for testers until it's there.
 4. **New reviews (N):** reviews you owe that landed on you on the last 2 work days
    (Monday to Friday; `NEW_WORK_DAYS`), newest first.
 5. **Older reviews (N):** the rest of the reviews you owe, oldest first.
