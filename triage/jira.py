@@ -10,6 +10,11 @@ each key up with the configured Jira CLI (`[jira] cli`, Atlassian's acli:
 the answer in state/jira.json for `[jira] cache_days`. A key the CLI can't read is
 left out and isn't cached, so the next fetch asks again; callers group a key that's
 missing under itself.
+
+`statuses(keys, cfg)` reads each ticket's live status and issue type every time, and says
+since when it has had that status: the first read that found it there, kept in
+state/jira_status.json, so a status set before pr-digest first saw the ticket counts from
+that first read.
 """
 
 from __future__ import annotations
@@ -18,9 +23,13 @@ import json
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 
+from triage import qa
+
 CACHE = Path(__file__).resolve().parent.parent / "state" / "jira.json"
+STATUS_CACHE = CACHE.with_name("jira_status.json")
 WORKERS = 6
 TIMEOUT = 20
 
@@ -90,3 +99,30 @@ def groups(keys, cfg: dict, *, path: Path = CACHE, now: float | None = None,
             pass
     return {k: {"key": v["key"], "summary": v.get("summary") or "", "type": v.get("type") or ""}
             for k, v in fresh.items() if k in set(keys) and v.get("key")}
+
+
+def statuses(keys, cfg: dict, *, path: Path | None = None, now: datetime | None = None,
+             view=qa.read_status) -> dict[str, dict]:
+    """{key: {"key", "status", "type", "since"}} for every key the CLI could read; {} when
+    `[jira] cli` is empty."""
+    cli = (cfg.get("jira") or {}).get("cli") or ""
+    keys = sorted({k for k in keys if k})
+    if not cli or not keys:
+        return {}
+    path = path or STATUS_CACHE
+    stamp = (now or datetime.now(timezone.utc)).isoformat()
+    seen = _load(path)
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        views = list(pool.map(lambda k: view(cli, k), keys))
+    out = {}
+    for key, v in zip(keys, views):
+        if v:
+            old = seen.get(key) or {}
+            since = old.get("since") if old.get("status") == v["status"] else None
+            out[key] = {"key": key, **v, "since": since or stamp}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({**seen, **out}, indent=2, sort_keys=True) + "\n")
+    except OSError:
+        pass
+    return out

@@ -73,7 +73,7 @@ REPO_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(REPO_DIR))
 
 import settings  # noqa: E402
-from triage import priority  # noqa: E402
+from triage import priority, qa  # noqa: E402
 from watcher import approval  # noqa: E402
 LAUNCHER = REPO_DIR / "swiftbar-plugins" / "prdigest.1h.sh"
 PLUGIN_ID = "prdigest.1h.sh"  # unique id for swiftbar://refreshplugin
@@ -230,19 +230,17 @@ def review_drafts(org: str) -> list[dict]:
 def collect() -> dict:
     """Everything the menu shows, from GitHub. Raises on failure."""
     from gh_prs import collect_prs, get_token, load_env
-    from triage import mine as M
     from triage import reviews as R
 
     cfg = settings.load()
     me = cfg.get("me") or R.me_login()
     if not me:
         raise RuntimeError("Set `me` in ~/.config/pr-digest/config.toml")
-    bots = set((cfg.get("watcher") or {}).get("bots") or [])
     reviews = R.review_triage(me, review_drafts(cfg.get("org") or R.ORG))
     for st in reviews["needs_you"]:
         st.setdefault("tier", R.TIER_FIRST)
     ordered_needs = R.ranked(reviews["needs_you"]) if reviews["needs_you"] else []
-    mine_rows = M.mine_triage(me, bots)
+    mine_rows = mine_rows_with_tickets(me, cfg)
     load_env()
     legacy = collect_prs(get_token())
     from triage import jira
@@ -414,7 +412,8 @@ def build_sections(data: dict, followup_jobs: list[dict],
     What the menu draws (`render_menu`), each list with PRs that share a Jira group
     (data["groups"], triage/jira.py) folded into one group entry (`grouped`):
     `replies` (follow-ups: someone answered you, re-requested you or mentioned you),
-    `yours` (every PR of yours, GitHub drafts last), `new_reviews` and
+    `yours` (your PRs still in code review, GitHub drafts last), `review_done` (your PRs
+    whose code review is done, by where each stands with QA), `new_reviews` and
     `older_reviews` (reviews you owe that arrived on the last priority.NEW_WORK_DAYS
     work days, newest first, and the rest, oldest first; each split into "pod", your
     pod mates' PRs, and "rest"), and `waiting_others` (others' PRs waiting on their
@@ -506,7 +505,8 @@ def build_sections(data: dict, followup_jobs: list[dict],
                     and e.get("color") not in priority.COUNTED)
     return {
         "replies": grouped(followups, groups),
-        "yours": grouped(mine_rows + mine_drafts, groups),
+        "yours": grouped([e for e in mine_rows if not e.get("qa")] + mine_drafts, groups),
+        "review_done": grouped([e for e in mine_rows if e.get("qa")], groups),
         "new_reviews": split_pod(by_arrival(new_owed, newest_first=True)),
         "older_reviews": split_pod(by_arrival([e for e in owed if not e.get("new")],
                                               newest_first=False)),
@@ -1082,6 +1082,12 @@ def mine_block(e: dict, nick: dict[str, str], required: int) -> None:
     if loose:
         autofix_lines(loose, nick)
     emit("-----")
+    key = (row.get("ticket") or {}).get("key") or ""
+    if e.get("qa") == qa.HANDOFF and qa.qa_status(key):
+        emit(f"--Move {key} to {qa.qa_status(key)}", bash=str(LAUNCHER), param1="--hand-to-qa",
+             param2=url, terminal="false")
+    if e.get("qa") and key and _jira_url(key):
+        emit(f"--Open {key} in Jira", href=_jira_url(key))
     if opens != url:
         _open_pr(url)
     if asks or row.get("blockers"):
@@ -1706,34 +1712,121 @@ def your_prs(sections: dict, nick: dict[str, str], required: int) -> bool:
     return drew
 
 
-def copy_my_prs() -> None:
-    """Copy your PRs that need a review as a message for the team (share_prs.py) and say so in a
-    banner. Reads GitHub when the cache is older than REFRESH_TTL or predates a field the
-    message needs, so a merged PR isn't shared; if that read fails, nothing is copied."""
+def qa_section(sections: dict, nick: dict[str, str], required: int) -> bool:
+    """Your PRs whose code review is done, by where each stands with QA, then a button that
+    copies the ones that still need a tester (`copy_for_qa`)."""
+    entries = sections.get("review_done") or []
+    drew = section(priority.REVIEW_DONE_NAME, entries, nick, required)
+    if _needs_tester(sections):
+        emit("Copy PRs ready for QA", bash=str(LAUNCHER), param1="--copy-for-qa",
+             terminal="false", sfimage="doc.on.doc",
+             tooltip="A message for testers: each ticket that needs one, its branch and its PR")
+    return drew
+
+
+def _needs_tester(sections: dict) -> list[dict]:
+    """The rows of your PRs that are done with code review and that nobody is testing yet."""
+    return [e["row"] for e in sections.get("mine") or [] if e.get("qa") in (qa.HANDOFF, qa.QUEUED)]
+
+
+def mine_rows_with_tickets(me: str, cfg: dict) -> list[dict]:
+    """Your open PRs from GitHub (triage/mine.py), each with its Jira ticket's status as
+    `ticket` ({} when the title has no key or Jira couldn't be read)."""
+    from triage import jira
+    from triage import mine as M
+    rows = M.mine_triage(me, set((cfg.get("watcher") or {}).get("bots") or []))
+    keys = {}
+    for r in rows:
+        m = priority.TICKET_RE.search(r.get("title") or "")
+        keys[r["url"]] = m.group(0) if m else ""
+    found = jira.statuses(keys.values(), cfg)
+    return [{**r, "ticket": found.get(keys[r["url"]]) or {}} for r in rows]
+
+
+def _fresh_cache() -> dict:
+    """The cached data, with your PRs read again from GitHub and Jira when the cache is older
+    than REFRESH_TTL or predates a field the copied messages need, so a merged PR isn't
+    shared. Raises when that read fails."""
+    cache = load_cache() or {}
+    age = cache_age(cache)
+    if (age is not None and age <= REFRESH_TTL
+            and all("ticket" in r and "head_ref" in r for r in cache.get("mine") or [])):
+        return cache
+    cfg = settings.load()
+    me = cfg.get("me") or cache.get("me") or ""
+    if not me:
+        raise RuntimeError("Set `me` in ~/.config/pr-digest/config.toml")
+    return {**cache, "mine": mine_rows_with_tickets(me, cfg)}
+
+
+def _reason(exc: Exception) -> str:
+    return (str(exc).strip().splitlines() or [type(exc).__name__])[0]
+
+
+def _copy_message(build, nothing: str) -> None:
+    """Copy what `build(cache)` returns, (how many PRs, plain text, HTML), and say so in a
+    banner; with no PRs, or when anything fails, copy nothing and say why."""
     import notify
     import share_prs
-    from triage import mine as M
     try:
-        cache = load_cache() or {}
-        rows = cache.get("mine") or []
-        age = cache_age(cache)
-        if age is None or age > REFRESH_TTL or any("new_since" not in r for r in rows):
-            cfg = settings.load()
-            me = cfg.get("me") or cache.get("me") or ""
-            if not me:
-                raise RuntimeError("Set `me` in ~/.config/pr-digest/config.toml")
-            rows = M.mine_triage(me, set((cfg.get("watcher") or {}).get("bots") or []))
-        required = _required_approvals()
-        text, html = share_prs.message(rows, _people(fetch=True), required)
-        if not text:
-            notify.banner("No PRs to share", "", "None of your PRs needs someone else's review.")
+        n, text, html = build(_fresh_cache())
+        if not n:
+            notify.banner("No PRs to share", "", nothing)
             return
         share_prs.copy(text, html)
-        n = len(share_prs.shareable(rows, required))
         notify.banner(f"Copied {n} PR{'' if n == 1 else 's'}", "", "Paste it in your team chat.")
     except Exception as exc:  # noqa: BLE001 — a click has no terminal to show a traceback
-        reason = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
-        notify.banner("Couldn't copy your PRs", "", reason)
+        notify.banner("Couldn't copy your PRs", "", _reason(exc))
+
+
+def copy_my_prs() -> None:
+    """Copy your PRs that need a review as a message for the team (share_prs.py)."""
+    import share_prs
+
+    def build(cache: dict) -> tuple[int, str, str]:
+        rows, required = cache.get("mine") or [], _required_approvals()
+        return (len(share_prs.shareable(rows, required)),
+                *share_prs.message(rows, _people(fetch=True), required))
+    _copy_message(build, "None of your PRs needs someone else's review.")
+
+
+def copy_for_qa() -> None:
+    """Copy your PRs that need a tester as a message for QA (share_prs.py)."""
+    import share_prs
+
+    def build(cache: dict) -> tuple[int, str, str]:
+        rows = _needs_tester(menu_sections(cache, _people()))
+        browse = (settings.load().get("jira") or {}).get("browse_url") or ""
+        return len(rows), *share_prs.qa_message(rows, browse, _required_approvals())
+    _copy_message(build, "Nothing that's done with code review needs a tester.")
+
+
+def hand_to_qa(url: str) -> None:
+    """Move the ticket of your PR at `url` out of code review to where QA picks it up
+    (triage/qa.py `move`), after reading GitHub again: a change request or comment that
+    arrived since the menu was drawn stops it. Says what happened in a banner."""
+    import notify
+    from triage import mine as M
+    try:
+        cfg = settings.load()
+        cache = load_cache() or {}
+        old = next((r for r in cache.get("mine") or [] if r["url"] == url), None)
+        if not old or not (old.get("ticket") or {}).get("key"):
+            raise RuntimeError("that PR isn't in the menu's data any more; refresh and retry")
+        owner, name, _, num = url.split("/")[-4:]
+        row = M.row_for(owner, name, int(num), old["title"], url, cfg.get("me") or cache["me"],
+                        set((cfg.get("watcher") or {}).get("bots") or []))
+        fresh = menu_sections({**cache, "mine": [{**row, "ticket": old["ticket"]}]}, _people())
+        if not any(e.get("qa") for e in fresh["mine"]):
+            raise RuntimeError("its code review isn't done any more")
+        key = old["ticket"]["key"]
+        status = qa.move(key, cfg["jira"]["cli"], qa.read_status)
+        notify.banner(f"{key} is in {status}", "", "Copy PRs ready for QA to ask for a tester."
+                      if status == "Ready for Team Testing" else "Tell QA it's ready.")
+        set_marker()
+        kick_background_fetch()
+    except Exception as exc:  # noqa: BLE001 — a click has no terminal to show a traceback
+        notify.banner("The ticket wasn't moved", "", _reason(exc))
 
 
 def review_section(title: str, split: dict, nick: dict[str, str], required: int) -> bool:
@@ -1753,10 +1846,11 @@ def review_section(title: str, split: dict, nick: dict[str, str], required: int)
 
 def work_rows(sections: dict, nick: dict[str, str], required: int = 2) -> None:
     """The sections of work, in the order to do them: Replies to you (someone is
-    waiting on you), Your PRs, New reviews, Older reviews. The dot on each row is its
+    waiting on you), Your PRs, Code review done, New reviews, Older reviews. The dot on each row is its
     priority (triage/priority.py); the section is what kind of work it is."""
     drew = [section(priority.REPLIES_NAME, sections.get("replies") or [], nick, required),
             your_prs(sections, nick, required),
+            qa_section(sections, nick, required),
             review_section(priority.NEW_NAME, sections.get("new_reviews") or {}, nick, required),
             review_section(priority.OLDER_NAME, sections.get("older_reviews") or {}, nick,
                            required)]
@@ -2036,6 +2130,14 @@ def demo_data() -> dict:
 
 
 # --------------------------------------------------------------------------- #
+def menu_sections(data: dict, nick: dict[str, str]) -> dict:
+    """`build_sections` for `data` with the live local state the menu uses."""
+    return build_sections(data, _followup_jobs(), load_dismissed(), _required_approvals(), nick,
+                          prio=_priority_settings(), autofix_jobs=_autofix_jobs(),
+                          drafts=_draft_states(data) if data else None,
+                          approval_needs=_approval_needs(), settle=_settle())
+
+
 def main() -> int:
     args = sys.argv[1:]
 
@@ -2055,6 +2157,14 @@ def main() -> int:
 
     if "--copy-my-prs" in args:
         copy_my_prs()
+        return 0
+
+    if "--copy-for-qa" in args:
+        copy_for_qa()
+        return 0
+
+    if "--hand-to-qa" in args:
+        hand_to_qa(args[args.index("--hand-to-qa") + 1])
         return 0
 
     if "--dismiss-done" in args:
@@ -2086,11 +2196,7 @@ def main() -> int:
 
     required = _required_approvals()
     nick = _people()
-    sections = build_sections(cache if have_data else {}, _followup_jobs(), load_dismissed(),
-                              required, nick, prio=_priority_settings(),
-                              autofix_jobs=_autofix_jobs(),
-                              drafts=_draft_states(cache) if have_data else None,
-                              approval_needs=_approval_needs(), settle=_settle())
+    sections = menu_sections(cache if have_data else {}, nick)
     sections["fyi"] = fyi_items()
     render_menu(sections, spinner=fetching, error=cache.get("error"),
                 have_data=have_data, nick=nick, required=required)

@@ -23,7 +23,7 @@ def pr(n, **over):
             "url": f"https://github.com/avetta/ui/pull/{n}", "ready_at": "",
             "created_at": "2026-12-20T19:00:00Z", "approvals": [], "reviewers": [],
             "blockers": [], "answered_change_requests": [], "last_push_required": False,
-            "base_ref": "main", "head_oid": "h",
+            "base_ref": "main", "head_ref": "b", "head_oid": "h", "ticket": {},
             "new_since": {r: NOTHING for r in over.get("reviewers", [])}, **over}
 
 
@@ -159,7 +159,7 @@ class ClickTest(unittest.TestCase):
 
     def test_a_stale_or_older_shaped_cache_reads_github(self):
         old = pr(1)
-        del old["new_since"]
+        del old["ticket"]
         for cache, age in (({"mine": [pr(1)]}, 9999), ({"mine": [old]}, 10), (None, None)):
             text, title, fetched = self.click(cache, age, live=[pr(2)])
             self.assertTrue(fetched)

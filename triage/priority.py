@@ -89,7 +89,7 @@ from __future__ import annotations
 import re
 from datetime import date, datetime, timedelta, timezone
 
-from triage import comment_kind
+from triage import comment_kind, qa
 
 RED, YELLOW, GREEN, LOW = "red", "yellow", "green", "low"
 # Something pr-digest did for you (Done for you): shown, never counted, never a popup
@@ -107,6 +107,7 @@ LEGEND = ("🔴 high priority · 🟡 medium · 🟢 on you, not urgent · ⚪ n
 # is a kind of work; a row's dot is its priority.
 REPLIES_NAME = "Replies to you"
 YOURS_NAME = "Your PRs"
+REVIEW_DONE_NAME = "Code review done"
 NEW_NAME = "New reviews"
 OLDER_NAME = "Older reviews"
 WAITING_ON_AUTHORS_NAME = "Waiting on their authors"
@@ -578,13 +579,53 @@ def _mine_needs_you(row: dict, nick: dict[str, str], required: int,
             "activity_at": max(stamps, default="")}
 
 
+def _with_qa(row: dict, count: str, approved_at: str, now: datetime,
+             stale_after_days: float) -> dict:
+    """A PR whose code review is done, by its ticket's place in testing (triage/qa.py
+    `stage`), which the entry carries as `qa`. Red while the ticket still sits in code
+    review, since QA can't see it's ready; yellow when it's back in development, or has
+    waited for a tester longer than `stale_after_days`."""
+    ticket = row.get("ticket") or {}
+    key, status, since = ticket.get("key") or "", ticket.get("status") or "", ticket.get("since") or ""
+    stage = qa.stage(ticket)
+    group, color, why, aged = READY, None, "", True
+    if stage == qa.HANDOFF:
+        group, color, since = NEEDS, RED, approved_at
+        action = "Ready for QA"
+        why = f"Why it's red: code review is done, but {key} is still in {status}"
+    elif stage == qa.RETURNED:
+        group, color, action = NEEDS, YELLOW, f"Approved, but ticket is {status}"
+        why = f"Why it's yellow: testing sent {key} back, or it never reached code review"
+    elif stage == qa.QUEUED:
+        group, action = WAITING, "Waiting for a tester"
+        if days_waiting(since, now) > stale_after_days:
+            color, action = YELLOW, "Find a tester"
+            why = (f"Why it's yellow: {key} has been in {status} for "
+                   f"{_plural(int(days_waiting(since, now)), 'day')}")
+    elif stage == qa.TESTING:
+        group, action = WAITING, "QA is testing"
+    elif stage == qa.PASSED:
+        action = "QA passed"
+    elif stage == qa.NO_STEP:
+        action, aged = "Ready", False
+        why = f"Why: {key} is a {ticket['type']}, which has no QA status in Jira"
+    elif stage == qa.OTHER:
+        action = f"Ticket is {status}"
+    else:
+        action, since, aged = "Ready", "", False
+    return {"group": group, "color": color, "action": action, "reason": f"{action} · {count}",
+            "why": why, "waiting_since": since, "activity_at": since, "aged": aged,
+            "qa": stage}
+
+
 def _mine_not_on_you(row: dict, nick: dict[str, str], required: int, now: datetime,
                      stale_after_days: float) -> dict:
     """Nothing to answer: waiting on a re-review or a review (yellow once the wait
     passes `stale_after_days`), or Ready. Ready is `required` approvals and no change
     request standing; in a repo whose rules require an approval of the latest push
     (`last_push_required`), one with no approval on its head commit says to get one
-    before merging, still with no dot."""
+    before merging, still with no dot. Any other Ready PR that isn't a GitHub draft is
+    done with code review, and `_with_qa` says where it stands with QA."""
     approvals = row.get("approvals") or []
     requested = row.get("requested") or []
     since_of = row.get("requested_since") or {}
@@ -628,6 +669,8 @@ def _mine_not_on_you(row: dict, nick: dict[str, str], required: int, now: dateti
                     "reason": f"Ready · re-approve the latest push before merge · {count}",
                     "why": f"Why: {reapprove_why}", "waiting_since": "", "activity_at": "",
                     "aged": False}
+        if not row.get("isDraft"):
+            return _with_qa(row, count, approvals[required - 1]["at"], now, stale_after_days)
         return {"group": READY, "color": None, "action": "Ready", "reason": f"Ready · {count}",
                 "why": "", "waiting_since": "", "activity_at": "", "aged": False}
 

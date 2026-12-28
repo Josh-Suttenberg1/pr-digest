@@ -167,9 +167,15 @@ The sections, in the order to work through them (empty ones are left out):
    someone's review, linked, with how long it has been up for review, what it needs, a
    thank-you to everyone who has reviewed it, and whether anything pushed since then needs
    reading or only merged main (`share_prs.py`).
-3. **New reviews (N):** reviews you owe that landed on you on the last 2 work days
+3. **Code review done (N):** your PRs with every approval they need and nothing to answer,
+   by where the Jira ticket stands with QA (`triage/qa.py`): 🔴 **Ready for QA** while the
+   ticket is still in code review (its submenu moves it), 🟡 when the ticket is back in
+   development or has waited for a tester past `stale_after_days`, and no dot while QA is
+   testing or once it passed. **Copy PRs ready for QA** copies a message for testers: each
+   ticket that needs one, its branch and its PR.
+4. **New reviews (N):** reviews you owe that landed on you on the last 2 work days
    (Monday to Friday; `NEW_WORK_DAYS`), newest first.
-4. **Older reviews (N):** the rest of the reviews you owe, oldest first.
+5. **Older reviews (N):** the rest of the reviews you owe, oldest first.
 
 New and Older reviews put your pod mates' PRs (`[triage] pod`) under a **Pod mates**
 subsection first, then **Everyone else**; with no pod mate PR there are no subsections.

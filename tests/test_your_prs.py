@@ -218,16 +218,19 @@ class YourPrsSectionTest(unittest.TestCase):
         s = menu.build_sections(self.data(rows), [], now=NOW)
         # needs you first, then waits, then ready
         self.assertEqual([(e["row"]["number"], e["group"]) for e in s["yours"]],
-                         [(4, P.NEEDS), (2, P.WAITING), (1, P.READY)])
+                         [(4, P.NEEDS), (2, P.WAITING)])
+        self.assertEqual([(e["row"]["number"], e["group"]) for e in s["review_done"]],
+                         [(1, P.READY)])
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             menu.work_rows(s, {}, 2)
         top = [re.sub(r"\x1b\[[0-9;]*m", "", x.split(" | ")[0]) for x in out.getvalue().splitlines()
                if not x.startswith("--") and "Dismiss" not in x]
-        self.assertEqual(top[0], "**Your PRs (3)**")      # every PR of yours, in one place
+        self.assertEqual(top[0], "**Your PRs (2)**")
         self.assertTrue(top[1].startswith("🔴 UI · Answer 1 question · 0/2 · ABC-4 thing 4 · "))
-        self.assertEqual([x.split(" · ")[3] for x in top[2:-1]], ["ABC-2 thing 2", "ABC-1 thing 1"])
-        self.assertEqual(top[-1], "Copy PRs that need review")
+        self.assertIn("ABC-2 thing 2", top[2])
+        self.assertEqual(top[3:5], ["Copy PRs that need review", "**Code review done (1)**"])
+        self.assertIn("ABC-1 thing 1", top[5])
 
     def mine_text(self, row):
         out = io.StringIO()

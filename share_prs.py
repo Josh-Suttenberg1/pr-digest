@@ -1,7 +1,6 @@
-"""Your open PRs as a message to paste in a team chat, from the menu's "Copy my PRs to
-share" under Your PRs.
+"""Your open PRs as messages to paste in a team chat, from two buttons in the menu.
 
-One bullet per PR that needs someone else's review, longest wait first: a link, the title,
+"Copy PRs that need review" (`message`), under Your PRs: one bullet per PR that needs someone else's review, longest wait first: a link, the title,
 how long it has been up for review and what it still needs. Drafts, PRs with every approval
 they need, and PRs whose change request is waiting on you are left out. Under each PR, a
 thank-you naming everyone who has reviewed it, and whether anything pushed since then needs
@@ -10,6 +9,10 @@ nested bullets with links, and plain text with bare URLs for everything else.
 
 How long a PR has waited counts from when it last left draft (`ready_at`), or from when
 it was opened if it was never a draft.
+
+"Copy PRs ready for QA" (`qa_message`), under Code review done: one bullet per ticket that
+still needs a tester, longest wait first, linking the ticket, with the branch to test and
+the PR under it.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ from typing import Callable
 
 from triage import priority
 
+QA_INTRO = "These are done with code review and ready to test, longest wait first:"
 INTRO = "These PRs of mine need a review, longest wait first:"
 
 # `pbcopy` only writes plain text; AppKit's pasteboard takes both versions at once.
@@ -116,20 +120,42 @@ def message(rows: list[dict], nick, required: int = 2, now: datetime | None = No
             has_new_work: Callable = _has_new_work) -> tuple[str, str]:
     """The message as (plain text, HTML); two empty strings with nothing to share."""
     now = now or datetime.now(timezone.utc)
-    text, html = [], []
+    items = []
     for row in shareable(rows, required):
         name = f"{row['repo']}#{row['number']}"
         status = ", ".join(x for x in (waited(row, now), needs(row, nick, required)) if x)
         notes = [x for x in (thanks(row, nick), *pushed_since(row, nick, has_new_work)) if x]
-        text.append(f"- {name}: {row['title']} ({status})\n  {row['url']}")
+        items.append((name, row["url"], f"{row['title']} ({status})", notes))
+    return _render(INTRO, items)
+
+
+def qa_message(rows: list[dict], browse_url: str, required: int = 2,
+               now: datetime | None = None) -> tuple[str, str]:
+    """`rows` (PRs done with code review) as a message for testers, in both versions."""
+    now = now or datetime.now(timezone.utc)
+    items = []
+    for row in sorted(rows, key=lambda r: r["approvals"][required - 1]["at"]):
+        key = row["ticket"]["key"]
+        title = priority.title_without_keys(row["title"])
+        items.append((key, f"{browse_url}{key}" if browse_url else row["url"],
+                      f"{title} (approved {priority.ago(row['approvals'][required - 1]['at'], now)})",
+                      [f"Branch to test: {row['head_ref']} ({row['repo']})", f"PR: {row['url']}"]))
+    return _render(QA_INTRO, items)
+
+
+def _render(intro: str, items: list[tuple[str, str, str, list[str]]]) -> tuple[str, str]:
+    """(plain text, HTML) from an intro and (link text, url, the rest of the line,
+    sub-bullets) per item; two empty strings with no items."""
+    if not items:
+        return "", ""
+    text, html = [intro], []
+    for name, url, rest, notes in items:
+        text.append(f"- {name}: {rest}\n  {url}")
         text += [f"  - {note}" for note in notes]
         sub = f"<ul>{''.join(f'<li>{escape(x)}</li>' for x in notes)}</ul>" if notes else ""
-        html.append(f'<li><a href="{escape(row["url"])}">{escape(name)}</a>: '
-                    f"{escape(row['title'])} ({escape(status)}){sub}</li>")
-    if not text:
-        return "", ""
-    return (INTRO + "\n" + "\n".join(text),
-            f'<meta charset="utf-8"><p>{escape(INTRO)}</p><ul>{"".join(html)}</ul>')
+        html.append(f'<li><a href="{escape(url)}">{escape(name)}</a>: {escape(rest)}{sub}</li>')
+    return ("\n".join(text),
+            f'<meta charset="utf-8"><p>{escape(intro)}</p><ul>{"".join(html)}</ul>')
 
 
 def copy(text: str, html: str, run: Callable = subprocess.run, pasteboard: str = "") -> None:

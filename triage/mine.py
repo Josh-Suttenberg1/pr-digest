@@ -55,6 +55,7 @@ query($owner:String!,$name:String!,$num:Int!){
       createdAt
       reviewDecision
       baseRefName
+      headRefName
       headRefOid
       commits(last:1){nodes{commit{oid committedDate author{user{login}}}}}
       history:commits(last:100){nodes{commit{oid committedDate parents(first:2){totalCount}}}}
@@ -254,6 +255,7 @@ def analyze(pr: dict, me: str, bots: set[str] | frozenset = frozenset()) -> dict
         "reviewers": reviewers,
         "new_since": {a: _new_since(rv, history) for a, rv in last_review.items()},
         "base_ref": pr.get("baseRefName") or "main",
+        "head_ref": pr.get("headRefName") or "",
         "ready_at": ready_at,
         "requested": requested,
         # When each pending reviewer was last asked, for "waiting since".
