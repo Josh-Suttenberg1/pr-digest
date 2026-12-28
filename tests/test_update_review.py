@@ -251,9 +251,9 @@ class RunTest(unittest.TestCase):
         out, _, _ = self.run_update(answer)
         from review import brief
         shown = brief.build(self.draft.read_text(), out)
-        self.assertIn("## What I propose\n\n1. **Verdict: request changes, with the 2 comments below.** "
+        self.assertIn("## What I propose\n\n**Verdict: request changes, with the 2 comments below.** "
                       "1 open issue already has a review thread", shown)
-        for text in ("The guard is close.\n\nDrafted with Claude 🤖", "**Post on `svc/Service.scala:10`:**",
+        for text in ("The guard is close.\n\nDrafted with Claude 🤖", "\n\n1. **Post on `svc/Service.scala:10`:**",
                      "Sum() is still missed.", "one space here."):
             self.assertIn(text, shown)
         self.assertNotIn("No action or comment text", shown)
@@ -263,7 +263,7 @@ class RunTest(unittest.TestCase):
 
     def test_the_proposed_verdict_follows_what_is_still_open(self):
         f = {"id": "f1", "n": 1, "severity": "nit", "path": "a", "line": 1, "summary": "s", "status": "not"}
-        self.assertTrue(U.proposal([{**f, "status": "addressed"}], {}, "").startswith("1. **Verdict: approve.**"))
+        self.assertTrue(U.proposal([{**f, "status": "addressed"}], {}, "").startswith("**Verdict: approve.**"))
         self.assertIn("approve, with the 1 comment below", U.proposal([f], {}, ""))
         self.assertIn("request changes", U.proposal([f, {**f, "id": "f2", "severity": "blocking"}], {}, ""))
         self.assertIn("Answer the question below first", U.proposal([{**f, "severity": "decision"}], {}, ""))

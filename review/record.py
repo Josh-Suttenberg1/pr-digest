@@ -135,6 +135,44 @@ def restamp(text: str) -> str:
     return "\n".join(out)
 
 
+# What a decision opens with when it is the review's verdict, numbered or not.
+VERDICT_RE = re.compile(r"^(?:\d+\. )?\**(?:verdict|review type|approve|comment|request changes)\b",
+                        re.I)
+_DECISIONS_HEADING = re.compile(r"^#{2,4} (?:Decisions for you|Proposed action and comments)\b", re.I)
+_DECISION_REF = re.compile(r"\bdecision (\d+)\b", re.I)
+
+
+def unnumber_verdict(text: str) -> str:
+    """`text` (a draft or an update section) with the verdict that opens a decisions section
+    unnumbered, and the decisions after it counting from 1. Text between `---` rules is a
+    comment to post and stays as written. A section that already opens with an unnumbered
+    verdict, or with anything else, is left alone, so running this twice changes nothing."""
+    def ref(m: re.Match) -> str:
+        n = int(m[1])
+        return f"{m[0][:-len(m[1])]}{n - 1}" if n > 1 else "the verdict"
+
+    out, opening, shifting, quoted = [], False, False, False
+    for line in text.split("\n"):
+        if line.strip() == "---":
+            quoted = not quoted
+        elif not quoted or _DECISIONS_HEADING.match(line):
+            if re.match(r"#{1,4} ", line):
+                opening, shifting, quoted = bool(_DECISIONS_HEADING.match(line)), False, False
+            elif opening and line.strip():
+                opening = False
+                if line.startswith("1. ") and VERDICT_RE.match(line):
+                    shifting, line = True, _DECISION_REF.sub(ref, line[3:])
+            elif shifting:
+                line = _DECISION_REF.sub(ref, line)
+                item = re.match(r"(\d+)(\. .*)", line)
+                if item:
+                    line = f"{max(int(item[1]) - 1, 1)}{item[2]}"
+                    if out[-1].strip():
+                        out.append("")   # Markdown starts no list right under a paragraph
+        out.append(line)
+    return "\n".join(out)
+
+
 UPDATE_START, UPDATE_END = "<!-- update:start -->", "<!-- update:end -->"
 UPDATE_BLOCK_RE = re.compile(re.escape(UPDATE_START) + r".*?" + re.escape(UPDATE_END) + r"\n*",
                              re.S)

@@ -304,7 +304,7 @@ def _cut(text: str, limit: int = 140) -> str:
 
 def proposal(findings: list[dict], texts: dict[str, str], body: str) -> str:
     """The proposed action at the new head, and the exact text to post: request changes while
-    anything blocking is open, else approve, with a comment per open finding. `texts` maps a
+    anything blocking is open, else approve, with a numbered comment per open finding. `texts` maps a
     finding's id to its comment: '' when an open thread already raises it, and a finding
     with none falls back to its own summary."""
     left = sorted((f for f in findings if f.get("status", "open") in rec_mod.OPEN),
@@ -319,13 +319,13 @@ def proposal(findings: list[dict], texts: dict[str, str], body: str) -> str:
     asks = (" Answer the question below first, since it can change this."
             if any(f["severity"] == "decision" for f, _ in post) else "")
     footer = "\n\nDrafted with Claude 🤖"
-    out = [f"1. **Verdict: {verdict}{extra}.**{asks}{again}"]
+    out = [f"**Verdict: {verdict}{extra}.**{asks}{again}"]
     if body:
         out[0] += f" Review body:\n\n---\n{body}{footer}\n\n---"
-    for n, (f, text) in enumerate(post, 2):
+    for n, (f, text) in enumerate(post, 1):
         where = f"`{f['path']}{':' + str(f['line']) if f.get('line') else ''}`" if f.get("path") else "the PR"
         out.append(f"{n}. **Post on {where}:**\n\n---\n{text}{footer}\n\n---")
-    return "\n".join(out)
+    return "\n\n".join(out)
 
 
 def section(pr: dict, old_head: str, new_head: str, delta: dict, line: str,

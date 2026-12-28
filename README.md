@@ -485,7 +485,7 @@ In a Claude session, `/review-batch` with the pasted list runs it and shows the 
 A draft holds everything the review process needs (issues with evidence, gates, acceptance
 criteria, what the reviewer read). What you're shown is its **brief** (`review/brief.py`,
 written to `output/briefs/<draft>.md`): the TL;DR, the Summary, and "What I propose", the
-proposed action and the exact comments to post. An update review writes a new proposal for
+proposed action (unnumbered) and the exact comments to post, numbered from 1. An update review writes a new proposal for
 its head: request changes while anything blocking is open, else approve, with the comment
 for each issue still open. (A draft updated before it did that shows what's still open and
 the earlier comments that still hold.) The draft page (a menu

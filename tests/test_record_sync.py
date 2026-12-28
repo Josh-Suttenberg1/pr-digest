@@ -96,6 +96,27 @@ class RestampTest(unittest.TestCase):
         text = "### Decisions for you\n---\n1. Nit: rename it.\n**Comment 1 · Nit:** x\n---\n"
         self.assertEqual(R.restamp(text), text)
 
+    def test_the_verdict_has_no_number_and_the_comments_start_at_one(self):
+        text = ("### Issues\n1. **Nit** · x.\n\n### Decisions for you\n"
+                "1. **Verdict: approve**, with the comment in decision 2. Body:\n\n---\n1. one\n2. two\n---\n\n"
+                "2. **Comment on `a.py:1` (issue 1)?** Yes:\n\n---\n2. stays, decision 2\n---\n\n"
+                "3. **Post the nit?** Yes.\n\n### Notes\n2. untouched\n")
+        out = R.unnumber_verdict(text)
+        self.assertEqual(out, (
+            "### Issues\n1. **Nit** · x.\n\n### Decisions for you\n"
+            "**Verdict: approve**, with the comment in decision 1. Body:\n\n---\n1. one\n2. two\n---\n\n"
+            "1. **Comment on `a.py:1` (issue 1)?** Yes:\n\n---\n2. stays, decision 2\n---\n\n"
+            "2. **Post the nit?** Yes.\n\n### Notes\n2. untouched\n"))
+        self.assertEqual(R.unnumber_verdict(out), out)
+
+    def test_a_comment_right_under_the_verdict_still_starts_a_list(self):
+        self.assertEqual(R.unnumber_verdict("### Decisions for you\n1. **Approve.**\n2. **Post it?**"),
+                         "### Decisions for you\n**Approve.**\n\n1. **Post it?**")
+
+    def test_decisions_without_a_verdict_keep_their_numbers(self):
+        text = "### Decisions for you\n1. **Fix the type here (issue 1)?** Yes.\n2. **File a follow-up?** No.\n"
+        self.assertEqual(R.unnumber_verdict(text), text)
+
     def test_the_tldr_gets_its_square(self):
         self.assertEqual(R.restamp("**TL;DR:** 2 blocking — x."), "**TL;DR:** 🟥 2 blocking — x.")
         self.assertEqual(R.marked("🔴 1 blocking"), R.marked("🟥 1 blocking"))

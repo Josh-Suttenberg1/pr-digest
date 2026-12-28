@@ -165,7 +165,10 @@ def plain_head(draft: Path, cfg: dict) -> str:
         if rec_mod.parse_findings(text):
             return ""
         decisions = brief.sections(text).get("Decisions for you") or ""
-        if len(re.findall(r"(?m)^(?:\d+\.|[-*]) ", re.sub(r"(?ms)^---$.*?^---$", "", decisions))) > 1:
+        prose = re.sub(r"(?ms)^---$.*?^---$", "", decisions).strip()
+        # An opening line that isn't a list item is the verdict, which has no number.
+        items = re.findall(r"(?m)^(?:\d+\.|[-*]) ", prose)
+        if len(items) + (not re.match(r"(?:\d+\.|[-*]) ", prose)) > 1:
             return ""
     head = rec.get("head") or ""
     return head if re.fullmatch(r"[0-9a-f]{40}", head) else ""

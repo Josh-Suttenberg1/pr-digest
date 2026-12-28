@@ -251,6 +251,15 @@ class ApprovePlainTest(PostBase):
         self.assertEqual(sent, {"commit_id": HEAD, "event": "APPROVE", "body": "", "comments": []})
         self.assertEqual(self.approve(), (1, []))
 
+    def test_a_proposed_comment_rules_out_a_plain_approval(self):
+        for lead in ("1. **Approve.**", "**Approve.**"):
+            alone = self.CLEAN.replace("1. **Approve.**", lead)
+            self.draft.write_text(alone)
+            self.assertEqual(P.plain_head(self.draft, CFG), HEAD)
+            for n in (1, 2):
+                self.draft.write_text(alone + f"\n{n}. **Post the note?** Yes.\n")
+                self.assertEqual(P.plain_head(self.draft, CFG), "")
+
     def test_refuses_and_leaves_no_file_when_something_moved(self):
         self.assertEqual(self.approve(sha="0" * 64), (1, []))
         self.assertEqual(self.approve(head="b" * 40), (1, []))

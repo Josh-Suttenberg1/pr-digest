@@ -61,7 +61,7 @@ class BuildTest(unittest.TestCase):
                                        "🔗 https://github.com/avetta/svc/pull/7\n"))
         self.assertIn("**TL;DR:** 🟢 Ready — one nit.", out)
         self.assertIn("## Summary\n\nIt does the thing well.", out)
-        self.assertIn("## What I propose\n\n1. **Approve.**", out)
+        self.assertIn("## What I propose\n\n**Approve.**", out)
         self.assertLess(out.index("## What I propose"), out.index("## Summary"))
         for gone in ("Reviewer:", "head 0123", "### Issues", "Pre-merge", "What I read",
                      "Acceptance"):
@@ -130,14 +130,14 @@ class BuildTest(unittest.TestCase):
 
     def test_every_decision_stands_when_nothing_changed(self):
         out = B.build(self.QUIET, self._rec(two="not"))
-        for part in ("1. **Approve.**", "Looks good.", "2. **Post the filter comment**",
-                     "1. use it\n2. test it", "3. **The nit**", "all of it stands"):
+        for part in ("\n\n**Approve.**", "Looks good.", "\n1. **Post the filter comment**",
+                     "1. use it\n2. test it", "\n2. **The nit**", "all of it stands"):
             self.assertIn(part, out)
 
     def test_a_resolved_finding_drops_its_comment_and_the_verdict(self):
         for status in ("addressed", "partly", "no_longer_relevant"):
             out = B.build(self.QUIET, self._rec(two=status))
-            self.assertIn("2. **Post the filter comment**", out)
+            self.assertIn("\n1. **Post the filter comment**", out)
             self.assertNotIn("**The nit**", out)
             self.assertNotIn("**Approve.**", out)
             self.assertIn("needs new text for this head", out)
@@ -145,8 +145,13 @@ class BuildTest(unittest.TestCase):
     def test_a_new_issue_drops_the_verdict_but_keeps_open_comments(self):
         out = B.build(self.TWO, self._rec())
         self.assertNotIn("**Approve.**", out)
-        self.assertIn("2. **Post the filter comment**", out)
-        self.assertIn("3. **The nit**", out)
+        self.assertIn("\n1. **Post the filter comment**", out)
+        self.assertIn("\n2. **The nit**", out)
+
+    def test_a_draft_saved_with_an_unnumbered_verdict_reads_the_same(self):
+        for text, rec in ((self.QUIET, self._rec()), (self.TWO, self._rec()),
+                          (self.QUIET, self._rec(two="addressed")), (DRAFT, None)):
+            self.assertEqual(B.build(B.review_record.unnumber_verdict(text), rec), B.build(text, rec))
 
 
 class ForViewingTest(unittest.TestCase):

@@ -9,7 +9,7 @@ brief keeps three things from it, in its own words:
   - the heading, links to the PR and its Jira ticket, and the TL;DR
   - "What I propose": the draft's "Decisions for you" section, which holds the proposed
     action (approve, comment, request changes) and the exact text of each comment
-    proposed for posting
+    proposed for posting. The verdict has no number; the comments count from 1
   - the Summary
 
 A draft that an update review has since extended (the `<!-- update:start -->` block,
@@ -141,18 +141,19 @@ def new_issues(block: str) -> list[str]:
 
 
 _REF = re.compile(r"\b(?:issue|item|nit|finding|suggestion)s? (\d+(?:(?:, | and |, and )\d+)*)", re.I)
-_VERDICT = re.compile(r"^\d+\. \**(?:verdict|review type|approve|comment|request changes)\b", re.I)
 
 
 def split_decisions(text: str) -> list[str]:
-    """The numbered decisions, each with its proposed text. A numbered line between two
-    `---` rules belongs to the comment text there and starts no decision."""
+    """The unnumbered verdict, when the text opens with one, then the numbered decisions,
+    each with its proposed text. A numbered line between two `---` rules belongs to the
+    comment text there and starts no decision."""
     items: list[list[str]] = []
     quoted = False
     for ln in text.splitlines():
         if ln.strip() == "---":
             quoted = not quoted
-        if not quoted and _ITEM.match(ln):
+        if not quoted and (_ITEM.match(ln)
+                           or (not items and review_record.VERDICT_RE.match(ln))):
             items.append([])
         if items:
             items[-1].append(ln)
@@ -177,7 +178,7 @@ def standing_decisions(text: str, rec: dict | None, has_new: bool) -> tuple[list
     decisions = split_decisions(text)
     kept = []
     for d in decisions:
-        named = [] if _VERDICT.match(d) else _covers(d, findings)
+        named = [] if review_record.VERDICT_RE.match(d) else _covers(d, findings)
         if all(f in unresolved for f in named) if named else unchanged:
             kept.append(d)
     return kept, len(kept) == len(decisions)
@@ -193,6 +194,7 @@ def still_open(block: str, rec: dict | None, full: dict[tuple, str]) -> list[str
 def build(text: str, rec: dict | None = None, cfg: dict | None = None) -> str:
     """The brief's Markdown for a draft's text; `rec` is the PR's record, used only when
     the draft carries an update block."""
+    text = review_record.unnumber_verdict(text)
     update = _UPDATE.search(text)
     body = _UPDATE.sub("", text)
     heading = _HEADING.search(body)
