@@ -17,9 +17,10 @@ review; a COMMENTED review never overrides an approval. Then, in this order:
     pushed since it                   → author. For your own change request, an author
                                         reply on your thread or a re-request also
                                         brings it back to you.
-  * you commented without a decision, and since your last review or comment there are
-    no real commits, no author reply on your threads, no author top-level comment or
-    review body, and no re-request   → author.
+  * your latest word is a comment (with no decision, or left after your decision), and
+    since then there are no real commits, no author reply on your threads, no author
+    top-level comment or review body,
+    and no re-request                 → author.
   * everything else                   → needs_you: not reviewed yet, review dismissed,
                                         or real commits / author replies since your
                                         comment, approval or change request.
@@ -384,6 +385,7 @@ def _review_state(url: str, pr: dict, me: str, teams: list[str]) -> dict | None:
         "title": title,
         "tickets": re.findall(r"\b[A-Z][A-Z0-9]+-\d+", title)[:2],
         "head_sha": ((pull.get("head") or {}).get("sha") or "").lower(),
+        "head_ref": (pull.get("head") or {}).get("ref") or "",
         "size": f"+{pull.get('additions', 0)}/−{pull.get('deletions', 0)}",
         "lines_changed": (pull.get("additions") or 0) + (pull.get("deletions") or 0),
         "created_at": pull.get("created_at") or "",
@@ -451,19 +453,36 @@ def _touched_at(st: dict) -> str:
     return max([st["my_review"][0] or "", *mine])
 
 
+def _head_at(st: dict, when: str) -> str:
+    """The commit the PR's branch pointed at when `when` came, from GitHub's push log,
+    or '' when the log doesn't say (a fork's branch, or no push that early). Commit dates
+    can't answer this: a commit made before `when` may have been pushed after it."""
+    if not st.get("head_ref"):
+        return ""
+    log = _gh_json(["gh", "api", "--method", "GET", f"repos/{st['owner_repo']}/activity",
+                    "-f", f"ref=refs/heads/{st['head_ref']}", "-F", "per_page=100"])
+    pushes = [(e.get("timestamp") or "", e.get("after") or "")
+              for e in (log if isinstance(log, list) else [])
+              if not _is_after(e.get("timestamp"), when)]
+    return max(pushes, default=("", ""))[1].lower()
+
+
 def _my_last_touch(st: dict) -> tuple[str, str]:
-    """(time, sha) of your most recent review or top-level PR comment.
+    """(time, sha) of your most recent review or top-level PR comment, worked out once
+    and kept on `st`.
 
     Inline comments and thread replies are always part of a review, so the review list
     covers them. A top-level comment carries no commit, so when it is your latest touch
-    the sha is the PR's last commit at that moment (from `pulls/<n>/commits`); the
-    sha is empty when that can't be worked out."""
+    the sha is the branch's head at that moment (`_head_at`). When that is unknown it is
+    your last review's commit, which can only show the PR too often, or with no review
+    the last commit dated before the comment; empty when none of these is known."""
+    if "last_touch" in st:
+        return st["last_touch"]
     when, sha = st["my_review"]
-    mine = [c.get("created_at") or "" for c in _issue_comments(st)
-            if (c.get("user") or {}).get("login") == st["me"]]
-    latest = max(mine, default="")
+    latest = _touched_at(st)
     if latest and (not when or _is_after(latest, when)):
         when = latest
+        sha = _head_at(st, when) or sha
         if not sha:
             commits = _gh_json(["gh", "api", "--paginate",
                                 f"repos/{st['owner_repo']}/pulls/{st['pr_number']}/commits"])
@@ -471,7 +490,16 @@ def _my_last_touch(st: dict) -> tuple[str, str]:
                       if not _is_after(((c.get("commit") or {}).get("committer") or {})
                                        .get("date"), when)]
             sha = (before[-1].get("sha") or "").lower() if before else ""
-    return when, sha
+    st["last_touch"] = (when, sha)
+    return st["last_touch"]
+
+
+def _answered_last(st: dict) -> bool:
+    """You left a top-level comment after your latest review, and since that comment
+    there is no real work, no author response and no new request for your review."""
+    since, sha = _my_last_touch(st)
+    return bool(_is_after(since, st["my_review"][0]) and sha
+                and not _work_since(st, sha) and not _author_moved_since(st, since))
 
 
 def _author_moved_since(st: dict, since: str) -> str | None:
@@ -551,8 +579,9 @@ def _triage(st: dict) -> tuple[str, str]:
                       your review was re-requested after you approved.
       author        — the next move is the author's: a change request (yours or
                       anyone's) stands against the current code with nothing pushed
-                      since it, or you commented and neither commits nor an author
-                      response (see `_author_moved_since`) have landed since.
+                      since it, or your latest word is a comment and neither
+                      commits nor an author response (see `_author_moved_since`)
+                      have landed since.
       well_approved — WELL_APPROVED+ distinct approvals and no standing change
                       request. This outranks everything, including "you approved and
                       it moved since": enough people have signed off.
@@ -572,6 +601,8 @@ def _triage(st: dict) -> tuple[str, str]:
     if st["standing"]:
         return "author", ("@" + ", @".join(st["standing"])
                           + " requested changes on the current code; nothing pushed since")
+    if state in ("APPROVED", "CHANGES_REQUESTED") and _answered_last(st):
+        return "author", "you commented after your last review; no new commits or replies since"
     if state == "APPROVED":
         return "needs_you", f"you approved @{sha[:8]}; your review was re-requested since"
     if state == "CHANGES_REQUESTED":
